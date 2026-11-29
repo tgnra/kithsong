@@ -44,7 +44,6 @@ static struct {
   int count;
   BOOL shuffle;
   BOOL has_next;
-  BOOL queue_tracks; /* mc_settings_queue_tracks() */
   void (*up_next_changed)(void);
   unsigned up_next_changes; /* as the player had them last */
   int volume;
@@ -146,7 +145,8 @@ static void refresh(void) {
 
   BOOL new_track = st.index != s.index, new_state = st.state != s.state;
   /* These change whether there's a next track. */
-  BOOL new_shuffle = !st.shuffle != !s.shown_shuffle || !has_next != !s.has_next || up_next_changed;
+  BOOL shuffle_changed = !st.shuffle != !s.shown_shuffle;
+  BOOL new_shuffle = shuffle_changed || !has_next != !s.has_next || up_next_changed;
   s.index = st.index;
   s.state = st.state;
   s.shown_shuffle = st.shuffle;
@@ -177,8 +177,8 @@ static void refresh(void) {
     else KillTimer(s.msgs, TICK_TIMER);
     if (s.changed) s.changed();
   }
-  /* What's playing heads the queue, so it hears of a new track too. */
-  if ((up_next_changed || new_track || new_state) && s.up_next_changed) s.up_next_changed();
+  /* What's playing heads the queue, so it hears of a new track too, and shuffle ends it. */
+  if ((up_next_changed || new_track || new_state || shuffle_changed) && s.up_next_changed) s.up_next_changed();
 }
 
 /* On the player's thread. */
@@ -536,6 +536,22 @@ wchar_t *playback_rest_title(const mc_up_next_entry *e, int64_t *duration_ms) {
   return _wcsdup(title);
 }
 
+wchar_t *playback_continue_shuffling(void) {
+  if (!s.player || !s.lib) return NULL;
+  mc_player_status st;
+  mc_player_status_get(s.player, &st);
+  mc_play_context context;
+  char uid[MC_UID_STRLEN];
+  char *name = NULL;
+  if (!st.shuffle || mc_player_list_context(s.player, &context, uid) != MC_OK ||
+      mc_library_context_name(s.lib, context, uid, &name) != MC_OK)
+    return NULL;
+  wchar_t text[512];
+  mc_wformat(text, 512, mc_str(MC_STR_QUEUE_CONTINUE_SHUFFLING), MC_S(name));
+  mc_free(name);
+  return _wcsdup(text);
+}
+
 BOOL playback_now_playing(const wchar_t **title, const wchar_t **artist, int *duration_ms) {
   if (!playback_has_current() || s.state == MC_PLAYER_STOPPED) return FALSE;
   mc_player_status st;
@@ -568,10 +584,6 @@ void playback_set_scrobble(BOOL on) {
 }
 
 /* --- Up next --- */
-
-void playback_set_queue_tracks(BOOL on) {
-  s.queue_tracks = on;
-}
 
 void playback_on_up_next_changed(void (*changed)(void)) {
   s.up_next_changed = changed;
@@ -611,7 +623,7 @@ void playback_add(mc_up_next_kind what, const char *uid, const wchar_t *name) {
   if (!s.lib || !uid || !ensure_player()) return;
   char *title = name ? wstr_to_utf8(name) : NULL;
   mc_up_next_add *add = NULL;
-  if (mc_up_next_add_load(s.lib, what, uid, title, s.queue_tracks, &add) == MC_OK) {
+  if (mc_up_next_add_load(s.lib, what, uid, title, &add) == MC_OK) {
     if (mc_player_up_next_add(s.player, add) == MC_OK)
       now_playing_flash(mc_wstr(MC_STR_QUEUE_ADDED));
     mc_up_next_add_free(add);

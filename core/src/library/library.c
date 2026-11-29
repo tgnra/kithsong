@@ -1648,6 +1648,34 @@ void mc_recent_list_free(mc_recent_list *list) {
   free(list);
 }
 
+mc_status mc_library_context_name(mc_library *lib, mc_play_context context, const char *uid, char **out) {
+  if (!lib || !uid || !out) return MC_ERR_INVALID_ARG;
+  *out = NULL;
+  const char *sql = NULL;
+  switch (context) {
+    case MC_PLAY_CONTEXT_ALBUM: sql = "SELECT title FROM albums WHERE uid = ?1"; break;
+    case MC_PLAY_CONTEXT_ARTIST: sql = "SELECT name FROM artists WHERE uid = ?1"; break;
+    case MC_PLAY_CONTEXT_PLAYLIST:
+      sql = "SELECT name FROM playlists WHERE uid = ?1"
+            " UNION ALL SELECT mc_smart_name(uid, name) FROM smart_lists WHERE uid = ?1 AND subject = 'tracks'";
+      break;
+    case MC_PLAY_CONTEXT_ALBUM_GROUP:
+      sql = "SELECT name FROM album_groups WHERE uid = ?1"
+            " UNION ALL SELECT mc_smart_name(uid, name) FROM smart_lists WHERE uid = ?1 AND subject = 'albums'";
+      break;
+    default: return MC_ERR_NOT_FOUND;
+  }
+  sqlite3_stmt *stmt;
+  if (sqlite3_prepare_v2(lib->db, sql, -1, &stmt, NULL) != SQLITE_OK) return MC_ERR_DB;
+  sqlite3_bind_text(stmt, 1, uid, -1, SQLITE_STATIC);
+  int rc = sqlite3_step(stmt);
+  mc_status st = rc == SQLITE_ROW ? MC_OK : rc == SQLITE_DONE ? MC_ERR_NOT_FOUND : MC_ERR_DB;
+  if (st == MC_OK && sqlite3_column_type(stmt, 0) == SQLITE_NULL) st = MC_ERR_NOT_FOUND;
+  if (st == MC_OK && !(*out = column_dup(stmt, 0))) st = MC_ERR_NOMEM;
+  sqlite3_finalize(stmt);
+  return st;
+}
+
 mc_status mc_library_list_played(mc_library *lib, int64_t since_ms, mc_played_list **out) {
   if (!lib || !out) return MC_ERR_INVALID_ARG;
   *out = NULL;

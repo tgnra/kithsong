@@ -154,7 +154,7 @@ internal val NoInsets = WindowInsets(0, 0, 0, 0)
  * beneath; the rail layout's likewise.
  */
 internal fun Page.isSidebarPage(): Boolean =
-    this == Page.Search || this == Page.Settings || this == Page.Stats || this == Page.Sync
+    this == Page.Search || this == Page.Settings || this == Page.Sync
 
 /** The library page that lists what [kind] is, for opening a recent there. */
 internal fun sectionOf(kind: CollectionRef.Kind): TabletSection? = when (kind) {
@@ -248,7 +248,7 @@ internal fun TabletLayout(
     }
 
     // Drag and drop is the tablet layout's, as the phone's long press opens menus.
-    val dragDrop = rememberDragDrop(actions.editor, library)
+    val dragDrop = rememberDragDrop(actions, library)
     CompositionLocalProvider(LocalDragDrop provides dragDrop) {
         Box(modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceContainer)) {
             // The frame's: clear with nothing playing, and fading between tracks.

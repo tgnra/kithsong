@@ -427,7 +427,7 @@ fun App(
     val pageContent: PageContent = { page, pagePadding, pageOpen, dismiss ->
         when (page) {
             Page.Settings -> SettingsScreen(
-                settings, libraryDir, pagePadding,
+                settings, source, libraryDir, pagePadding,
                 onLicenses = { nav = nav.push(Page.Licenses) },
                 onBack = dismiss,
                 binCount = binCount,
@@ -436,26 +436,23 @@ fun App(
                     nav = nav.removeAll { it == Page.Settings }
                     ScrollTest.start()
                 },
-                // The tablet and rail layouts have Library stats beside Settings, and no Customise.
-                onCustomise = if (layout == WindowLayout.Phone) ({ nav = nav.push(Page.Customise) }) else null,
-                onStats = if (layout == WindowLayout.Phone) ({ nav = nav.push(Page.Stats) }) else null,
-            )
-            Page.Stats -> StatsScreen(source, pagePadding, onBack = dismiss)
-            // Recents stays at the top, so it isn't one to move.
-            Page.Customise -> CustomiseScreen(
-                sectionOrder - Section.Recents,
-                onOrder = { order ->
-                    sectionOrder = listOf(Section.Recents) + order
-                    settings.sectionOrder = order.map { it.name }
-                },
-                canFoldCredited = canFoldCredited,
-                foldCredited = foldCredited,
-                onFoldCredited = { on ->
-                    foldCredited = on
-                    settings.foldCreditedArtists = on
-                },
-                bottomPadding = pagePadding,
-                onBack = dismiss,
+                // The tablet and rail layouts list their sections in the sidebar, so only the
+                // phone's can be customised. Recents stays at the top, so it isn't one to move.
+                customise = if (layout == WindowLayout.Phone) {
+                    CustomiseOptions(
+                        sectionOrder - Section.Recents,
+                        onOrder = { order ->
+                            sectionOrder = listOf(Section.Recents) + order
+                            settings.sectionOrder = order.map { it.name }
+                        },
+                        canFoldCredited = canFoldCredited,
+                        foldCredited = foldCredited,
+                        onFoldCredited = { on ->
+                            foldCredited = on
+                            settings.foldCreditedArtists = on
+                        },
+                    )
+                } else null,
             )
             Page.Licenses -> LicensesScreen(pagePadding, onOpen = { nav = nav.push(Page.License(it)) }, onBack = dismiss)
             is Page.License -> LicenseTextScreen(page.asset, pagePadding, onBack = dismiss)
@@ -481,7 +478,7 @@ fun App(
                 pagePadding,
                 onPlay = { tracks, index ->
                     // From an album, in order from the track, as the desktops do.
-                    if (page.ref.kind == CollectionRef.Kind.Album && settings.albumInOrder) playback.setShuffle(false)
+                    if (page.ref.kind == CollectionRef.Kind.Album) playback.setShuffle(false)
                     playFrom(page.ref, tracks, index)
                 },
                 onPlayAll = { tracks, shuffle -> playList(page.ref, tracks, shuffle) },

@@ -9,13 +9,12 @@
 
 /* mc_up_next_add_load(), then mc_player_up_next_add(), so what's loaded needn't cross over. False
  * if it has no track with a file here. */
-JNI_FN(jboolean, CorePlayer, nativeUpNextAdd, jlong handle, jlong library, jint kind, jstring uid, jstring name,
-       jboolean as_tracks) {
+JNI_FN(jboolean, CorePlayer, nativeUpNextAdd, jlong handle, jlong library, jint kind, jstring uid, jstring name) {
   JNI_STR(cuid, uid, JNI_FALSE);
   JNI_STR(cname, name, JNI_FALSE);
   mc_player *player = jni_player_of(handle);
   mc_up_next_add *add = NULL;
-  mc_status st = mc_up_next_add_load(jni_lib_of(library), (mc_up_next_kind)kind, cuid, cname, as_tracks ? 1 : 0, &add);
+  mc_status st = mc_up_next_add_load(jni_lib_of(library), (mc_up_next_kind)kind, cuid, cname, &add);
   if (st == MC_OK) {
     st = mc_player_up_next_add(player, add);
     mc_up_next_add_free(add);
@@ -67,4 +66,22 @@ JNI_FN(void, CorePlayer, nativeUpNextRename, jlong handle, jint id, jstring titl
   JNI_STR(ctitle, title);
   JNI_STR(cartist, artist);
   check(env, mc_player_up_next_rename(jni_player_of(handle), (uint32_t)id, ctitle, cartist));
+}
+
+/* Shuffled, the name of what the list is from, which goes on once up next is done
+ * (mc_player_list_context(), mc_library_context_name()); null when it isn't shuffled, there's no
+ * list, or it isn't from something with a name. */
+JNI_FN(jstring, CorePlayer, nativeContinueShuffling, jlong handle, jlong library) {
+  mc_player *player = jni_player_of(handle);
+  mc_player_status st;
+  mc_player_status_get(player, &st);
+  mc_play_context context;
+  char uid[MC_UID_STRLEN];
+  char *name = NULL;
+  if (!st.shuffle || mc_player_list_context(player, &context, uid) != MC_OK ||
+      mc_library_context_name(jni_lib_of(library), context, uid, &name) != MC_OK)
+    return NULL;
+  jstring out = new_string(env, name);
+  mc_free(name);
+  return out;
 }

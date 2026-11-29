@@ -194,7 +194,6 @@ internal fun Sidebar(
             }
             HorizontalDivider()
             Spacer(Modifier.height(SidebarGap))
-            SidebarRow(stringResource(R.string.stats_title), page == Page.Stats, row, icon = Icons.BarChart) { onPage(Page.Stats) }
             SidebarRow(
                 stringResource(R.string.sync),
                 page == Page.Sync,

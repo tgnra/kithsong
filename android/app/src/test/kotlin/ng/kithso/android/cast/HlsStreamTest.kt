@@ -69,7 +69,7 @@ class HlsStreamTest {
         val sizes = (1..400) + listOf(5000, 70_000)
         sizes.forEachIndexed { i, size ->
             muxer.video(out, ByteArray(size) { (it * 7 + i).toByte() }, i * 33_333L, key = i == 0)
-            muxer.audio(out, ByteArray(minOf(size, 8000)) { (it * 3 + i).toByte() }, i * 21_333L)
+            muxer.audio(out, listOf(ByteArray(minOf(size, 8000)) { (it * 3 + i).toByte() }), i * 21_333L)
         }
         val parsed = parse(out.toByteArray())
         val videos = parsed.getValue(TsMuxer.VIDEO_PID)
@@ -116,30 +116,11 @@ class HlsStreamTest {
             val parsed = parse(data)
             assertTrue(parsed.containsKey(TsMuxer.PAT_PID) && parsed.containsKey(TsMuxer.PMT_PID))
             assertEquals(60, parsed.getValue(TsMuxer.VIDEO_PID).size)
-            // The sound of those two seconds.
-            assertEquals(93.75, parsed.getValue(TsMuxer.AUDIO_PID).size.toDouble(), 1.0)
+            // The sound of those two seconds, in frames of an ADTS header and 300 bytes.
+            assertEquals(93.75, parsed.getValue(TsMuxer.AUDIO_PID).sumOf { (it.size - 14) / 307 }.toDouble(), 1.0)
+            assertTrue(parsed.getValue(TsMuxer.AUDIO_PID).all { (it.size - 14) % 307 == 0 })
             assertEquals(mpegTime(videos * 33_333L), time(parsed.getValue(TsMuxer.VIDEO_PID).first()))
             videos += 60
-        }
-    }
-
-    @Test
-    fun soundAloneIsSegmentedByTime() {
-        val segments = ArrayList<Pair<ByteArray, Long>>()
-        val segmenter = Segmenter(2_000_000, hasVideo = false) { data, us -> segments += data to us }
-        for (i in 0 until 300) segmenter.audio(ByteArray(340) { i.toByte() }, i * 1024L * 1_000_000 / 48_000)
-        assertEquals(3, segments.size)
-        for ((data, us) in segments) {
-            assertEquals(2_005_333.0, us.toDouble(), 2.0)
-            val parsed = parse(data)
-            assertEquals(setOf(TsMuxer.PAT_PID, TsMuxer.PMT_PID, TsMuxer.AUDIO_PID), parsed.keys)
-            assertEquals(94, parsed.getValue(TsMuxer.AUDIO_PID).size)
-            // The clock comes with the sound.
-            val table = parsed.getValue(TsMuxer.PMT_PID).single()
-            assertEquals(TsMuxer.AUDIO_PID, (table[9].toInt() and 0x1f shl 8) or (table[10].toInt() and 0xff))
-            val length = (table[2].toInt() and 0xf shl 8) or (table[3].toInt() and 0xff)
-            assertEquals(0, TsMuxer.crc32(table.copyOfRange(1, 4 + length)))
-            assertEquals(0x50, data[188 * 2 + 5].toInt())
         }
     }
 
@@ -147,7 +128,7 @@ class HlsStreamTest {
     fun serverTimesASlowDevice() {
         val told = java.util.Collections.synchronizedList(ArrayList<Triple<Long, Long, Boolean>>())
         HlsServer(InetAddress.getLoopbackAddress(), 1, onSent = { bytes, ms, more -> told += Triple(bytes, ms, more) }).use { server ->
-            server.describe("mp4a.40.2", 1_000_000)
+            server.describe("avc1.640028,mp4a.40.2", 1_000_000, 1280, 720, 30)
             server.add(ByteArray(8_000_000), 1_000_000)
             val url = URI(server.url)
             java.net.Socket().use { socket ->
@@ -168,7 +149,75 @@ class HlsStreamTest {
         }
     }
 
-    private val levels = listOf(2_756_000, 1_456_000, 856_000)
+    // Ten frames of a segment, [size] bytes of them in all.
+    private fun StillLoop.segment(number: Int, size: Int, from: Int = 0) {
+        for (i in from until 10) {
+            add(ByteArray(if (i == 0) size - 900 else 100), number * 2_000_000L + i * 200_000L, key = i == 0)
+        }
+    }
+
+    @Test
+    fun aStillSegmentNearTheTargetIsRepeated() {
+        val still = StillLoop(2_000_000, 30_000, 300_000)
+        still.segment(4, 28_000, from = 3) // not whole
+        still.segment(5, 28_000)
+        assertNull(still.frames)
+        still.segment(6, 5_000) // the first of the next says the last is whole
+        assertEquals(28_000, still.frames!!.sumOf { it.data.size })
+        assertEquals((0 until 10).map { it * 200_000L }, still.frames!!.map { it.us })
+        assertTrue(still.frames!!.first().key)
+        still.segment(7, 30_000)
+        assertEquals(28_000, still.frames!!.sumOf { it.data.size })
+        // The picture changed: not from what's left of this segment.
+        still.reset()
+        still.segment(8, 30_000, from = 5)
+        still.segment(9, 30_000)
+        assertNull(still.frames)
+        still.segment(10, 30_000)
+        assertEquals(30_000, still.frames!!.sumOf { it.data.size })
+    }
+
+    @Test
+    fun theStillRateIsSteeredAndTheBestKeptInTheEnd() {
+        val still = StillLoop(2_000_000, 30_000, 300_000)
+        still.segment(0, 8_000)
+        still.segment(1, 90_000)
+        assertTrue(still.ask > 300_000) // more than it made
+        still.segment(2, 9_000)
+        assertEquals(300_000, still.ask) // and less
+        still.segment(3, 80_000)
+        still.segment(4, 12_000)
+        still.segment(5, 70_000)
+        assertNull(still.frames)
+        still.segment(6, 1_000)
+        // None came near: the most that isn't too much.
+        assertEquals(12_000, still.frames!!.sumOf { it.data.size })
+        val big = StillLoop(2_000_000, 30_000, 300_000)
+        for (i in 0..6) big.segment(i, 100_000 - i * 1000)
+        assertEquals(95_000, big.frames!!.sumOf { it.data.size })
+    }
+
+    @Test
+    fun serverTimesSmallSegmentsByTheDeviceHangingUp() {
+        val told = java.util.Collections.synchronizedList(ArrayList<Triple<Long, Long, Boolean>>())
+        HlsServer(InetAddress.getLoopbackAddress(), 2, onSent = { bytes, ms, more -> told += Triple(bytes, ms, more) }).use { server ->
+            server.add(ByteArray(50_000), 2_000_000)
+            val url = URI(server.url)
+            java.net.Socket(url.host, url.port).use { socket ->
+                socket.getOutputStream().write("GET ${url.path.substringBeforeLast('/')}/0.ts HTTP/1.1\r\n\r\n".toByteArray())
+                val got = socket.getInputStream().readBytes()
+                assertTrue(got.size > 50_000)
+                Thread.sleep(300)
+            }
+            val until = System.nanoTime() + 2_000_000_000
+            while (told.isEmpty() && System.nanoTime() < until) Thread.sleep(10)
+            val (bytes, ms, more) = told.single()
+            assertEquals(50_000, bytes)
+            assertTrue("$ms", ms >= 250 && !more)
+        }
+    }
+
+    private val levels = listOf(2_756_000, 1_456_000, 856_000, 278_000)
 
     // [seconds] of 2 second segments, at the level's rate, over a network of [bps]; the time after.
     private fun StreamRate.run(bps: Int, seconds: Int, from: Long): Long {
@@ -187,7 +236,6 @@ class HlsStreamTest {
         val rate = StreamRate(levels, 0)
         rate.run(20_000_000, 600, 0)
         assertEquals(0, rate.level)
-        assertFalse(rate.tooSlow)
     }
 
     @Test
@@ -200,35 +248,29 @@ class HlsStreamTest {
         val slower = StreamRate(levels, 0)
         slower.run(1_300_000, 60, 0)
         assertEquals(2, slower.level)
-        assertFalse(slower.tooSlow)
     }
 
     @Test
     fun oneSlowSegmentStillUnderWayIsEnough() {
         val rate = StreamRate(levels, 0)
-        rate.sent(200_000, 4000, 4000, unfinished = true)
-        assertEquals(2, rate.level)
-        assertFalse(rate.tooSlow)
+        rate.run(20_000_000, 6, 0)
+        rate.sent(200_000, 4000, 12_000, unfinished = true)
+        assertEquals(3, rate.level)
     }
 
     @Test
-    fun onlyAWhileOfTooSlowGivesUpThePicture() {
+    fun itFreezesOnAVerySlowNetworkAndRecovers() {
         val rate = StreamRate(levels, 0)
-        val now = rate.run(700_000, 8, 0)
-        assertEquals(2, rate.level)
-        assertFalse(rate.tooSlow)
-        rate.run(700_000, 30, now)
-        assertTrue(rate.tooSlow)
-        // A bad moment that passes doesn't.
-        val blip = StreamRate(levels, 0)
-        blip.run(20_000_000, 120, blip.run(700_000, 8, 0))
-        assertFalse(blip.tooSlow)
+        val now = rate.run(500_000, 30, 0)
+        assertEquals(3, rate.level)
+        rate.run(20_000_000, 300, rate.run(300_000, 60, now))
+        assertEquals(0, rate.level)
     }
 
     @Test
     fun itComesBackUpInSteps() {
         val rate = StreamRate(levels, 0)
-        var now = rate.run(1_000_000, 8, 0)
+        var now = rate.run(1_300_000, 8, 0)
         assertEquals(2, rate.level)
         now = rate.run(20_000_000, 50, now)
         assertEquals(2, rate.level)
@@ -261,9 +303,11 @@ class HlsStreamTest {
         rate.stalled(130_000)
         assertEquals(2, rate.level)
         rate.stalled(150_000)
-        assertFalse(rate.tooSlow)
         rate.stalled(160_000)
-        assertTrue(rate.tooSlow)
+        assertEquals(3, rate.level)
+        rate.stalled(180_000)
+        rate.stalled(190_000)
+        assertEquals(3, rate.level) // there's nothing under it
     }
 
     @Test
@@ -285,7 +329,7 @@ class HlsStreamTest {
             assertTrue(url.path.matches(Regex("/[0-9a-f]{32}/kithsong\\.m3u8")))
             var master: String? = null
             val asking = thread { master = fetch(server.url).second }
-            server.describe("avc1.640028,mp4a.40.2", 5_000_000, "RESOLUTION=1280x720")
+            server.describe("avc1.640028,mp4a.40.2", 5_000_000, 1280, 720, 30)
             server.add(byteArrayOf(0), 2_000_000)
             server.add(byteArrayOf(1), 2_000_000)
             asking.join(300)

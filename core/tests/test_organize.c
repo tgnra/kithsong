@@ -64,8 +64,6 @@ static void test_settings(const char *base) {
   CHECK(mc_settings_library_dir(s) == NULL);
   CHECK(!mc_settings_shuffle(s));
   CHECK(mc_settings_set_shuffle(s, 1) == MC_OK);
-  CHECK(mc_settings_album_in_order(s)); /* on to begin with */
-  CHECK(mc_settings_set_album_in_order(s, 0) == MC_OK);
   CHECK(mc_settings_volume(s) == 100);
   CHECK(mc_settings_set_volume(s, 140) == MC_OK); /* clamped */
   CHECK(mc_settings_volume(s) == 100);
@@ -84,19 +82,23 @@ static void test_settings(const char *base) {
   CHECK(mc_settings_load(dir, &s) == MC_OK);
   CHECK_STR(mc_settings_library_dir(s), "D:\\M\xC3\xBAsica");
   CHECK(mc_settings_shuffle(s));
-  CHECK(!mc_settings_album_in_order(s));
   CHECK(mc_settings_volume(s) == 35);
   CHECK(mc_settings_bool(s, "frontend_flag", 0));
   mc_settings_free(s);
 
-  /* Keys from a newer version survive a save; a damaged file is treated as empty. */
+  /* Keys from a newer version survive a save, as do ones an older version wrote that this one
+   * no longer reads (album_in_order, queue_tracks); a damaged file is treated as empty. */
   FILE *f = fopen(file, "wb");
   if (f) {
-    fputs("{\"library_dir\": \"/music\", \"future_key\": [1, 2]}", f);
+    fputs("{\"library_dir\": \"/music\", \"future_key\": [1, 2], \"album_in_order\": false, "
+          "\"queue_tracks\": true, \"shuffle\": true}",
+          f);
     fclose(f);
   }
   s = NULL;
   CHECK(mc_settings_load(dir, &s) == MC_OK);
+  CHECK_STR(mc_settings_library_dir(s), "/music");
+  CHECK(mc_settings_shuffle(s));
   CHECK(mc_settings_set_library_dir(s, "/srv/music") == MC_OK);
   CHECK(mc_settings_save(s) == MC_OK);
   mc_settings_free(s);
@@ -107,6 +109,7 @@ static void test_settings(const char *base) {
     fclose(f);
   }
   CHECK(strstr(text, "future_key") != NULL);
+  CHECK(strstr(text, "queue_tracks") != NULL); /* for an older version run again */
   CHECK(strstr(text, "/srv/music") != NULL);
 
   if ((f = fopen(file, "wb"))) {

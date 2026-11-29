@@ -16,7 +16,6 @@ import androidx.mediarouter.media.MediaRouter
 import com.google.android.gms.cast.Cast
 import com.google.android.gms.cast.CastDevice as RemoteDevice
 import com.google.android.gms.cast.CastStatusCodes
-import com.google.android.gms.cast.HlsSegmentFormat
 import com.google.android.gms.cast.HlsVideoSegmentFormat
 import com.google.android.gms.cast.MediaInfo
 import com.google.android.gms.cast.MediaLoadRequestData
@@ -73,8 +72,8 @@ suspend fun endAfterPaused(paused: Flow<Boolean>, timeoutMs: Long = CAST_PAUSED_
  * stream through the Default Media Receiver, titled only with the app's name: the queue, skips,
  * shuffle, plays and scrobbles all stay the phone's, and the receiver has nothing to skip to. A
  * device with a screen gets the stream as video ([HlsStream]), which shows what's playing, at a
- * quality the network takes, or with too slow a network, only the sound as AAC; a device without
- * a screen, or that won't play that, gets only the sound ([WavServer]). The core PlaybackService [attach]es is told to send its sound to the device
+ * quality the network takes; one without, or that won't play the video, gets only the sound
+ * ([WavServer]). The core PlaybackService [attach]es is told to send its sound to the device
  * ([CoreMediaPlayer.remoteOutput]), and the media session then offers the device's volume to the
  * volume keys. A wake lock and a Wi-Fi lock are held while casting, so the stream keeps going
  * with the screen off, paused too. A cast whose phone stays paused for three minutes ends, and
@@ -331,14 +330,11 @@ class CastController(private val context: Context, private val scope: CoroutineS
         readVolume()
         val device = session.castDevice
         val video = device != null && device.hasCapability(RemoteDevice.CAPABILITY_VIDEO_OUT)
-        startStream(session, if (video) Kind.Video else Kind.Wav) { begin(session, it) }
+        startStream(session, video) { begin(session, it) }
     }
 
-    // What the device is sent: a video, or only the sound, as AAC or as it is.
-    private enum class Kind { Video, Aac, Wav }
-
-    // Makes the stream and gives it to [then]; if it can't, the cast ends.
-    private fun startStream(session: CastSession, kind: Kind, then: (CastStream) -> Unit) {
+    // Makes the stream, a [video] or only the sound, and gives it to [then]; if it can't, the cast ends.
+    private fun startStream(session: CastSession, video: Boolean, then: (CastStream) -> Unit) {
         starting?.cancel()
         starting = scope.launch {
             val address = session.castDevice?.inetAddress
@@ -349,8 +345,8 @@ class CastController(private val context: Context, private val scope: CoroutineS
             try {
                 withContext(Dispatchers.IO) {
                     made.set(
-                        if (kind == Kind.Wav) WavServer.start(context, address, ::readSound)
-                        else HlsStream.start(context, address, kind == Kind.Video, ::readSound, ::onTrouble),
+                        if (video) HlsStream.start(context, address, ::readSound, ::videoFailed)
+                        else WavServer.start(context, address, ::readSound),
                     )
                 }
                 val server = made.get()
@@ -363,33 +359,30 @@ class CastController(private val context: Context, private val scope: CoroutineS
                 kept = true
                 this@CastController.server = server
                 then(server)
-                // It may have come before it was kept, when [fallBack] didn't know it.
-                if (server is HlsStream) server.trouble?.let { fallBack(server, it.name) }
+                // It may have failed before it was kept, when [videoFailed] didn't know it.
+                if (server is HlsStream && server.failed) soundOnly(server, NOT_MADE)
             } finally {
                 if (!kept) made.get()?.close()
             }
         }
     }
 
-    // On a thread of the stream's.
-    private fun onTrouble(stream: HlsStream) {
-        scope.launch(Dispatchers.Main) { fallBack(stream, stream.trouble?.name.orEmpty()) }
+    // On the video's thread: its encoders wouldn't go on.
+    private fun videoFailed(stream: HlsStream) {
+        scope.launch(Dispatchers.Main) { soundOnly(stream, NOT_MADE) }
     }
 
-    // [stream] can't go on, so the device gets less for the rest of the cast: only the sound, as
-    // AAC where it's the network, as that's less to send than it is as it is.
-    private fun fallBack(stream: CastStream, why: String) {
+    // The video can't be played, so the device gets the sound alone, for the rest of the cast.
+    private fun soundOnly(stream: CastStream, why: String) {
         val session = session ?: return
         if (stream !== server || stream !is HlsStream) return
-        val slow = stream.trouble == HlsStream.Trouble.TooSlow || stream.trouble == null && stream.reduced
-        val kind = if (stream.hasPicture && slow) Kind.Aac else Kind.Wav
-        Log.w(TAG, "The cast's stream can't go on ($why), so it goes to $kind")
+        Log.w(TAG, "No video for this cast ($why), so only sound")
         pictures?.cancel()
         pictures = null
         stream.close()
         server = null
         loaded = false
-        startStream(session, kind) { server -> client?.let { load(it, server) } }
+        startStream(session, video = false) { server -> client?.let { load(it, server) } }
     }
 
     // The tap's sound for the stream, on its thread; nothing while there's no core or no tap.
@@ -409,7 +402,7 @@ class CastController(private val context: Context, private val scope: CoroutineS
             it.registerCallback(clientCallback)
             load(it, server)
         }
-        if (server is HlsStream && server.hasPicture) {
+        if (server is HlsStream) {
             pictures?.cancel()
             // A new track before the last one's picture was made takes over from it.
             pictures = scope.launch {
@@ -445,7 +438,7 @@ class CastController(private val context: Context, private val scope: CoroutineS
             .setStreamType(MediaInfo.STREAM_TYPE_LIVE)
             .setContentType(server.contentType)
             .setMetadata(metadata)
-            .apply { if (server is HlsStream) asTransportStream(server) }
+            .apply { if (server is HlsStream) setHlsVideoSegmentFormat(HlsVideoSegmentFormat.MPEG2_TS) }
             .build()
         val request = MediaLoadRequestData.Builder().setMediaInfo(stream).setAutoplay(true).build()
         try {
@@ -457,17 +450,12 @@ class CastController(private val context: Context, private val scope: CoroutineS
                     Log.w(TAG, "The Cast device wouldn't play the stream: ${result.status}")
                     // Not when it's another load that took this one's place.
                     val code = result.status.statusCode
-                    if (code != CastStatusCodes.REPLACED && code != CastStatusCodes.CANCELED) fallBack(server, "the device wouldn't take it")
+                    if (code != CastStatusCodes.REPLACED && code != CastStatusCodes.CANCELED) soundOnly(server, "the device wouldn't take it")
                 }
             }
         } catch (e: Exception) {
             Log.w(TAG, "Couldn't send the stream to the Cast device", e)
         }
-    }
-
-    private fun MediaInfo.Builder.asTransportStream(stream: HlsStream) {
-        setHlsSegmentFormat(HlsSegmentFormat.TS_AAC)
-        if (stream.hasPicture) setHlsVideoSegmentFormat(HlsVideoSegmentFormat.MPEG2_TS)
     }
 
     private fun onCoreChanged(player: Player) {
@@ -511,7 +499,7 @@ class CastController(private val context: Context, private val scope: CoroutineS
             MediaStatus.PLAYER_STATE_PLAYING -> played = true
             MediaStatus.PLAYER_STATE_PAUSED -> core?.pause()
             MediaStatus.PLAYER_STATE_IDLE ->
-                if (!played && client.mediaStatus?.idleReason == MediaStatus.IDLE_REASON_ERROR) fallBack(server, "the device couldn't play it")
+                if (!played && client.mediaStatus?.idleReason == MediaStatus.IDLE_REASON_ERROR) soundOnly(server, "the device couldn't play it")
             else -> Unit
         }
     }
@@ -557,5 +545,6 @@ class CastController(private val context: Context, private val scope: CoroutineS
 
     private companion object {
         const val TAG = "kithsong"
+        const val NOT_MADE = "the phone can't make it"
     }
 }

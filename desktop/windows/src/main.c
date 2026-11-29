@@ -459,6 +459,7 @@ static void open_sync_page(void) {
 
 static void show_page(sidebar_page page) {
   mc_perf_view_begin(page_name(page));
+  if (page == PAGE_SEARCH && g_app.page != PAGE_SEARCH) search_view_clear(); /* coming back starts afresh */
   g_app.page = page;
   sidebar_select(page);
   if (library_page())
@@ -953,14 +954,11 @@ static void toggle_muted(void) {
 }
 
 /* A track played from the track list. From an album (on Albums or in a group; not a
- * playlist or an artist's tracks), shuffle goes off first so the album plays in order, unless
- * mc_settings_album_in_order() says not to. */
+ * playlist or an artist's tracks), shuffle goes off first so the album plays in order. */
 static void play_track(int index) {
   album_grid_view shown = album_grid_shown();
   char uid[MC_UID_STRLEN];
-  if (!artist_page() && (shown == AGV_ALBUMS || shown == AGV_GROUP) && album_grid_selection(uid) &&
-      mc_settings_album_in_order(g_app.settings))
-    set_shuffle(FALSE);
+  if (!artist_page() && (shown == AGV_ALBUMS || shown == AGV_GROUP) && album_grid_selection(uid)) set_shuffle(FALSE);
   play_album(index);
 }
 

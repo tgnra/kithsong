@@ -85,25 +85,6 @@ class AppSettings(private val core: CoreSettings, old: SharedPreferences) {
         }
 
     /**
-     * Whether playing a track from an album turns shuffle off, so the album plays in order. On
-     * if never set.
-     */
-    var albumInOrder: Boolean
-        get() = core.albumInOrder
-        set(value) {
-            core.albumInOrder = value
-            save()
-        }
-
-    /** Whether an album or playlist added to the queue goes in as a row per track, not one row. */
-    var queueTracks: Boolean
-        get() = core.queueTracks
-        set(value) {
-            core.queueTracks = value
-            save()
-        }
-
-    /**
      * The phone's main screen's sections in the order it shows them, by name (see
      * [ng.kithso.android.ui.orderedSections]), or empty for the usual order.
      */

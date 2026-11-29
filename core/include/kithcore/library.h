@@ -392,6 +392,12 @@ typedef struct mc_recent_list {
 mc_status mc_library_list_recents(mc_library *lib, int limit, unsigned flags, mc_recent_list **out);
 void mc_recent_list_free(mc_recent_list *list);
 
+/* The name of what a queue is from, as the play log has it (mc_play_origin): an album's title,
+ * an artist's name, a playlist's or album group's, smart ones included, into *out (free with
+ * mc_free()). For the queue's Continue shuffling row, say. MC_ERR_NOT_FOUND for another context,
+ * or if there's no such item. */
+mc_status mc_library_context_name(mc_library *lib, mc_play_context context, const char *uid, char **out);
+
 /* How much of an album or playlist has been played, counting every device's plays of its
  * tracks. A playlist's tracks count however they were played, from an album or anywhere. */
 typedef struct mc_played_info {

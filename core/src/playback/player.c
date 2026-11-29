@@ -1616,6 +1616,16 @@ mc_status mc_player_set_shuffle(mc_player *p, int on) {
   return MC_OK;
 }
 
+mc_status mc_player_list_context(mc_player *p, mc_play_context *context, char *context_uid) {
+  if (!p || !context || !context_uid) return MC_ERR_INVALID_ARG;
+  mc_mutex_lock(&p->lock);
+  int listed = p->list_count > 0;
+  *context = listed ? p->list_context : MC_PLAY_CONTEXT_UNKNOWN;
+  memcpy(context_uid, listed ? p->context_uid : "", listed ? MC_UID_STRLEN : 1);
+  mc_mutex_unlock(&p->lock);
+  return listed ? MC_OK : MC_ERR_NOT_FOUND;
+}
+
 mc_status mc_player_order(mc_player *p, int from, int count, int *out) {
   if (!p || count < 0 || (count && !out)) return MC_ERR_INVALID_ARG;
   mc_mutex_lock(&p->lock);

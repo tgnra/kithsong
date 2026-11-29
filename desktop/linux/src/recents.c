@@ -2,6 +2,7 @@
 
 #include <string.h>
 
+#include "add_to_playlist.h"
 #include "album_grid.h"
 #include "artist_view.h"
 #include "drag.h"
@@ -62,6 +63,23 @@ static void reload_later(gpointer data) {
   app_reload_library(r.a);
 }
 
+/* A track dropped on a playlist's row, added once the drop is over (add_to_playlist_append()). */
+typedef struct track_drop {
+  char playlist_uid[MC_UID_STRLEN], track_uid[MC_UID_STRLEN];
+} track_drop;
+
+static void on_track_added(void *user, add_result result) {
+  (void)user;
+  if (result == ADD_FAILED) adw_toast_overlay_add_toast(r.a->toasts, adw_toast_new(mc_str(MC_STR_PLAYLIST_ADD_FAILED)));
+  else if (result == ADD_DONE) app_reload_library(r.a);
+}
+
+static void add_track_later(gpointer data) {
+  track_drop *d = data;
+  if (r.a->lib) add_to_playlist_append(GTK_WIDGET(r.a->win), r.a->lib, d->playlist_uid, d->track_uid, on_track_added, NULL);
+  g_free(d);
+}
+
 /* Adds the track or album to the row's playlist or group, which puts it first in the
  * recents, as any change to one does. */
 static gboolean on_drop(GtkDropTarget *target, const GValue *value, double x, double y, gpointer user) {
@@ -76,14 +94,19 @@ static gboolean on_drop(GtkDropTarget *target, const GValue *value, double x, do
   drag_item item = *drag_current();
   char into[MC_UID_STRLEN];
   g_strlcpy(into, uid, sizeof into);
-  gboolean track = item.kind == DRAG_TRACK;
-  mc_status st = track ? mc_playlist_append(r.a->lib, into, item.uid, NULL) : mc_album_group_add(r.a->lib, into, item.uid);
-  if (st != MC_OK) {
-    adw_toast_overlay_add_toast(r.a->toasts,
-                                adw_toast_new(mc_str(track ? MC_STR_PLAYLIST_ADD_FAILED : MC_STR_ALBUM_GROUP_ADD_FAILED)));
+  if (item.kind == DRAG_TRACK) {
+    /* Not now: asking "Already in playlist", or reloading, would be in the middle of the drop. */
+    track_drop *d = g_new0(track_drop, 1);
+    g_strlcpy(d->playlist_uid, into, sizeof d->playlist_uid);
+    g_strlcpy(d->track_uid, item.uid, sizeof d->track_uid);
+    g_idle_add_once(add_track_later, d);
+    return TRUE;
+  }
+  if (mc_album_group_add(r.a->lib, into, item.uid) != MC_OK) {
+    adw_toast_overlay_add_toast(r.a->toasts, adw_toast_new(mc_str(MC_STR_ALBUM_GROUP_ADD_FAILED)));
     return FALSE;
   }
-  mc_library_record_opened(r.a->lib, track ? MC_RECENT_PLAYLIST : MC_RECENT_ALBUM_GROUP, into);
+  mc_library_record_opened(r.a->lib, MC_RECENT_ALBUM_GROUP, into);
   g_idle_add_once(reload_later, NULL); /* not now: it rebuilds this row, which is still dropping */
   return TRUE;
 }

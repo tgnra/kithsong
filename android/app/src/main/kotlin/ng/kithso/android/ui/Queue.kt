@@ -266,6 +266,8 @@ internal fun QueuePage(playback: Playback, slide: QueueSlide?, modifier: Modifie
     // The order while a row is dragged, which only goes to the player when it's dropped.
     var dragging by remember { mutableStateOf<List<UpNextEntry>?>(null) }
     val rows = dragging ?: entries
+    val more = playback.continueShuffling
+    reorder.isMovable = { it != ContinueKey }
     reorder.onMove = { from, to ->
         val i = rows.indexOfFirst { it.id == from }
         val j = rows.indexOfFirst { it.id == to }
@@ -313,6 +315,7 @@ internal fun QueuePage(playback: Playback, slide: QueueSlide?, modifier: Modifie
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+            if (more != null) ContinueShufflingRow(more, Modifier.widthIn(max = MaxQueueWidth).fillMaxWidth())
         } else {
             LazyColumn(
                 Modifier.weight(1f).widthIn(max = MaxQueueWidth).fillMaxWidth().then(if (scroll != null) Modifier.nestedScroll(scroll) else Modifier),
@@ -330,6 +333,7 @@ internal fun QueuePage(playback: Playback, slide: QueueSlide?, modifier: Modifie
                         modifier = if (entry.id == reorder.dragged) with(reorder) { Modifier.dragged(entry.id) } else Modifier.animateItem(),
                     )
                 }
+                if (more != null) item(key = ContinueKey) { ContinueShufflingRow(more, Modifier.animateItem()) }
             }
         }
     }
@@ -383,6 +387,39 @@ private fun NowPlayingRow(track: Track, modifier: Modifier) {
                 )
             }
         }
+    }
+}
+
+/** The key of [ContinueShufflingRow] among the rows, whose keys are entry ids. */
+private const val ContinueKey = "continue"
+
+/**
+ * What comes once the queue is done, under its rows: shuffled, the list that was playing goes on,
+ * so it says Continue shuffling and its name, with a shuffle mark where a row has its handle.
+ * Not a row of the queue: it can't be moved or removed, so it's quieter than one.
+ */
+@Composable
+private fun ContinueShufflingRow(name: String, modifier: Modifier) {
+    val secondary = MaterialTheme.colorScheme.onSurfaceVariant
+    Row(
+        modifier
+            .fillMaxWidth()
+            .heightIn(min = 56.dp)
+            .padding(horizontal = 8.dp)
+            .semantics(mergeDescendants = true) {},
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+            Icon(Icons.Shuffle, contentDescription = null, tint = secondary)
+        }
+        Text(
+            stringResource(R.string.queue_continue_shuffling, name),
+            style = MaterialTheme.typography.bodyMedium,
+            color = secondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f).padding(end = 16.dp),
+        )
     }
 }
 

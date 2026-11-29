@@ -221,7 +221,6 @@ private fun Rail(
             RailItem(R.string.search, Icons.Search, page == Page.Search) { onPage(Page.Search) }
             for (s in TabletSection.entries) if (s != TabletSection.Home) pick(s)
         }
-        RailItem(R.string.stats_title, Icons.BarChart, page == Page.Stats) { onPage(Page.Stats) }
         RailItem(
             R.string.sync,
             Icons.Sync,

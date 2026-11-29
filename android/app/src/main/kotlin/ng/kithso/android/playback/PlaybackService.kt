@@ -18,7 +18,6 @@ import androidx.media3.session.MediaSession.MediaItemsWithStartPosition
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionError
 import androidx.media3.session.SessionResult
-import ng.kithso.android.AppSettings
 import ng.kithso.android.MainActivity
 import ng.kithso.android.KithsongApp
 import ng.kithso.android.R
@@ -109,7 +108,7 @@ class PlaybackService : MediaLibraryService() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         val tree = BrowseTree(this) { app.library }
-        val session = MediaLibrarySession.Builder(this, player, Callback(tree, settings))
+        val session = MediaLibrarySession.Builder(this, player, Callback(tree))
             .setSessionActivity(openApp)
             .setBitmapLoader(ArtBitmapLoader(this, scope))
             .setMediaButtonPreferences(shuffleButtons(settings.shuffle))
@@ -220,7 +219,7 @@ class PlaybackService : MediaLibraryService() {
             .build(),
     )
 
-    private inner class Callback(private val tree: BrowseTree, private val settings: AppSettings) :
+    private inner class Callback(private val tree: BrowseTree) :
         MediaLibrarySession.Callback {
         // Every controller may use the shuffle button, the notification's among them, and
         // browse the library.
@@ -278,7 +277,7 @@ class PlaybackService : MediaLibraryService() {
             // Play and Shuffle say how to play, and a track of an album's plays the album in
             // order from it, as in the app.
             val item = mediaItems.singleOrNull()
-            item?.let { tree.shuffleFor(it, settings.albumInOrder) }?.let { mediaSession.player.shuffleModeEnabled = it }
+            item?.let { tree.shuffleFor(it) }?.let { mediaSession.player.shuffleModeEnabled = it }
             return future {
                 // A browser plays one item at a time, so where it starts is the item's to say.
                 mediaItems.singleOrNull()?.let { tree.queue(it) }

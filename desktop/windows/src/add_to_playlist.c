@@ -1,6 +1,7 @@
 #include "add_to_playlist.h"
 
 #include <stdlib.h>
+#include <string.h>
 #include <wchar.h>
 
 #include "playlist_dialogs.h"
@@ -44,12 +45,31 @@ HMENU add_to_playlist_menu(mc_library *lib, UINT first_id, UINT new_id, mc_playl
 
 BOOL add_to_playlist(HWND owner, mc_library *lib, const char *track_uid, BOOL here, const char *playlist_uid) {
   if (!lib || !track_uid || !*track_uid) return FALSE;
-  char uid[MC_UID_STRLEN];
+  char uid[MC_UID_STRLEN], track[MC_UID_STRLEN];
   BOOL created = FALSE;
   if (!playlist_uid) {
     if (!playlist_create_dialog(owner, lib, here, uid)) return FALSE;
     playlist_uid = uid;
     created = TRUE;
+  } else { /* asks before adding it again */
+    /* Copies: the question's message loop repaints the window, which may reload what they're in. */
+    if (strlen(track_uid) >= sizeof track || strlen(playlist_uid) >= sizeof uid) return FALSE;
+    strcpy(track, track_uid);
+    strcpy(uid, playlist_uid);
+    track_uid = track;
+    playlist_uid = uid;
+    mc_track_list *tracks = NULL;
+    if (mc_library_list_playlist_tracks(lib, playlist_uid, &tracks) != MC_OK) {
+      message_dialog(owner, mc_wstr(MC_STR_ADD_TO_PLAYLIST), mc_wstr(MC_STR_PLAYLIST_ADD_FAILED), MB_ICONERROR);
+      return FALSE;
+    }
+    BOOL there = FALSE;
+    for (int i = 0; tracks && i < tracks->count && !there; i++) there = !strcmp(tracks->items[i].uid, track_uid);
+    mc_track_list_free(tracks);
+    if (there && !confirm_dialog(owner, mc_wstr(MC_STR_PLAYLIST_DUPLICATE_TITLE), mc_wstr(MC_STR_PLAYLIST_DUPLICATE_TEXT),
+                                 MB_ICONQUESTION, mc_wstr_mnemonic(MC_STR_ADD_ANYWAY), mc_wstr_mnemonic(MC_STR_CANCEL),
+                                 TRUE))
+      return FALSE;
   }
   if (mc_playlist_append(lib, playlist_uid, track_uid, NULL) != MC_OK) {
     message_dialog(owner, mc_wstr(MC_STR_ADD_TO_PLAYLIST), mc_wstr(MC_STR_PLAYLIST_ADD_FAILED), MB_ICONERROR);

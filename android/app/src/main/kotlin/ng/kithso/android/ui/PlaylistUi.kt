@@ -4,6 +4,7 @@ import android.widget.Toast
 import androidx.annotation.StringRes
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -160,6 +161,22 @@ class PlaylistActions(
         if (editor != null) sheet = Sheet.AddTo(what)
     }
 
+    /**
+     * Adds [what] to playlist [playlistUid], called [name], as picking it in Add to playlist or
+     * dropping on it does; but if the playlist has any of the tracks already, asks first
+     * ([Dialog.Duplicates]). Returns whether it was added now, rather than asked about.
+     */
+    internal suspend fun addToPlaylistChecked(playlistUid: String, name: String, what: Addition): Boolean {
+        val editor = editor ?: return false
+        val found = editor.duplicates(playlistUid, what)
+        if (found == null || found.already == 0) { // a failure to check shows when adding fails too
+            editor.addToPlaylist(playlistUid, what)
+            return true
+        }
+        dialog = Dialog.Duplicates(playlistUid, name, what, found)
+        return false
+    }
+
     internal sealed interface Sheet {
         data class RecentMenu(val recent: Recent) : Sheet
         data class PlaylistMenu(val playlist: Playlist) : Sheet
@@ -185,6 +202,8 @@ class PlaylistActions(
         data class DeleteFromLibrary(val what: Deletion) : Dialog
         /** Removing an album or artist from this phone only, which is asked first. */
         data class RemoveHere(val kind: ProfileItemKind, val uid: String, val name: String) : Dialog
+        /** "Already in playlist": adding [what] to playlist [playlistUid], called [name], which has [found] of it. */
+        data class Duplicates(val playlistUid: String, val name: String, val what: Addition, val found: ng.kithso.android.data.Duplicates) : Dialog
     }
 }
 
@@ -514,7 +533,8 @@ fun PlaylistSheets(
                 added = R.string.playlist_added,
                 load = editor::playlistChoices,
                 onNew = { actions.dialog = PlaylistActions.Dialog.NewPlaylist(sheet.what) },
-                onPick = { editor.addToPlaylist(it.uid, sheet.what) },
+                outer = scope,
+                onPick = { actions.addToPlaylistChecked(it.uid, it.name, sheet.what) },
             )
         }
         is PlaylistActions.Sheet.AddToGroup -> if (editor != null) {
@@ -526,7 +546,11 @@ fun PlaylistSheets(
                 added = R.string.album_group_added,
                 load = editor::albumGroupChoices,
                 onNew = { actions.dialog = PlaylistActions.Dialog.NewGroup(sheet.albumUid) },
-                onPick = { editor.addToAlbumGroup(it.uid, sheet.albumUid) },
+                outer = scope,
+                onPick = {
+                    editor.addToAlbumGroup(it.uid, sheet.albumUid)
+                    true
+                },
             )
         }
     }
@@ -608,6 +632,13 @@ fun PlaylistSheets(
         }
         is PlaylistActions.Dialog.RemoveHere -> if (remover != null) {
             RemoveHereDialog(remover, actions.playback, dialog, scope, onDismiss = { actions.dialog = null })
+        }
+        is PlaylistActions.Dialog.Duplicates -> if (editor != null) {
+            DuplicatesDialog(dialog, onAdd = { skip ->
+                actions.dialog = null
+                editor.addToPlaylist(dialog.playlistUid, dialog.what, skipDuplicates = skip)
+                Toast.makeText(context, context.getString(R.string.playlist_added, dialog.name), Toast.LENGTH_SHORT).show()
+            }, onDismiss = { actions.dialog = null })
         }
     }
 }
@@ -827,7 +858,10 @@ private fun AddToSheet(
     @StringRes added: Int,
     load: suspend () -> List<PlaylistChoice>?,
     onNew: () -> Unit,
-    onPick: (PlaylistChoice) -> Unit,
+    // Outlives the sheet, which closes as onPick starts.
+    outer: CoroutineScope,
+    // Returns whether it was added, to say so; it may ask first instead.
+    onPick: suspend (PlaylistChoice) -> Boolean,
 ) {
     val state = rememberModalBottomSheetState()
     val scope = rememberCoroutineScope()
@@ -859,14 +893,47 @@ private fun AddToSheet(
                     colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
                     modifier = Modifier.clickable {
                         close {
-                            onPick(choice)
-                            Toast.makeText(context, toast, Toast.LENGTH_SHORT).show()
+                            outer.launch {
+                                if (onPick(choice)) Toast.makeText(context, toast, Toast.LENGTH_SHORT).show()
+                            }
                         }
                     },
                 )
             }
         }
     }
+}
+
+/**
+ * "Already in playlist", when what Add to playlist adds is partly or wholly in the playlist:
+ * Add anyway, Skip duplicates (when some of several are new), or Cancel. [onAdd] is told
+ * whether to skip them.
+ */
+@Composable
+private fun DuplicatesDialog(dialog: PlaylistActions.Dialog.Duplicates, onAdd: (skipDuplicates: Boolean) -> Unit, onDismiss: () -> Unit) {
+    val (adding, already) = dialog.found
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.playlist_duplicate_title)) },
+        text = {
+            Text(
+                when {
+                    adding <= 1 -> stringResource(R.string.playlist_duplicate_text)
+                    already >= adding -> stringResource(R.string.playlist_duplicates_all_text)
+                    else -> pluralStringResource(R.plurals.playlist_duplicates_text, already, already, adding)
+                },
+            )
+        },
+        confirmButton = {
+            Row {
+                if (already < adding) TextButton(onClick = { onAdd(true) }) { Text(stringResource(R.string.skip_duplicates)) }
+                TextButton(onClick = { onAdd(false) }) { Text(stringResource(R.string.add_anyway)) }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
+        },
+    )
 }
 
 /**

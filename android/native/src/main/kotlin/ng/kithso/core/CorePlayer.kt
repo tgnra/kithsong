@@ -142,17 +142,24 @@ class CorePlayer(private val listener: (Event) -> Unit) : AutoCloseable {
 
     /**
      * What Queue adds for [uid] of [library], at the end of up next: its tracks with a file
-     * here, as one block called [name] unless [asTracks] or [name] is null (mc_up_next_add_load).
+     * here, as one block called [name] unless [name] is null (mc_up_next_add_load).
      * An album or album group added while an album plays in order goes after the rest of that
      * album instead (mc_player_up_next_add). False if it has none. Tracks of up next are items
      * like any other, at the end of the queue: [Event.Queue] says so, and can lag by seconds
      * behind [Status.count]; [queueUid] says what the new items are. Call on [library]'s thread.
      */
-    fun addUpNext(library: CoreLibrary, kind: UpNextKind, uid: String, name: String?, asTracks: Boolean): Boolean =
-        nativeUpNextAdd(handle, library.handle, kind.ordinal, uid, name, asTracks)
+    fun addUpNext(library: CoreLibrary, kind: UpNextKind, uid: String, name: String?): Boolean =
+        nativeUpNextAdd(handle, library.handle, kind.ordinal, uid, name)
 
     /** Up next now, in the order it plays. */
     val upNext: List<UpNextEntry> get() = nativeUpNext(handle).asList()
+
+    /**
+     * Shuffled, the name of the album, playlist, artist or album group the list is from, which
+     * goes on shuffling once up next is done: for the queue's last row. Null when shuffle is off,
+     * with no list, or for one that isn't from something with a name. Call on [library]'s thread.
+     */
+    fun continueShuffling(library: CoreLibrary): String? = nativeContinueShuffling(handle, library.handle)
 
     /** Entry [id] goes to place [to] (0 first). */
     fun moveUpNext(id: Int, to: Int) = nativeUpNextMove(handle, id, to)
@@ -252,9 +259,10 @@ class CorePlayer(private val listener: (Event) -> Unit) : AutoCloseable {
         @JvmStatic external fun nativeSetShuffle(handle: Long, on: Boolean)
         @JvmStatic external fun nativeOrder(handle: Long, from: Int, count: Int): IntArray
         @JvmStatic external fun nativeUpNextAdd(
-            handle: Long, library: Long, kind: Int, uid: String, name: String?, asTracks: Boolean,
+            handle: Long, library: Long, kind: Int, uid: String, name: String?,
         ): Boolean
         @JvmStatic external fun nativeUpNext(handle: Long): Array<UpNextEntry>
+        @JvmStatic external fun nativeContinueShuffling(handle: Long, library: Long): String?
         @JvmStatic external fun nativeUpNextMove(handle: Long, id: Int, to: Int)
         @JvmStatic external fun nativeUpNextRemove(handle: Long, id: Int)
         @JvmStatic external fun nativeUpNextClear(handle: Long)

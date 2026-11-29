@@ -42,6 +42,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -57,7 +59,8 @@ import ng.kithso.core.CoreScrobbler
  * Settings' Scrobbling section: the group's account on Last.fm or the service chosen instead
  * (sign in, in the browser, or sign out), what's waiting to be sent, and this phone's own
  * switch. Read again every few seconds while shown, since an account arriving by sync or
- * plays being sent change it.
+ * plays being sent change it. Until it's first been read, the account is a placeholder rather
+ * than a passing "Not signed in".
  */
 @Composable
 fun ScrobblingSettings(scrobbling: Scrobbling) {
@@ -92,7 +95,14 @@ fun ScrobblingSettings(scrobbling: Scrobbling) {
         else -> null
     }
     val canSignIn = state.hasKey || state.username != null
-    ListItem(
+    if (!state.loaded) {
+        val loading = stringResource(R.string.scrobble_loading)
+        ListItem(
+            headlineContent = { Skeleton(width = 88.dp, height = 18.dp) },
+            supportingContent = { Skeleton(width = 152.dp, modifier = Modifier.padding(top = 6.dp)) },
+            modifier = Modifier.clearAndSetSemantics { contentDescription = loading },
+        )
+    } else ListItem(
         headlineContent = { Text(service) },
         supportingContent = {
             Column(Modifier.semantics { liveRegion = LiveRegionMode.Polite }) {
@@ -124,7 +134,7 @@ fun ScrobblingSettings(scrobbling: Scrobbling) {
         trailingContent = { Switch(checked = state.enabled, onCheckedChange = null) },
         modifier = Modifier.toggleable(state.enabled, role = Role.Switch) { scrobbling.setEnabled(it) },
     )
-    Text(
+    if (state.loaded) Text(
         stringResource(R.string.scrobble_note, service),
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,

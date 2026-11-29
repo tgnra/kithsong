@@ -382,6 +382,12 @@ static void search(void) {
   show_results(v.query);
 }
 
+void search_view_clear(void) {
+  if (!v.entry) return;
+  gtk_editable_set_text(GTK_EDITABLE(v.entry), "");
+  search(); /* at once, not after the pause, so the old results don't show */
+}
+
 static void on_search_changed(GtkSearchEntry *entry, gpointer user) {
   (void)entry;
   (void)user;

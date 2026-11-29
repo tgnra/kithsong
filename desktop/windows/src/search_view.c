@@ -1252,6 +1252,12 @@ void search_view_focus(void) {
   SendMessageW(v.edit, EM_SETSEL, 0, -1);
 }
 
+void search_view_clear(void) {
+  if (!v.edit) return;
+  SetWindowTextW(v.edit, L"");
+  search(); /* at once, not after the pause, so the old results don't show */
+}
+
 void search_view_set_text(const wchar_t *text) {
   if (v.edit) SetWindowTextW(v.edit, text); /* EN_CHANGE searches */
 }

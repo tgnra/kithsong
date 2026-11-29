@@ -49,10 +49,10 @@ class HlsServer(
         listen()
     }
 
-    /** What the stream is: [codecs] as in RFC 6381, and the [picture], as HLS says it, if any. The playlists wait for this. */
-    fun describe(codecs: String, bitRate: Int, picture: String? = null) = monitor.withLock {
+    /** What the stream is: [codecs] as in RFC 6381. The playlists wait for this. */
+    fun describe(codecs: String, bitRate: Int, width: Int, height: Int, fps: Int) = monitor.withLock {
         variant = "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-INDEPENDENT-SEGMENTS\n" +
-            "#EXT-X-STREAM-INF:BANDWIDTH=$bitRate,CODECS=\"$codecs\"${picture?.let { ",$it" }.orEmpty()}\n" +
+            "#EXT-X-STREAM-INF:BANDWIDTH=$bitRate,CODECS=\"$codecs\",RESOLUTION=${width}x$height,FRAME-RATE=$fps.000\n" +
             "stream.m3u8\n"
         changed.signalAll()
     }
@@ -108,7 +108,7 @@ class HlsServer(
         when {
             body != null -> {
                 writeHead(out, "200 OK", "${CORS}Content-Type: $type\r\nCache-Control: no-store\r\nContent-Length: ${body.size}\r\n")
-                if (method == "GET") if (segment) send(body, out) else out.write(body)
+                if (method == "GET") if (segment) send(client, body, out) else out.write(body)
             }
             // A playlist that didn't come in time; otherwise there's no such segment.
             !segment && !closed -> writeHead(out, "503 Service Unavailable", "${CORS}Content-Length: 0\r\n")
@@ -116,7 +116,7 @@ class HlsServer(
         }
     }
 
-    private fun send(body: ByteArray, out: OutputStream) {
+    private fun send(client: Socket, body: ByteArray, out: OutputStream) {
         val start = System.nanoTime()
         var at = 0
         var told = false
@@ -137,7 +137,18 @@ class HlsServer(
                     tell(true)
                 }
             }
-            if (!told) tell(false)
+            if (told) return
+            if (body.size > SEND_BUFFER * 2) {
+                tell(false)
+            } else {
+                // All of it may fit in the buffer, so it's there once the device hangs up. It may
+                // take its time over that, so it seems slower, never faster.
+                client.shutdownOutput()
+                client.soTimeout = HANG_UP_MS
+                val input = client.getInputStream()
+                while (input.read() >= 0) Unit
+                onSent(body.size.toLong(), (System.nanoTime() - start) / 1_000_000, false)
+            }
         } catch (e: IOException) {
             // The device gave up on it, which it may do for being slow; if it wasn't, it says nothing.
             if (!told && !closed && System.nanoTime() - start > targetSeconds * 1_000_000_000L) tell(true)
@@ -166,6 +177,7 @@ class HlsServer(
         /** How many there are before it's played: a player starts three from the end. */
         const val START = 3
         const val SEND_BUFFER = 64 * 1024
+        const val HANG_UP_MS = 3000
         const val SEND_PART = 16 * 1024
         const val WAIT_MS = 12_000L
     }

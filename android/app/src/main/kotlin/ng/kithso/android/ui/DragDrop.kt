@@ -19,6 +19,7 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
@@ -60,6 +61,8 @@ import ng.kithso.android.data.Addition
 import ng.kithso.android.data.CollectionRef
 import ng.kithso.android.data.Library
 import ng.kithso.android.data.PlaylistEditor
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
 
 // Dragging tracks onto manual playlists and albums onto manual album groups, in the tablet
 // layout only, as on the desktops (desktop/linux/src/drag.h). Smart lists take nothing.
@@ -106,7 +109,12 @@ internal fun canDrop(item: DragItem, ref: CollectionRef, playlists: Set<String>,
  * tiles and rows know whether they drag.
  */
 @Stable
-internal class DragDrop(private val editor: PlaylistEditor, private val context: Context) {
+internal class DragDrop(
+    private val editor: PlaylistEditor,
+    private val actions: PlaylistActions,
+    private val scope: CoroutineScope,
+    private val context: Context,
+) {
     // The manual playlists' and album groups' uids, read again after each change to them.
     private var playlists by mutableStateOf(emptySet<String>())
     private var groups by mutableStateOf(emptySet<String>())
@@ -115,21 +123,22 @@ internal class DragDrop(private val editor: PlaylistEditor, private val context:
 
     /**
      * Adds [item] to [ref], called [name], as picking it in Add to playlist or Add to album
-     * group does: the same change, which syncs, and the same toast saying where it went.
+     * group does: the same change, which syncs, the same "Already in playlist" for a track it
+     * has, and the same toast saying where it went.
      */
     fun drop(item: DragItem, ref: CollectionRef, name: String) {
         if (!accepts(item, ref)) return
-        val added = when (item) {
-            is DragItem.Track -> {
-                editor.addToPlaylist(ref.uid, Addition.Tracks(listOf(item.uid)))
-                R.string.playlist_added
+        when (item) {
+            is DragItem.Track -> scope.launch {
+                if (actions.addToPlaylistChecked(ref.uid, name, Addition.Tracks(listOf(item.uid)))) {
+                    Toast.makeText(context, context.getString(R.string.playlist_added, name), Toast.LENGTH_SHORT).show()
+                }
             }
             is DragItem.Album -> {
                 editor.addToAlbumGroup(ref.uid, item.uid)
-                R.string.album_group_added
+                Toast.makeText(context, context.getString(R.string.album_group_added, name), Toast.LENGTH_SHORT).show()
             }
         }
-        Toast.makeText(context, context.getString(added, name), Toast.LENGTH_SHORT).show()
     }
 
     suspend fun load() {
@@ -142,14 +151,16 @@ internal class DragDrop(private val editor: PlaylistEditor, private val context:
 internal val LocalDragDrop = staticCompositionLocalOf<DragDrop?> { null }
 
 /**
- * A [DragDrop] for [editor], which reads the manual lists again whenever [library] changes or
+ * A [DragDrop] for [actions]' editor, which reads the manual lists again whenever [library] changes or
  * an edit is made: a smart list made or deleted changes the library, a playlist renamed or
  * emptied may not.
  */
 @Composable
-internal fun rememberDragDrop(editor: PlaylistEditor?, library: Library?): DragDrop? {
+internal fun rememberDragDrop(actions: PlaylistActions, library: Library?): DragDrop? {
+    val editor = actions.editor
     val context = LocalContext.current.applicationContext
-    val dragDrop = remember(editor, context) { editor?.let { DragDrop(it, context) } }
+    val scope = rememberCoroutineScope()
+    val dragDrop = remember(editor, actions, scope, context) { editor?.let { DragDrop(it, actions, scope, context) } }
     LaunchedEffect(dragDrop, library) {
         if (dragDrop != null) editor?.edits?.collect { dragDrop.load() }
     }

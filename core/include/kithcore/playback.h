@@ -133,6 +133,13 @@ mc_status mc_player_set_shuffle(mc_player *player, int on);
  * framework the order (Android's Media3 timeline). */
 mc_status mc_player_order(mc_player *player, int from, int count, int *out);
 
+/* What the list is from (not up next's tracks): its origin's context and context_uid (room for
+ * MC_UID_STRLEN; "" if none), as given to mc_player_set_queue() and the like, even for a queue
+ * started shuffled. Shuffled, the list never ends, so this is what goes on once up next is done:
+ * with mc_library_context_name(), the queue's "Continue shuffling" row. MC_ERR_NOT_FOUND, with
+ * MC_PLAY_CONTEXT_UNKNOWN and "", when there's no list. */
+mc_status mc_player_list_context(mc_player *player, mc_play_context *context, char *context_uid);
+
 /* A track to add to up next. All of it is copied. */
 typedef struct mc_up_next_track {
   const char *path;
@@ -147,8 +154,8 @@ typedef struct mc_up_next_add {
   const mc_up_next_track *tracks;
   int count;
   /* What's added as a whole, an album say, is one entry, a block: its row has title and artist
-   * (which may be NULL). With a NULL title, each track is an entry of its own, for a track by
-   * itself or for mc_settings_queue_tracks(). */
+   * (which may be NULL). With a NULL title, each track is an entry of its own, as for a track by
+   * itself. */
   const char *title, *artist;
   mc_play_context context;   /* what the play log says of these tracks, as mc_play_origin does */
   const char *context_uid;
@@ -166,13 +173,12 @@ typedef enum mc_up_next_kind {
 } mc_up_next_kind;
 
 /* What Queue adds for something in the library: its tracks with a file on this device, as *out,
- * for mc_player_up_next_add(). Anything but a track is one
- * block called name, unless name is NULL or as_tracks (mc_settings_queue_tracks()) says a track
- * each. A block's artist is an album's credit, what a playlist or album group is (that string,
- * in the language set now), and NULL for an artist's, whose row says how many tracks are left.
- * MC_ERR_NOT_FOUND if it has no track with a file here, or isn't there. Free with
- * mc_up_next_add_free(). */
-mc_status mc_up_next_add_load(mc_library *lib, mc_up_next_kind kind, const char *uid, const char *name, int as_tracks,
+ * for mc_player_up_next_add(). Anything but a track is one block called name, unless name is
+ * NULL: then a track each. A block's artist is an album's credit, what a playlist or album group
+ * is (that string, in the language set now), and NULL for an artist's, whose row says how many
+ * tracks are left. MC_ERR_NOT_FOUND if it has no track with a file here, or isn't there. Free
+ * with mc_up_next_add_free(). */
+mc_status mc_up_next_add_load(mc_library *lib, mc_up_next_kind kind, const char *uid, const char *name,
                               mc_up_next_add **out);
 void mc_up_next_add_free(mc_up_next_add *add);
 

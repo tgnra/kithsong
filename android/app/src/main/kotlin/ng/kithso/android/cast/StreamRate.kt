@@ -7,8 +7,7 @@ package ng.kithso.android.cast
  *
  * Coming down is quick: straight to the first level that fits. Going up again is one level at a
  * time, and only after a while with much more room than that needs; having to come down again
- * makes the next wait longer. [tooSlow] is for a network that can't take the last level either,
- * which is decided slowly, as there's no way back from it.
+ * makes the next wait longer. Under the last level there's nothing.
  *
  * Times are in ms, from any start. Safe from any thread.
  */
@@ -26,10 +25,6 @@ class StreamRate(private val levels: List<Int>, startMs: Long) {
     var level = 0
         private set
 
-    @get:Synchronized
-    var tooSlow = false
-        private set
-
     /**
      * [bytes] took [ms] to get to the device, finished at [nowMs]. A transfer still under way can
      * be given too ([unfinished]), for what has gone so far.
@@ -38,16 +33,17 @@ class StreamRate(private val levels: List<Int>, startMs: Long) {
     fun sent(bytes: Long, ms: Long, nowMs: Long, unfinished: Boolean = false) {
         samples += Sample(bytes, ms.coerceAtLeast(1), nowMs)
         while (samples.size > SAMPLES || samples.first().atMs < nowMs - SAMPLE_AGE_MS) samples.removeFirst()
-        // One is enough if it's that slow.
+        // One that's still not there is enough by itself, however fast the ones before were: the
+        // device may have nothing left by the time there are more.
         if (samples.size < SAMPLES && !unfinished) return
-        val rate = samples.sumOf { it.bytes } * 8000 / samples.sumOf { it.ms }
+        val counted = if (unfinished) listOf(samples.last()) else samples
+        val rate = counted.sumOf { it.bytes } * 8000 / counted.sumOf { it.ms }
         val settled = nowMs - changedMs
         when {
             level < levels.lastIndex && rate < levels[level] * ROOM -> {
                 val fits = (level + 1..levels.lastIndex).firstOrNull { rate >= levels[it] * ROOM }
                 down(fits ?: levels.lastIndex, nowMs)
             }
-            level == levels.lastIndex && rate < levels[level] * LAST_ROOM && settled >= SETTLE_MS && samples.size >= SAMPLES -> tooSlow = true
             level > 0 && settled >= upWaitMs && rate > levels[level - 1] * UP_ROOM && stalls.none { it > nowMs - UP_WAIT_MS } -> {
                 level--
                 changedMs = nowMs
@@ -63,7 +59,7 @@ class StreamRate(private val levels: List<Int>, startMs: Long) {
         stalls += nowMs
         while (stalls.first() < nowMs - STALL_AGE_MS) stalls.removeFirst()
         if (stalls.size < STALLS) return
-        if (level < levels.lastIndex) down(level + 1, nowMs) else tooSlow = true
+        if (level < levels.lastIndex) down(level + 1, nowMs)
     }
 
     private fun down(to: Int, nowMs: Long) {
@@ -79,7 +75,6 @@ class StreamRate(private val levels: List<Int>, startMs: Long) {
         const val SAMPLE_AGE_MS = 30_000L
         // How much faster than a level the network has to be for it, as neither is steady.
         const val ROOM = 1.4
-        const val LAST_ROOM = 1.1
         const val UP_ROOM = 2.5
         // What the device has already is played before a change is heard of: over the six
         // seconds it's behind.

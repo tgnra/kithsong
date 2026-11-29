@@ -11,6 +11,10 @@ sealed interface Addition {
     data class Album(val uid: String) : Addition
 }
 
+/** Of the [adding] tracks an [Addition] adds to a playlist, how many it has [already]. */
+@Immutable
+data class Duplicates(val adding: Int, val already: Int)
+
 /** A manual playlist, as Add to playlist lists it, or a manual album group, as Add to album group does. */
 @Immutable
 data class PlaylistChoice(val uid: String, val name: String)
@@ -51,8 +55,17 @@ interface PlaylistEditor {
     /** Whether [playlistUid] is a manual playlist, which can be edited. */
     suspend fun isEditable(playlistUid: String): Boolean
 
-    /** Adds [what] to the end of playlist [playlistUid]. */
-    fun addToPlaylist(playlistUid: String, what: Addition)
+    /**
+     * How many of the tracks [what] adds playlist [playlistUid] has already, which Add to
+     * playlist asks about first; null on failure.
+     */
+    suspend fun duplicates(playlistUid: String, what: Addition): Duplicates?
+
+    /**
+     * Adds [what] to the end of playlist [playlistUid]; with [skipDuplicates], only the tracks
+     * it doesn't have already.
+     */
+    fun addToPlaylist(playlistUid: String, what: Addition, skipDuplicates: Boolean = false)
 
     /** Makes an empty playlist called [name]. */
     fun newPlaylist(name: String)

@@ -57,20 +57,91 @@ static void on_create(AdwEntryRow *entry, gpointer data) {
   g_free(name);
 }
 
+/* An add waiting on "Already in playlist". */
+typedef struct pending_add {
+  mc_library *lib;
+  char playlist_uid[MC_UID_STRLEN], track_uid[MC_UID_STRLEN];
+  void (*done)(void *user, add_result result);
+  void *user;
+} pending_add;
+
+static add_result append(mc_library *lib, const char *playlist_uid, const char *track_uid) {
+  if (mc_playlist_append(lib, playlist_uid, track_uid, NULL) != MC_OK) return ADD_FAILED;
+  mc_library_record_opened(lib, MC_RECENT_PLAYLIST, playlist_uid); /* changed: first in the recents */
+  return ADD_DONE;
+}
+
+static void finish(pending_add *a, add_result result) {
+  if (a->done) a->done(a->user, result);
+  g_free(a);
+}
+
+static void on_duplicate_response(AdwAlertDialog *dialog, const char *response, gpointer data) {
+  (void)dialog;
+  pending_add *a = data;
+  finish(a, strcmp(response, "add") ? ADD_CANCELLED : append(a->lib, a->playlist_uid, a->track_uid));
+}
+
+void add_to_playlist_append(GtkWidget *parent, mc_library *lib, const char *playlist_uid, const char *track_uid,
+                            void (*done)(void *user, add_result result), void *user) {
+  if (!lib || !playlist_uid || !track_uid || strlen(playlist_uid) >= MC_UID_STRLEN ||
+      strlen(track_uid) >= MC_UID_STRLEN) {
+    if (done) done(user, ADD_FAILED);
+    return;
+  }
+  mc_track_list *tracks = NULL;
+  if (mc_library_list_playlist_tracks(lib, playlist_uid, &tracks) != MC_OK) {
+    if (done) done(user, ADD_FAILED);
+    return;
+  }
+  gboolean there = FALSE;
+  for (int i = 0; tracks && i < tracks->count && !there; i++) there = !strcmp(tracks->items[i].uid, track_uid);
+  mc_track_list_free(tracks);
+  if (!there) {
+    add_result result = append(lib, playlist_uid, track_uid);
+    if (done) done(user, result);
+    return;
+  }
+
+  pending_add *a = g_new0(pending_add, 1);
+  a->lib = lib;
+  strcpy(a->playlist_uid, playlist_uid);
+  strcpy(a->track_uid, track_uid);
+  a->done = done;
+  a->user = user;
+  AdwDialog *alert = adw_alert_dialog_new(mc_str(MC_STR_PLAYLIST_DUPLICATE_TITLE), mc_str(MC_STR_PLAYLIST_DUPLICATE_TEXT));
+  adw_alert_dialog_add_responses(ADW_ALERT_DIALOG(alert), "cancel", mc_str_mnemonic(MC_STR_CANCEL), "add",
+                                 mc_str_mnemonic(MC_STR_ADD_ANYWAY), NULL);
+  adw_alert_dialog_set_response_appearance(ADW_ALERT_DIALOG(alert), "add", ADW_RESPONSE_SUGGESTED);
+  adw_alert_dialog_set_default_response(ADW_ALERT_DIALOG(alert), "cancel");
+  adw_alert_dialog_set_close_response(ADW_ALERT_DIALOG(alert), "cancel");
+  g_signal_connect(alert, "response", G_CALLBACK(on_duplicate_response), a);
+  adw_dialog_present(alert, parent);
+}
+
+/* The picker is held (a ref on its dialog) while its add is asked about. */
+static void on_picker_added(void *user, add_result result) {
+  picker *p = user;
+  if (result == ADD_FAILED) {
+    toast(p, mc_str(MC_STR_PLAYLIST_ADD_FAILED));
+  } else if (result == ADD_DONE) {
+    /* Close first: changed reloads the window behind. */
+    adw_dialog_close(ADW_DIALOG(p->dialog));
+    if (p->changed) p->changed(p->user);
+  }
+  g_object_unref(p->dialog);
+}
+
 static void on_playlist_activated(GtkListBox *list, GtkListBoxRow *row, gpointer data) {
   (void)list;
   picker *p = data;
   const char *uid = g_object_get_data(G_OBJECT(row), "uid");
-  if (!uid || mc_playlist_append(p->lib, uid, p->track_uid, NULL) != MC_OK) {
+  if (!uid) {
     toast(p, mc_str(MC_STR_PLAYLIST_ADD_FAILED));
     return;
   }
-  mc_library_record_opened(p->lib, MC_RECENT_PLAYLIST, uid); /* changed: first in the recents */
-  /* Close first: changed reloads the window behind. */
   g_object_ref(p->dialog);
-  adw_dialog_close(ADW_DIALOG(p->dialog));
-  if (p->changed) p->changed(p->user);
-  g_object_unref(p->dialog);
+  add_to_playlist_append(p->dialog, p->lib, uid, p->track_uid, on_picker_added, p);
 }
 
 void add_to_playlist_present(GtkWidget *parent, mc_library *lib, const char *track_uid, gboolean here,

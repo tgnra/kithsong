@@ -75,7 +75,7 @@ void mc_up_next_add_free(mc_up_next_add *add) {
   free(l);
 }
 
-mc_status mc_up_next_add_load(mc_library *lib, mc_up_next_kind kind, const char *uid, const char *name, int as_tracks,
+mc_status mc_up_next_add_load(mc_library *lib, mc_up_next_kind kind, const char *uid, const char *name,
                               mc_up_next_add **out) {
   /* What's played as, for the play log, and the second line of a block's row: what it is, or with
    * none given, its tracks left. */
@@ -110,7 +110,7 @@ mc_status mc_up_next_add_load(mc_library *lib, mc_up_next_kind kind, const char 
   if (kind != MC_UP_NEXT_TRACK) {
     snprintf(l->uid, sizeof l->uid, "%s", uid);
     l->add.context_uid = l->uid;
-    if (!as_tracks && name) {
+    if (name) {
       l->title = mc_strdup(name);
       if (kind == MC_UP_NEXT_ALBUM) l->artist = album_credit(lib, uid);
       else if (k_kinds[kind].has_line) l->artist = mc_strdup(mc_str(k_kinds[kind].line));

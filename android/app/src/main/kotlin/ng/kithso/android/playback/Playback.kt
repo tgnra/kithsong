@@ -84,6 +84,12 @@ interface Playback {
     val upNext: List<UpNextEntry> get() = emptyList()
 
     /**
+     * Shuffled, the name of the album, playlist, artist or album group that goes on shuffling once
+     * [upNext] is done, for the queue's last row; null when that isn't what comes next.
+     */
+    val continueShuffling: String? get() = null
+
+    /**
      * Queue: adds [what], those of its tracks with a file here, to the end of the queue, as a row
      * each or as one row by the setting; an album while an album plays in order goes after the rest
      * of that album (see [ng.kithso.core.CorePlayer.addUpNext]). False if it has none.

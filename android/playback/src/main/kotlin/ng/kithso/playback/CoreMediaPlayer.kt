@@ -145,6 +145,9 @@ class CoreMediaPlayer(
             )
         }
 
+    /** See [CorePlayer.continueShuffling]. Call on [library]'s thread. */
+    fun continueShuffling(library: CoreLibrary): String? = core.continueShuffling(library)
+
     /** Another device the sound goes to, whose volume is its own; see [remoteOutput]. */
     interface RemoteOutput {
         /** 0 to 1, as the device last said. */
@@ -220,8 +223,8 @@ class CoreMediaPlayer(
     }
 
     /** See [CorePlayer.addUpNext]. Off the main thread, on [library]'s. */
-    fun addUpNext(library: CoreLibrary, kind: CorePlayer.UpNextKind, uid: String, name: String?, asTracks: Boolean) =
-        core.addUpNext(library, kind, uid, name, asTracks)
+    fun addUpNext(library: CoreLibrary, kind: CorePlayer.UpNextKind, uid: String, name: String?) =
+        core.addUpNext(library, kind, uid, name)
 
     fun moveUpNext(id: Int, to: Int) = core.moveUpNext(id, to)
     fun removeUpNext(id: Int) = core.removeUpNext(id)

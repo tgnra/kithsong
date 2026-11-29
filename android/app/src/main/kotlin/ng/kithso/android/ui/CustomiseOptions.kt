@@ -4,25 +4,21 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.add
-import androidx.compose.foundation.layout.asPaddingValues
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -38,84 +34,94 @@ import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import ng.kithso.android.R
 
 /**
- * The phone's Customise page, from the top of Settings: the main screen's sections, to drag into the
- * order it shows them in. [onOrder] has each new order, once a drag is let go or a section is
- * moved by an accessibility action. A drag is felt as it starts, at each place it passes and as
- * it's let go. Under Artists is whether those only credited on others'
- * tracks are folded away ([foldCredited]), which [onFoldCredited] changes; only while there are
- * enough of them to fold ([canFoldCredited], see [foldsCreditedArtists]).
+ * The phone's Customise options, shown in its Settings: the main screen's sections (Recents
+ * aside, which stays at the top) in [order], and whether the artists only credited on others'
+ * tracks are folded away under Artists ([foldCredited]); that's only offered while there are
+ * enough of them to fold ([canFoldCredited], see [foldsCreditedArtists]). The tablet and rail
+ * layouts list their sections in the sidebar, so they have none of this.
  */
+class CustomiseOptions(
+    val order: List<Section>,
+    val onOrder: (List<Section>) -> Unit,
+    val canFoldCredited: Boolean,
+    val foldCredited: Boolean,
+    val onFoldCredited: (Boolean) -> Unit,
+)
+
+/**
+ * Drags [CustomiseOptions]' sections into order, in a list of its own owner's ([listState]):
+ * [customiseItems] puts them in it. [onOrder] has each new order once a drag is let go. A drag
+ * is felt as it starts, at each place it passes and as it's let go.
+ */
+@Stable
+class CustomiseDrag(listState: LazyListState) {
+    internal val reorder = ReorderState(listState)
+
+    // The order as dragged, ahead of the options' own until the drag's let go.
+    internal var dragging by mutableStateOf<List<Section>?>(null)
+}
+
 @Composable
-fun CustomiseScreen(
-    order: List<Section>,
-    onOrder: (List<Section>) -> Unit,
-    canFoldCredited: Boolean,
-    foldCredited: Boolean,
-    onFoldCredited: (Boolean) -> Unit,
-    bottomPadding: Dp,
-    onBack: () -> Unit,
-) {
-    // The order as dragged, ahead of [order] until the drag's let go.
-    var dragging by remember { mutableStateOf<List<Section>?>(null) }
-    val sections = dragging ?: order
-    val listState = rememberLazyListState()
-    val reorder = remember(listState) { ReorderState(listState) }
+fun rememberCustomiseDrag(listState: LazyListState, options: CustomiseOptions?): CustomiseDrag {
+    val drag = remember(listState) { CustomiseDrag(listState) }
     val haptics = LocalHapticFeedback.current
+    val reorder = drag.reorder
+    val order = options?.order.orEmpty()
     reorder.isMovable = { it is Section }
     reorder.onStart = { haptics.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate) }
     reorder.onMove = { from, to ->
-        val now = dragging ?: order
+        val now = drag.dragging ?: order
         val i = now.indexOf(from)
         val j = now.indexOf(to)
         if (i >= 0 && j >= 0) {
-            dragging = now.toMutableList().apply { add(j, removeAt(i)) }
+            drag.dragging = now.toMutableList().apply { add(j, removeAt(i)) }
             haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
         }
     }
     reorder.onDrop = {
         haptics.performHapticFeedback(HapticFeedbackType.GestureEnd)
-        dragging?.let { if (it != order) onOrder(it) }
-        dragging = null
+        drag.dragging?.let { if (it != order) options?.onOrder?.invoke(it) }
+        drag.dragging = null
     }
-    val moveBy: (Int, Int) -> Unit = { i, by ->
-        if (i + by in order.indices) onOrder(order.toMutableList().apply { add(i + by, removeAt(i)) })
-    }
+    return drag
+}
 
-    Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxSize()) {
-        LazyColumn(
-            state = listState,
-            contentPadding = pageSides()
-                .add(WindowInsets(bottom = bottomPadding))
-                .asPaddingValues(),
-            modifier = Modifier.fillMaxSize(),
-        ) {
-            item(key = "header") { ScreenHeader(stringResource(R.string.customise), onBack) }
-            item(key = "heading") {
-                SettingsHeading(stringResource(R.string.customise_sections))
-                Text(
-                    stringResource(R.string.customise_sections_text),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 8.dp),
-                )
-            }
-            itemsIndexed(sections, key = { _, section -> section }) { i, section ->
-                SectionRow(
-                    section,
-                    onMoveUp = if (i > 0) ({ moveBy(i, -1) }) else null,
-                    onMoveDown = if (i < sections.lastIndex) ({ moveBy(i, 1) }) else null,
-                    handle = with(reorder) { Modifier.dragHandle(section) },
-                    lifted = section == reorder.dragged,
-                    modifier = if (section == reorder.dragged) with(reorder) { Modifier.dragged(section) } else Modifier.animateItem(),
-                    option = if (section == Section.Artists && canFoldCredited) ({ FoldCreditedOption(foldCredited, onFoldCredited) }) else null,
-                )
-            }
-        }
+/**
+ * Settings' Customise section: its heading, then a row per section, each dragged by its handle
+ * or moved by an accessibility action, Artists with its fold option under it.
+ */
+fun LazyListScope.customiseItems(options: CustomiseOptions, drag: CustomiseDrag) {
+    item(key = "customise") {
+        SettingsHeading(stringResource(R.string.customise))
+        Text(
+            stringResource(R.string.customise_sections_text),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 8.dp),
+        )
+    }
+    val order = options.order
+    val sections = drag.dragging ?: order
+    val reorder = drag.reorder
+    val moveBy: (Int, Int) -> Unit = { i, by ->
+        if (i + by in order.indices) options.onOrder(order.toMutableList().apply { add(i + by, removeAt(i)) })
+    }
+    itemsIndexed(sections, key = { _, section -> section }) { i, section ->
+        SectionRow(
+            section,
+            onMoveUp = if (i > 0) ({ moveBy(i, -1) }) else null,
+            onMoveDown = if (i < sections.lastIndex) ({ moveBy(i, 1) }) else null,
+            handle = with(reorder) { Modifier.dragHandle(section) },
+            lifted = section == reorder.dragged,
+            modifier = if (section == reorder.dragged) with(reorder) { Modifier.dragged(section) } else Modifier.animateItem(),
+            option = if (section == Section.Artists && options.canFoldCredited) {
+                { FoldCreditedOption(options.foldCredited, options.onFoldCredited) }
+            } else null,
+        )
     }
 }
 

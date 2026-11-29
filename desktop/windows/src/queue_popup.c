@@ -26,6 +26,7 @@ enum {
   NOW_H = 72,   /* what's playing, under the header, when there's something */
   NOW_PAD = 8,  /* inside it */
   NOW_GAP = 4,  /* above and below it */
+  MORE_H = 32,  /* Continue shuffling, under the rows, when that's what comes after them */
   CLEAR_H = 28,
   CLEAR_TEXT_PAD = 12, /* each side of its label */
   ROW_H = 48,
@@ -69,6 +70,7 @@ static struct {
   wchar_t *now_title; /* ...its title, */
   wchar_t *now_byline; /* its artist, or NULL, */
   wchar_t now_duration[16]; /* and its length */
+  wchar_t *more;      /* Continue shuffling the list, under the rows, or NULL */
 
   int focus;           /* the row with the keyboard focus, or -1 with none */
   BOOL focus_clear;    /* Clear has it instead */
@@ -149,10 +151,15 @@ static int now_h(void) {
   return s.now_shown ? scale(NOW_H) : 0;
 }
 
+/* The height of Continue shuffling, under the rows: nothing when the list doesn't go on so. */
+static int more_h(void) {
+  return s.more ? scale(MORE_H) : 0;
+}
+
 static void relayout(void) {
   RECT rc;
   GetClientRect(s.wnd, &rc);
-  RECT view = {0, scale(HEADER_H) + now_h(), rc.right, rc.bottom - scale(PAD)};
+  RECT view = {0, scale(HEADER_H) + now_h(), rc.right, rc.bottom - scale(PAD) - more_h()};
   scroller_resize(&s.scroll, &view, s.count * scale(ROW_H));
 
   const wchar_t *label = mc_wstr(MC_STR_QUEUE_CLEAR);
@@ -217,6 +224,12 @@ static void read_now(void) {
   format_duration(duration_ms, s.now_duration, 16);
 }
 
+/* Shuffled, the list never ends, so it goes on once the queue is done: that, by its name. */
+static void read_more(void) {
+  free(s.more);
+  s.more = playback_continue_shuffling();
+}
+
 static uint32_t id_of(int i) {
   return i >= 0 && i < s.count ? s.rows[i].id : 0;
 }
@@ -236,6 +249,7 @@ static void reload(void) {
   uint32_t focus = id_of(s.focus), drag = id_of(s.drag_row), remove = id_of(s.press_remove);
   int was = s.focus;
   read_now();
+  read_more();
   mc_up_next_list *list = playback_up_next();
   free_rows();
   int n = list ? list->count : 0;
@@ -413,6 +427,19 @@ static void paint_now(canvas *c, const RECT *client) {
   if (s.now_byline) canvas_text(c, s.now_byline, -1, &byline, one_line | DT_END_ELLIPSIS, s.sub_font, dim);
 }
 
+/* What comes once the rows are done, under them: a shuffle mark and Continue shuffling the list,
+ * dimmed, as it's not a row and can't be moved or removed. */
+static void paint_more(canvas *c, const RECT *client) {
+  if (!s.more) return;
+  RECT r = {scale(PAD), s.scroll.view.bottom, client->right - scale(PAD), s.scroll.view.bottom + scale(MORE_H)};
+  COLORREF dim = theme.high_contrast ? theme.text : theme.text2;
+  UINT one_line = DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX;
+  RECT mark = {r.left, r.top, r.left + scale(GRIP_W), r.bottom};
+  canvas_text(c, L"\xE8B1", 1, &mark, one_line | DT_CENTER, s.icon_font, dim); /* Shuffle */
+  RECT text = {mark.right, r.top, r.right - scale(REMOVE_PAD), r.bottom};
+  canvas_text(c, s.more, -1, &text, one_line | DT_END_ELLIPSIS, s.sub_font, dim);
+}
+
 /* A standard button, as the track list's Shuffle is. */
 static void paint_clear(canvas *c) {
   int radius = scale(RADIUS);
@@ -456,6 +483,7 @@ static void paint(HDC dc, const RECT *dirty) {
   RECT rule = {0, scale(HEADER_H) - 1, client.right, scale(HEADER_H)};
   canvas_clear(c, &rule, theme.line, 255);
   paint_now(c, &client);
+  paint_more(c, &client);
 
   scroller_paint(&s.scroll, c);
   if (!s.rounded) canvas_frame(c, &client, 0, 1, theme.high_contrast ? theme.text : theme.line, 255);
@@ -487,10 +515,10 @@ void queue_popup_close(void) {
 
 /* --- UI Automation (uia.h) ---
  *
- * The nodes: what's playing while there's something, Clear, then the list, whose rows come next,
- * then each row's x, its only child. */
+ * The nodes: what's playing while there's something, Clear, the list, Continue shuffling while
+ * the list goes on so, then the list's rows, then each row's x, its only child. */
 
-enum { UI_NOW, UI_CLEAR, UI_LIST, UI_ROWS };
+enum { UI_NOW, UI_CLEAR, UI_LIST, UI_MORE, UI_ROWS };
 
 static int ui_row(int i) {
   return UI_ROWS + i;
@@ -506,7 +534,17 @@ static BOOL ui_node(int i, uia_node *n) {
     n->type = UIA_PaneControlTypeId;
     lstrcpynW(n->name, mc_wstr(MC_STR_QUEUE), 512);
     n->first = s.now_shown ? UI_NOW : UI_CLEAR;
-    n->count = s.now_shown ? 3 : 2;
+    n->count = (s.now_shown ? 3 : 2) + (s.more ? 1 : 0);
+    return TRUE;
+  }
+  if (i == UI_MORE) {
+    if (!s.more) return FALSE;
+    RECT client;
+    GetClientRect(s.wnd, &client);
+    n->type = UIA_TextControlTypeId;
+    SetRect(&n->rect, scale(PAD), s.scroll.view.bottom, client.right - scale(PAD), s.scroll.view.bottom + scale(MORE_H));
+    n->automation_id = L"ContinueShuffling";
+    lstrcpynW(n->name, s.more, 512);
     return TRUE;
   }
   if (i == UI_NOW) {
@@ -633,6 +671,8 @@ static const uia_ops ui_ops = {.node = ui_node, .focus = ui_focus, .at = ui_at, 
 static void ui_changed(void) {
   unsigned long sig = uia_hash(0, &s.count, sizeof s.count);
   sig = uia_hash(sig, &s.now_shown, sizeof s.now_shown);
+  BOOL more = s.more != NULL;
+  sig = uia_hash(sig, &more, sizeof more);
   for (int i = 0; i < s.count; i++) sig = uia_hash(sig, &s.rows[i].id, sizeof s.rows[i].id);
   uia_changed(&ui, sig);
 }
@@ -800,6 +840,7 @@ static LRESULT CALLBACK popup_proc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
       free_rows();
       free(s.now_title);
       free(s.now_byline);
+      free(s.more);
       HFONT fonts[] = {s.title_font, s.font, s.sub_font, s.icon_font};
       for (int i = 0; i < 4; i++)
         if (fonts[i]) DeleteObject(fonts[i]);
@@ -890,7 +931,7 @@ void queue_popup_toggle(HWND anchor, UINT dpi) {
   RECT a;
   GetWindowRect(anchor, &a);
   int rows = max(MIN_ROWS, min(s.count, MAX_ROWS));
-  int w = scale(WIDTH), h = scale(HEADER_H + rows * ROW_H + PAD) + now_h();
+  int w = scale(WIDTH), h = scale(HEADER_H + rows * ROW_H + PAD) + now_h() + more_h();
   int x = a.right - w, y = a.bottom + scale(DROP);
   MONITORINFO mi = {.cbSize = sizeof mi};
   if (GetMonitorInfoW(MonitorFromWindow(anchor, MONITOR_DEFAULTTONEAREST), &mi)) {

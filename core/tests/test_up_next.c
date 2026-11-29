@@ -12,7 +12,6 @@
 #include <string.h>
 
 #include "kithcore/kithcore.h"
-#include "kithcore/settings.h"
 #include "test.h"
 #include "util/platform.h"
 
@@ -291,6 +290,9 @@ static void test_new_list(const char *const *paths) {
   int order[3];
   CHECK(mc_player_order(player, 0, 3, order) == MC_OK);
   CHECK(order[0] == 0 && order[1] == 1 && order[2] == -1);
+  mc_play_context context;
+  CHECK(mc_player_list_context(player, &context, uid) == MC_OK);
+  CHECK(context == MC_PLAY_CONTEXT_PLAYLIST && !strcmp(uid, uid_of('y')));
 
   /* A call that fails has lost nothing, nor has a list of nothing, which starts nothing. */
   CHECK(add(player, NULL, "c", paths) == MC_OK);
@@ -305,6 +307,8 @@ static void test_new_list(const char *const *paths) {
   CHECK(!strcmp(titles(player), "c"));
   mc_player_status_get(player, &st);
   CHECK(st.index == -1 && st.count == 1);
+  CHECK(mc_player_list_context(player, &context, uid) == MC_ERR_NOT_FOUND);
+  CHECK(context == MC_PLAY_CONTEXT_UNKNOWN && !uid[0]);
 
   /* A list brought back keeps it, after the list, whichever item is current. */
   CHECK(mc_player_restore_queue(player, two, 2, 1, &origin) == MC_OK);
@@ -508,21 +512,6 @@ static void test_after_album(const char *const *paths) {
   CHECK(add(player, "B", "qr", paths) == MC_OK);
   CHECK(!strcmp(waiting(player), "0"));
   mc_player_free(player);
-}
-
-static void test_setting(void) {
-  char dir[1100];
-  snprintf(dir, sizeof dir, "%s/up_next_settings", g_dir);
-  mc_remove_tree(dir);
-  mc_settings *s = NULL;
-  CHECK(mc_settings_load(dir, &s) == MC_OK);
-  CHECK(!mc_settings_queue_tracks(s));
-  CHECK(mc_settings_set_queue_tracks(s, 1) == MC_OK && mc_settings_save(s) == MC_OK);
-  mc_settings_free(s);
-  CHECK(mc_settings_load(dir, &s) == MC_OK);
-  CHECK(mc_settings_queue_tracks(s));
-  mc_settings_free(s);
-  mc_remove_tree(dir);
 }
 
 /* The list of a, b and c, playing from a, each track with its letter as its uid. */
@@ -937,7 +926,6 @@ int main(int argc, char **argv) {
   test_list(paths);
   test_new_list(paths);
   test_after_album(paths);
-  test_setting();
 
   mc_player *player = NULL;
   CHECK(mc_player_new(NULL, NULL, &player) == MC_OK);

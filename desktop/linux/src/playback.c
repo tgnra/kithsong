@@ -22,7 +22,6 @@ typedef struct item {
 static struct {
   GtkWindow *win;
   void (*changed)(void *user);
-  gboolean queue_tracks; /* mc_settings_queue_tracks() */
   void *user;
   mc_player *player;
   mc_library *lib; /* where plays are counted, or NULL */
@@ -386,6 +385,7 @@ void playback_set_shuffle(gboolean on) {
   if (s.player) {
     mc_player_set_shuffle(s.player, on);
     refresh();
+    if (changed) queue_button_update(); /* its Continue shuffling row */
   } else if (s.changed) {
     s.changed(s.user);
   }
@@ -515,6 +515,21 @@ char *playback_rest_title(const mc_up_next_entry *e, int64_t *duration_ms) {
   return out;
 }
 
+char *playback_continue_shuffling(void) {
+  if (!s.player || !s.lib) return NULL;
+  mc_player_status st;
+  mc_player_status_get(s.player, &st);
+  mc_play_context context;
+  char uid[MC_UID_STRLEN];
+  char *name = NULL;
+  if (!st.shuffle || mc_player_list_context(s.player, &context, uid) != MC_OK ||
+      mc_library_context_name(s.lib, context, uid, &name) != MC_OK)
+    return NULL;
+  char *out = g_strdup(name);
+  mc_free(name);
+  return out;
+}
+
 gboolean playback_now_playing(const char **title, const char **artist, int *duration_ms) {
   if (!playback_has_current() || s.state == MC_PLAYER_STOPPED) return FALSE;
   mc_player_status st;
@@ -558,11 +573,6 @@ void playback_set_scrobble(gboolean on) {
 
 /* --- The queue, the core's up next --- */
 
-void playback_set_queue_tracks(gboolean on) {
-  s.queue_tracks = on;
-}
-
-
 int playback_up_next_count(void) {
   mc_player_status st = {0};
   if (s.player) mc_player_status_get(s.player, &st);
@@ -596,7 +606,7 @@ void playback_up_next_clear(void) {
 void playback_add(mc_up_next_kind what, const char *uid, const char *name) {
   if (!s.lib || !uid || !ensure_player()) return;
   mc_up_next_add *add = NULL;
-  if (mc_up_next_add_load(s.lib, what, uid, name, s.queue_tracks, &add) == MC_OK) {
+  if (mc_up_next_add_load(s.lib, what, uid, name, &add) == MC_OK) {
     if (mc_player_up_next_add(s.player, add) == MC_OK)
       now_playing_flash(mc_str(MC_STR_QUEUE_ADDED));
     mc_up_next_add_free(add);

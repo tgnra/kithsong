@@ -32,6 +32,8 @@ class Scrobbling(
 ) {
     /** What the Settings screen shows. */
     data class State(
+        /** Whether the account has been read yet; until then the rest is only a guess. */
+        val loaded: Boolean = false,
         val username: String? = null,
         val hasKey: Boolean = true,
         val pending: Int = 0,
@@ -106,8 +108,14 @@ class Scrobbling(
             } catch (e: KithCoreException) {
                 null
             }
-        } ?: return
+        }
+        if (status == null) {
+            // Nothing more to wait for: shown as signed out.
+            mutableState.value = mutableState.value.copy(loaded = true)
+            return
+        }
         mutableState.value = mutableState.value.copy(
+            loaded = true,
             username = status.username,
             hasKey = status.hasKey,
             pending = status.pending,

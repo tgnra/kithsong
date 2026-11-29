@@ -570,6 +570,8 @@ static void on_top_nav_activated(GtkListBox *list, GtkListBoxRow *row, gpointer 
     update_buttons(a);
     return;
   }
+  /* Coming back from another page starts afresh; clicking Search while on it doesn't. */
+  if (g_strcmp0(gtk_stack_get_visible_child_name(a->pages), "search")) search_view_clear();
   show_page(a, "search");
   update_buttons(a);
   search_view_focus();
@@ -1125,17 +1127,11 @@ static void on_album_changed(void *user) {
 }
 
 /* A track played from the track list. From an album (not a playlist), shuffle goes off
- * first so the album plays in order, unless mc_settings_album_in_order() says not to. */
+ * first so the album plays in order. */
 static void on_track_play(void *user, int index) {
   app *a = user;
   AlbumItem *album = track_list_album();
-  if (album && !album->is_playlist && !album->is_group && playback_shuffle()) {
-    mc_settings *settings = NULL;
-    gboolean in_order = TRUE;
-    if (mc_settings_load(a->settings_dir, &settings) == MC_OK) in_order = mc_settings_album_in_order(settings);
-    mc_settings_free(settings);
-    if (in_order) set_shuffle(a, FALSE);
-  }
+  if (album && !album->is_playlist && !album->is_group && playback_shuffle()) set_shuffle(a, FALSE);
   app_play_album(a, index);
 }
 
@@ -1278,16 +1274,33 @@ static GdkDragAction on_playlist_drop_over(void *user, AlbumItem *target, const 
   return item->kind == DRAG_TRACK && target->is_playlist && !target->is_smart ? GDK_ACTION_COPY : 0;
 }
 
+static void on_playlist_drop_added(void *user, add_result result) {
+  app *a = user;
+  if (result == ADD_FAILED) playlist_failed(a, mc_str(MC_STR_PLAYLIST_ADD_FAILED));
+  else if (result == ADD_DONE) app_reload_library(a);
+}
+
+/* Asking "Already in playlist" waits until the drop is over: reloading would rebuild the tile. */
+typedef struct playlist_drop {
+  app *a;
+  char playlist_uid[MC_UID_STRLEN], track_uid[MC_UID_STRLEN];
+} playlist_drop;
+
+static void add_dropped(gpointer data) {
+  playlist_drop *d = data;
+  add_to_playlist_append(GTK_WIDGET(d->a->win), d->a->lib, d->playlist_uid, d->track_uid, on_playlist_drop_added, d->a);
+  g_free(d);
+}
+
 static gboolean on_playlist_dropped(void *user, AlbumItem *target, const drag_item *item, gboolean after) {
   (void)after;
   app *a = user;
   if (!a->lib || !on_playlist_drop_over(a, target, item)) return FALSE;
-  if (mc_playlist_append(a->lib, target->uid, item->uid, NULL) != MC_OK) {
-    playlist_failed(a, mc_str(MC_STR_PLAYLIST_ADD_FAILED));
-    return FALSE;
-  }
-  mc_library_record_opened(a->lib, MC_RECENT_PLAYLIST, target->uid);
-  app_reload_library(a);
+  playlist_drop *d = g_new0(playlist_drop, 1);
+  d->a = a;
+  g_strlcpy(d->playlist_uid, target->uid, sizeof d->playlist_uid);
+  g_strlcpy(d->track_uid, item->uid, sizeof d->track_uid);
+  g_idle_add_once(add_dropped, d);
   return TRUE;
 }
 
@@ -2225,7 +2238,6 @@ static void on_activate(GtkApplication *gapp, gpointer user) {
     playback_set_shuffle(mc_settings_shuffle(settings));
     playback_set_volume(mc_settings_volume(settings));
     playback_set_scrobble(mc_settings_scrobble(settings));
-    playback_set_queue_tracks(mc_settings_queue_tracks(settings));
   }
   mc_settings_free(settings);
 

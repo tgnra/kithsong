@@ -71,8 +71,13 @@ class CastRenderer(surface: Surface, private val width: Int, private val height:
     /** Whether it's still fading to the last picture; another would cut that short. */
     val fading get() = fade < 1f
 
-    /** Fades to [picture] over the frames to come. */
-    fun show(picture: CastPicture) {
+    /** Ends the fade under way, if there's one, there and then. */
+    fun finishFade() {
+        fade = 1f
+    }
+
+    /** Fades to [picture] over the frames to come, or shows it at once if it's to be [still]. */
+    fun show(picture: CastPicture, still: Boolean) {
         front = 1 - front
         upload(textures[front], picture.card)
         colors.copyInto(fromColors)
@@ -82,11 +87,14 @@ class CastRenderer(surface: Surface, private val width: Int, private val height:
             toColors[i * 3 + 1] = (argb shr 8 and 0xff) / 255f
             toColors[i * 3 + 2] = (argb and 0xff) / 255f
         }
-        fade = 0f
+        fade = if (still) 1f else 0f
     }
 
-    /** Draws a frame that's [seconds] after the last, at [us] in the stream. It may wait for the encoder. */
-    fun draw(glows: List<Glow>, seconds: Float, us: Long) {
+    /**
+     * Draws a frame that's [seconds] after the last, at [us] in the stream. It may wait for the
+     * encoder. A [still] one is the same as the last, if [glows] are and no fade is under way.
+     */
+    fun draw(glows: List<Glow>, seconds: Float, us: Long, still: Boolean) {
         fade = (fade + seconds / FADE_S).coerceAtMost(1f)
         val eased = fade * fade * (3 - 2 * fade)
         for (i in colors.indices) colors[i] = fromColors[i] + (toColors[i] - fromColors[i]) * eased
@@ -104,7 +112,7 @@ class CastRenderer(surface: Surface, private val width: Int, private val height:
         GLES20.glUniform4fv(uniform("glows"), GLOWS, glowData, 0)
         GLES20.glUniform3fv(uniform("colors"), GLOWS, colors, 0)
         GLES20.glUniform1f(uniform("fade"), eased)
-        GLES20.glUniform1f(uniform("grain"), (frame++ % 64).toFloat())
+        GLES20.glUniform1f(uniform("grain"), ((if (still) frame else frame++) % 64).toFloat())
         for (i in 0..1) {
             GLES20.glActiveTexture(GLES20.GL_TEXTURE0 + i)
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, textures[if (i == 0) 1 - front else front])

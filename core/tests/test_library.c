@@ -1120,6 +1120,24 @@ static void test_recents(const char *scratch) {
   }
   mc_recent_list_free(list);
 
+  /* What a queue is from, by name: smart lists by their subject, nothing for another context. */
+  const struct {
+    mc_play_context context;
+    const char *uid, *name;
+  } names[] = {{MC_PLAY_CONTEXT_ALBUM, "al1", "Things"},     {MC_PLAY_CONTEXT_ARTIST, "ar1", "Low"},
+               {MC_PLAY_CONTEXT_PLAYLIST, "p1", "Mix"},       {MC_PLAY_CONTEXT_PLAYLIST, "s1", "Loved"},
+               {MC_PLAY_CONTEXT_ALBUM_GROUP, "g1", "Late"},   {MC_PLAY_CONTEXT_ALBUM_GROUP, "s2", "New"},
+               {MC_PLAY_CONTEXT_PLAYLIST, "s2", NULL},        {MC_PLAY_CONTEXT_ALBUM, "nope", NULL},
+               {MC_PLAY_CONTEXT_SHUFFLE, "al1", NULL},        {MC_PLAY_CONTEXT_UNKNOWN, "", NULL}};
+  for (size_t i = 0; i < sizeof names / sizeof names[0]; i++) {
+    char *name = NULL;
+    mc_status st = mc_library_context_name(lib, names[i].context, names[i].uid, &name);
+    CHECK(st == (names[i].name ? MC_OK : MC_ERR_NOT_FOUND));
+    if (names[i].name && name) CHECK_STR(name, names[i].name);
+    CHECK(names[i].name || !name);
+    mc_free(name);
+  }
+
   /* Only items that exist, as the kind given. */
   CHECK(mc_library_record_opened(lib, MC_RECENT_ALBUM, "nope") == MC_ERR_NOT_FOUND);
   CHECK(mc_library_record_opened(lib, MC_RECENT_ARTIST, "al1") == MC_ERR_NOT_FOUND);

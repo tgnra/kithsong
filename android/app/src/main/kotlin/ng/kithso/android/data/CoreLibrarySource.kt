@@ -380,10 +380,10 @@ class CoreLibrarySource(
     }
 
     /**
-     * Adds [what] to the end of [player]'s up next (see [CorePlayer.addUpNext]), as a row per track
-     * if [asTracks]. False if it has no track with a file here.
+     * Adds [what] to the end of [player]'s up next (see [CorePlayer.addUpNext]). False if it has
+     * no track with a file here.
      */
-    suspend fun addUpNext(player: CoreMediaPlayer, what: QueueAddition, asTracks: Boolean): Boolean = withContext(core) {
+    suspend fun addUpNext(player: CoreMediaPlayer, what: QueueAddition): Boolean = withContext(core) {
         val lib = open() ?: return@withContext false
         val smart = what.uid in contents.smart
         val kind = when (what.kind) {
@@ -394,11 +394,16 @@ class CoreLibrarySource(
             CollectionRef.Kind.AlbumGroup -> if (smart) CorePlayer.UpNextKind.SmartAlbumGroup else CorePlayer.UpNextKind.AlbumGroup
         }
         try {
-            player.addUpNext(lib, kind, what.uid, what.name, asTracks)
+            player.addUpNext(lib, kind, what.uid, what.name)
         } catch (e: KithCoreException) {
             Log.e(TAG, "Couldn't add ${what.uid} to the queue", e)
             false
         }
+    }
+
+    /** See [CorePlayer.continueShuffling]: what [player]'s list goes on shuffling, by name, or null. */
+    suspend fun continueShuffling(player: CoreMediaPlayer): String? = withContext(core) {
+        open()?.let { player.continueShuffling(it) }
     }
 
     override fun notePlayed(ref: CollectionRef) {
@@ -483,10 +488,30 @@ class CoreLibrarySource(
         playlistUid in contents.playlists && playlistUid !in contents.smart
     }
 
-    override fun addToPlaylist(playlistUid: String, what: Addition) =
+    override suspend fun duplicates(playlistUid: String, what: Addition): Duplicates? = withContext(core) {
+        try {
+            open()?.let { lib ->
+                val have = lib.playlistTracks(playlistUid).mapTo(HashSet()) { it.uid }
+                val adding = trackUids(lib, what)
+                Duplicates(adding.size, adding.count { it in have })
+            }
+        } catch (e: KithCoreException) {
+            Log.e(TAG, "Couldn't read playlist $playlistUid", e)
+            null
+        }
+    }
+
+    override fun addToPlaylist(playlistUid: String, what: Addition, skipDuplicates: Boolean) =
         edit(EditFailure.PlaylistAdd, "add to playlist $playlistUid") {
-            it.appendToPlaylist(playlistUid, trackUids(it, what))
-            changed(it, ItemKind.Playlist, playlistUid)
+            var uids = trackUids(it, what)
+            if (skipDuplicates) {
+                val have = it.playlistTracks(playlistUid).mapTo(HashSet()) { track -> track.uid }
+                uids = uids.filter { uid -> uid !in have }
+            }
+            if (uids.isNotEmpty()) {
+                it.appendToPlaylist(playlistUid, uids)
+                changed(it, ItemKind.Playlist, playlistUid)
+            }
         }
 
     override fun newPlaylist(name: String) = edit(EditFailure.PlaylistCreate, "make playlist $name") { it.createPlaylist(name) }

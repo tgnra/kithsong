@@ -25,6 +25,7 @@ typedef struct queue_row {
 static struct {
   GtkWidget *button, *popover, *clear, *scroller, *list, *empty;
   GtkWidget *now, *now_title, *now_byline, *now_duration; /* what's playing, above the rows */
+  GtkWidget *more, *more_label; /* what plays once the rows are done, below them */
   GtkAdjustment *scroll;
   GHashTable *rows; /* id -> queue_row, owned by their rows */
 
@@ -204,12 +205,42 @@ static GtkWidget *now_box(void) {
   return box;
 }
 
+/* Shuffled, the list never ends, so once the queue is done it goes on: the list's name says so
+ * under the rows, as Continue shuffling it. Nothing when it isn't shuffled, or isn't from
+ * something with a name. */
+static void fill_more(void) {
+  char *name = playback_continue_shuffling();
+  gtk_widget_set_visible(s.more, name != NULL);
+  if (!name) return;
+  char *text = mc_format_alloc(mc_str(MC_STR_QUEUE_CONTINUE_SHUFFLING), MC_S(name));
+  gtk_label_set_text(GTK_LABEL(s.more_label), text);
+  gtk_accessible_update_property(GTK_ACCESSIBLE(s.more), GTK_ACCESSIBLE_PROPERTY_LABEL, text, -1);
+  mc_free(text);
+  g_free(name);
+}
+
+static GtkWidget *more_box(void) {
+  GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+  gtk_widget_set_margin_start(box, 8);
+  gtk_widget_set_margin_end(box, 8);
+  gtk_widget_set_margin_top(box, 2);
+  gtk_widget_set_margin_bottom(box, 4);
+  GtkWidget *icon = gtk_image_new_from_icon_name("media-playlist-shuffle-symbolic");
+  gtk_widget_add_css_class(icon, "dim-label");
+  gtk_box_append(GTK_BOX(box), icon);
+  s.more_label = row_label("caption");
+  gtk_widget_set_hexpand(s.more_label, TRUE);
+  gtk_box_append(GTK_BOX(box), s.more_label);
+  return box;
+}
+
 /* Reads the queue again, moving the rows there are rather than making them afresh, so the scrolling
  * stays. The focus goes with its entry, wherever that has moved to: if it has gone, the focus stays
  * where it was. */
 static void reload(void) {
   int drop = s.drop_at;
   fill_now();
+  fill_more();
   show_drop(-1); /* its row may be about to go */
   GtkListBoxRow *had_focus = focused_row();
   uint32_t focus = had_focus ? row_data(had_focus)->id : 0;
@@ -511,6 +542,8 @@ GtkWidget *queue_button_new(void) {
   gtk_widget_add_css_class(s.empty, "dim-label");
   gtk_widget_set_size_request(s.empty, -1, MIN_ROWS * ROW_H);
   gtk_box_append(GTK_BOX(box), s.empty);
+  s.more = more_box();
+  gtk_box_append(GTK_BOX(box), s.more);
 
   s.popover = gtk_popover_new();
   gtk_popover_set_child(GTK_POPOVER(s.popover), box);

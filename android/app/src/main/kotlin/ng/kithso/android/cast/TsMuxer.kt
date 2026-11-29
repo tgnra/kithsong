@@ -1,5 +1,6 @@
 package ng.kithso.android.cast
 
+import java.io.ByteArrayOutputStream
 import java.io.OutputStream
 
 /** The 90 kHz clock of MPEG timestamps, for a time in the stream. It wraps after 26 hours. */
@@ -9,11 +10,10 @@ fun mpegTime(us: Long): Long = (us * 9 / 100 + TIME_BASE) and 0x1ffffffffL
 private const val TIME_BASE = 126_000L
 
 /**
- * H.264 video and AAC audio, or only the audio without [hasVideo], as an MPEG transport stream of
- * one program. Call [tables] where a segment starts; counters go on from one segment to the next,
- * as they're one stream.
+ * H.264 video and AAC audio as an MPEG transport stream of one program. Call [tables] where a
+ * segment starts; counters go on from one segment to the next, as they're one stream.
  */
-class TsMuxer(private val hasVideo: Boolean = true, private val sampleRate: Int = STREAM_RATE) {
+class TsMuxer(private val sampleRate: Int = STREAM_RATE) {
     private val counters = HashMap<Int, Int>()
     private val packet = ByteArray(PACKET)
 
@@ -27,39 +27,37 @@ class TsMuxer(private val hasVideo: Boolean = true, private val sampleRate: Int 
                 0x00, 0x01, (0xe0 or (PMT_PID shr 8)).toByte(), PMT_PID.toByte(),
             ),
         )
-        // The clock comes with the video, if there's any.
-        val clockPid = if (hasVideo) VIDEO_PID else AUDIO_PID
-        var streams = byteArrayOf(0x0f, (0xe0 or (AUDIO_PID shr 8)).toByte(), AUDIO_PID.toByte(), 0xf0.toByte(), 0x00) // AAC in ADTS
-        if (hasVideo) {
-            streams = byteArrayOf(0x1b, (0xe0 or (VIDEO_PID shr 8)).toByte(), VIDEO_PID.toByte(), 0xf0.toByte(), 0x00) + streams // H.264
-        }
         section(
             out, PMT_PID,
             byteArrayOf(
                 0x02, // program map
-                0xb0.toByte(), (13 + streams.size).toByte(), 0x00, 0x01, 0xc1.toByte(), 0x00, 0x00,
-                (0xe0 or (clockPid shr 8)).toByte(), clockPid.toByte(),
+                0xb0.toByte(), 23, 0x00, 0x01, 0xc1.toByte(), 0x00, 0x00,
+                (0xe0 or (VIDEO_PID shr 8)).toByte(), VIDEO_PID.toByte(), // the clock comes with the video
                 0xf0.toByte(), 0x00,
-            ) + streams,
+                0x1b, (0xe0 or (VIDEO_PID shr 8)).toByte(), VIDEO_PID.toByte(), 0xf0.toByte(), 0x00, // H.264
+                0x0f, (0xe0 or (AUDIO_PID shr 8)).toByte(), AUDIO_PID.toByte(), 0xf0.toByte(), 0x00, // AAC in ADTS
+            ),
         )
     }
 
     /** A frame of H.264, in start codes, with its parameter sets first if it's a [key] frame. */
     fun video(out: OutputStream, frame: ByteArray, us: Long, key: Boolean) {
         val time = mpegTime(us)
-        pes(out, VIDEO_PID, 0xe0, ACCESS_UNIT, frame, time, clock(time), key)
+        pes(out, VIDEO_PID, 0xe0, ACCESS_UNIT + frame, time, (time - CLOCK_BEHIND) and 0x1ffffffffL, key)
     }
 
-    /** A frame of stereo AAC-LC, as the encoder gives it. */
-    fun audio(out: OutputStream, frame: ByteArray, us: Long) {
-        val time = mpegTime(us)
-        pes(out, AUDIO_PID, 0xc0, adts(frame.size, sampleRate), frame, time, if (hasVideo) -1 else clock(time), random = true)
+    /** Frames of stereo AAC-LC that follow on from each other, as the encoder gives them, the first at [us]. */
+    fun audio(out: OutputStream, frames: List<ByteArray>, us: Long) {
+        val data = ByteArrayOutputStream()
+        for (frame in frames) {
+            data.write(adts(frame.size, sampleRate))
+            data.write(frame)
+        }
+        pes(out, AUDIO_PID, 0xc0, data.toByteArray(), mpegTime(us), clock = -1, random = true)
     }
 
-    private fun clock(time: Long) = (time - CLOCK_BEHIND) and 0x1ffffffffL
-
-    private fun pes(out: OutputStream, pid: Int, stream: Int, prefix: ByteArray, frame: ByteArray, time: Long, clock: Long, random: Boolean) {
-        val length = 8 + prefix.size + frame.size
+    private fun pes(out: OutputStream, pid: Int, stream: Int, payload: ByteArray, time: Long, clock: Long, random: Boolean) {
+        val length = 8 + payload.size
         // Video's may be any length, said as 0.
         val said = if (pid == VIDEO_PID || length > 0xffff) 0 else length
         val header = byteArrayOf(
@@ -71,10 +69,7 @@ class TsMuxer(private val hasVideo: Boolean = true, private val sampleRate: Int 
             (time shr 7).toByte(),
             (time shl 1).toInt().or(1).toByte(),
         )
-        val data = ByteArray(header.size + prefix.size + frame.size)
-        header.copyInto(data)
-        prefix.copyInto(data, header.size)
-        frame.copyInto(data, header.size + prefix.size)
+        val data = header + payload
         packets(out, pid, data, clock, random)
     }
 
@@ -163,15 +158,16 @@ class TsMuxer(private val hasVideo: Boolean = true, private val sampleRate: Int 
 /**
  * Cuts encoded video and audio into transport stream segments for HLS, each starting on a key
  * frame and about [segmentUs] long, and gives each, whole, to [onSegment] with its length. Frames
- * go in as the encoders give them, each kind in order; without [hasVideo], there's only audio.
+ * go in as the encoders give them, each kind in order.
  */
-class Segmenter(private val segmentUs: Long, private val hasVideo: Boolean = true, private val onSegment: (ByteArray, Long) -> Unit) {
+class Segmenter(private val segmentUs: Long, private val onSegment: (ByteArray, Long) -> Unit) {
     private class Frame(val data: ByteArray, val us: Long, val key: Boolean)
 
-    private val muxer = TsMuxer(hasVideo)
+    private val muxer = TsMuxer()
     private val videos = ArrayDeque<Frame>()
     private val audios = ArrayDeque<Frame>()
-    private val segment = java.io.ByteArrayOutputStream(1 shl 20)
+    private val held = ArrayList<Frame>()
+    private val segment = ByteArrayOutputStream(1 shl 20)
     private var startUs = -1L
 
     /** See [TsMuxer.video]. */
@@ -181,12 +177,6 @@ class Segmenter(private val segmentUs: Long, private val hasVideo: Boolean = tru
     }
 
     fun audio(frame: ByteArray, us: Long) {
-        if (!hasVideo) {
-            // Any frame of audio can start a segment.
-            if (startUs < 0 || us - startUs >= segmentUs) cut(us)
-            muxer.audio(segment, frame, us)
-            return
-        }
         audios += Frame(frame, us, key = false)
         write()
     }
@@ -197,7 +187,12 @@ class Segmenter(private val segmentUs: Long, private val hasVideo: Boolean = tru
             if (audios.first().us < videos.first().us) {
                 val frame = audios.removeFirst()
                 // What's before the first key frame has no segment to go in.
-                if (startUs >= 0) muxer.audio(segment, frame.data, frame.us)
+                if (startUs < 0) continue
+                // A few to a packet of the stream, or much of what's sent would be packets' ends. Not
+                // over a gap, as only the first's time is said.
+                if (held.isNotEmpty() && frame.us - held.last().us > FRAME_GAP_US) writeHeld()
+                held += frame
+                if (held.size >= HELD) writeHeld()
                 continue
             }
             val frame = videos.removeFirst()
@@ -207,10 +202,23 @@ class Segmenter(private val segmentUs: Long, private val hasVideo: Boolean = tru
         }
     }
 
+    private fun writeHeld() {
+        if (held.isEmpty()) return
+        muxer.audio(segment, held.map { it.data }, held.first().us)
+        held.clear()
+    }
+
     private fun cut(us: Long) {
+        writeHeld()
         if (startUs >= 0) onSegment(segment.toByteArray(), us - startUs)
         segment.reset()
         startUs = us
         muxer.tables(segment)
+    }
+
+    private companion object {
+        const val HELD = 5
+        // Over a frame of AAC's 21 ms.
+        const val FRAME_GAP_US = 30_000L
     }
 }

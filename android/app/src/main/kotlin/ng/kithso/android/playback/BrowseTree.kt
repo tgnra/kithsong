@@ -183,14 +183,14 @@ internal class BrowseTree(private val context: Context, private val source: () -
 
     /**
      * Whether the player is to shuffle [request]'s queue, set before it's played; null to leave
-     * it as it is. Shuffle shuffles, Play and Shuffle albums play in order, and with
-     * [albumInOrder], so does an album's track, as in the app.
+     * it as it is. Shuffle shuffles, Play and Shuffle albums play in order, and so does an
+     * album's track, as in the app.
      */
-    fun shuffleFor(request: MediaItem, albumInOrder: Boolean): Boolean? {
+    fun shuffleFor(request: MediaItem): Boolean? {
         parseButton(request.mediaId)?.let { (button, _) -> return button == Button.Shuffle }
         val id = request.mediaId
         val albumTrack = id.startsWith(TRACK) && parseTrack(id)?.first?.kind == CollectionRef.Kind.Album
-        return if (albumInOrder && albumTrack) false else null
+        return if (albumTrack) false else null
     }
 
     private suspend fun queueForSearch(query: String): MediaItemsWithStartPosition? {

@@ -24,7 +24,7 @@ static void populate(mc_library *lib) {
 /* Loads it and checks what's there: the titles of its tracks joined with '|'. */
 static void check_tracks(mc_library *lib, mc_up_next_kind kind, const char *uid, const char *want) {
   mc_up_next_add *add = NULL;
-  CHECK(mc_up_next_add_load(lib, kind, uid, "Name", 0, &add) == MC_OK);
+  CHECK(mc_up_next_add_load(lib, kind, uid, "Name", &add) == MC_OK);
   if (!add) return;
   char got[256] = "";
   for (int i = 0; i < add->count; i++) {
@@ -36,10 +36,10 @@ static void check_tracks(mc_library *lib, mc_up_next_kind kind, const char *uid,
 }
 
 /* Loads it and checks its block's title and second line, either of which may be NULL. */
-static void check_row(mc_library *lib, mc_up_next_kind kind, const char *uid, const char *name, int as_tracks,
-                      const char *title, const char *artist) {
+static void check_row(mc_library *lib, mc_up_next_kind kind, const char *uid, const char *name, const char *title,
+                      const char *artist) {
   mc_up_next_add *add = NULL;
-  CHECK(mc_up_next_add_load(lib, kind, uid, name, as_tracks, &add) == MC_OK);
+  CHECK(mc_up_next_add_load(lib, kind, uid, name, &add) == MC_OK);
   if (!add) return;
   CHECK(!title == !add->title);
   if (title) CHECK_STR(add->title, title);
@@ -83,37 +83,36 @@ int main(int argc, char **argv) {
   check_tracks(lib, MC_UP_NEXT_SMART_ALBUM_GROUP, smart_group, "One|Three");
 
   /* A block's rows. A track is never one, and an artist's second line is the frontend's. */
-  check_row(lib, MC_UP_NEXT_TRACK, "t1", "Name", 0, NULL, NULL);
-  check_row(lib, MC_UP_NEXT_ALBUM, "al1", "Arrival", 0, "Arrival", "Abba");
-  check_row(lib, MC_UP_NEXT_ARTIST, "ar1", "Abba", 0, "Abba", NULL);
-  check_row(lib, MC_UP_NEXT_PLAYLIST, playlist, "Mix", 0, "Mix", mc_str(MC_STR_PLAYLIST));
-  check_row(lib, MC_UP_NEXT_SMART_PLAYLIST, smart, "Ones", 0, "Ones", mc_str(MC_STR_SMART_PLAYLIST));
-  check_row(lib, MC_UP_NEXT_ALBUM_GROUP, group, "Swedes", 0, "Swedes", mc_str(MC_STR_ALBUM_GROUP));
-  check_row(lib, MC_UP_NEXT_SMART_ALBUM_GROUP, smart_group, "Arrivals", 0, "Arrivals", mc_str(MC_STR_ALBUM_GROUP));
+  check_row(lib, MC_UP_NEXT_TRACK, "t1", "Name", NULL, NULL);
+  check_row(lib, MC_UP_NEXT_ALBUM, "al1", "Arrival", "Arrival", "Abba");
+  check_row(lib, MC_UP_NEXT_ARTIST, "ar1", "Abba", "Abba", NULL);
+  check_row(lib, MC_UP_NEXT_PLAYLIST, playlist, "Mix", "Mix", mc_str(MC_STR_PLAYLIST));
+  check_row(lib, MC_UP_NEXT_SMART_PLAYLIST, smart, "Ones", "Ones", mc_str(MC_STR_SMART_PLAYLIST));
+  check_row(lib, MC_UP_NEXT_ALBUM_GROUP, group, "Swedes", "Swedes", mc_str(MC_STR_ALBUM_GROUP));
+  check_row(lib, MC_UP_NEXT_SMART_ALBUM_GROUP, smart_group, "Arrivals", "Arrivals", mc_str(MC_STR_ALBUM_GROUP));
 
-  /* A track each, by the setting or with no name. */
-  check_row(lib, MC_UP_NEXT_ALBUM, "al1", "Arrival", 1, NULL, NULL);
-  check_row(lib, MC_UP_NEXT_PLAYLIST, playlist, NULL, 0, NULL, NULL);
+  /* A track each with no name. */
+  check_row(lib, MC_UP_NEXT_PLAYLIST, playlist, NULL, NULL, NULL);
 
   /* What the play log gets. */
   mc_up_next_add *add = NULL;
-  CHECK(mc_up_next_add_load(lib, MC_UP_NEXT_ALBUM, "al1", "Arrival", 0, &add) == MC_OK);
+  CHECK(mc_up_next_add_load(lib, MC_UP_NEXT_ALBUM, "al1", "Arrival", &add) == MC_OK);
   CHECK(add && add->context == MC_PLAY_CONTEXT_ALBUM);
   if (add) CHECK_STR(add->context_uid, "al1");
   mc_up_next_add_free(add);
   add = NULL;
-  CHECK(mc_up_next_add_load(lib, MC_UP_NEXT_TRACK, "t1", NULL, 0, &add) == MC_OK);
+  CHECK(mc_up_next_add_load(lib, MC_UP_NEXT_TRACK, "t1", NULL, &add) == MC_OK);
   CHECK(add && add->context == MC_PLAY_CONTEXT_MANUAL && !add->context_uid);
   mc_up_next_add_free(add);
 
   /* Nothing with a file here, or nothing there. */
   add = (mc_up_next_add *)1;
-  CHECK(mc_up_next_add_load(lib, MC_UP_NEXT_ALBUM, "al2", "Away", 0, &add) == MC_ERR_NOT_FOUND);
+  CHECK(mc_up_next_add_load(lib, MC_UP_NEXT_ALBUM, "al2", "Away", &add) == MC_ERR_NOT_FOUND);
   CHECK(!add);
-  CHECK(mc_up_next_add_load(lib, MC_UP_NEXT_TRACK, "t2", NULL, 0, &add) == MC_ERR_NOT_FOUND);
-  CHECK(mc_up_next_add_load(lib, MC_UP_NEXT_TRACK, "nope", NULL, 0, &add) == MC_ERR_NOT_FOUND);
-  CHECK(mc_up_next_add_load(lib, MC_UP_NEXT_PLAYLIST, "nope", "Gone", 0, &add) == MC_ERR_NOT_FOUND);
-  CHECK(mc_up_next_add_load(NULL, MC_UP_NEXT_TRACK, "t1", NULL, 0, &add) == MC_ERR_INVALID_ARG);
+  CHECK(mc_up_next_add_load(lib, MC_UP_NEXT_TRACK, "t2", NULL, &add) == MC_ERR_NOT_FOUND);
+  CHECK(mc_up_next_add_load(lib, MC_UP_NEXT_TRACK, "nope", NULL, &add) == MC_ERR_NOT_FOUND);
+  CHECK(mc_up_next_add_load(lib, MC_UP_NEXT_PLAYLIST, "nope", "Gone", &add) == MC_ERR_NOT_FOUND);
+  CHECK(mc_up_next_add_load(NULL, MC_UP_NEXT_TRACK, "t1", NULL, &add) == MC_ERR_INVALID_ARG);
 
   mc_library_close(lib);
   return TEST_RESULT();

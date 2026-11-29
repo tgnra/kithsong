@@ -13,6 +13,8 @@ GtkWidget *search_view_new(app *a, const track_list_callbacks *cb);
 
 /* Puts the focus in the search box, as when the page is opened. */
 void search_view_focus(void);
+/* Empties the search box and the results, as when the page is opened from another. */
+void search_view_clear(void);
 /* Type to search: replaces what's in the search box with text, typed elsewhere, with the
  * focus and cursor after it. */
 void search_view_start(const char *text);

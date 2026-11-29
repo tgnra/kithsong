@@ -87,11 +87,8 @@ BOOL playback_is_playing(void);
 /* Adds it to the end of the queue, the core's up next (Queue; an album while an album plays in
  * order goes after that album, see mc_player_up_next_add()), and the now-playing strip says so, or
  * that it has nothing with a file on this device. Nothing starts playing. Anything but a track goes
- * in as one block, named name, unless playback_set_queue_tracks() says otherwise. */
+ * in as one block, named name. */
 void playback_add(mc_up_next_kind what, const char *uid, const wchar_t *name);
-/* Whether things go in the queue as a track each (mc_settings_queue_tracks()). Off to begin
- * with; settings_view.c keeps it. */
-void playback_set_queue_tracks(BOOL on);
 /* changed is called when the queue changes, whatever changed it, or what's playing does. */
 void playback_on_up_next_changed(void (*changed)(void));
 int playback_up_next_count(void);
@@ -119,6 +116,10 @@ BOOL playback_now_playing(const wchar_t **title, const wchar_t **artist, int *du
 /* The queue's row for the rest of the album (e->rest): its title, "Rest of" the album (free() it),
  * and how long those tracks are, into duration_ms. */
 wchar_t *playback_rest_title(const mc_up_next_entry *e, int64_t *duration_ms);
+/* With shuffle on, "Continue shuffling" what the list is from (an album, playlist, artist or album
+ * group), which goes on once the queue is done: for the queue's last line. free() it. NULL when
+ * shuffle is off, with no list, or for one that isn't from something with a name. */
+wchar_t *playback_continue_shuffling(void);
 BOOL playback_has_next(void);
 
 /* --demo-playing (main.c), for screenshots: shows track uid of the library in the

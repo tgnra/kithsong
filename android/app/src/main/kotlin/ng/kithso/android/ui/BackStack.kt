@@ -76,10 +76,6 @@ sealed interface Page {
     data object RecycleBin : Page
 
     data object Search : Page
-    data object Stats : Page
-
-    /** The phone's Customise page, from the top of Settings. */
-    data object Customise : Page
 
     /** A track list, over the main list or the search it was found in. */
     data class Collection(val ref: CollectionRef) : Page
@@ -98,8 +94,6 @@ sealed interface Page {
             Sync -> "sync"
             RecycleBin -> "bin"
             Search -> "search"
-            Stats -> "stats"
-            Customise -> "customise"
             is Collection -> page.ref.group?.let { "grouplist:${URLEncoder.encode(it, "UTF-8")}:${page.ref.uid}" }
                 ?: "list:${page.ref.kind.name}:${page.ref.uid}"
             Import -> "import"
@@ -116,8 +110,8 @@ sealed interface Page {
                 "sync" -> Sync
                 "bin" -> RecycleBin
                 "search" -> Search
-                "stats" -> Stats
-                "customise" -> Customise
+                // Library stats and Customise were pages of their own; they're in Settings now.
+                "stats", "customise" -> Settings
                 "import" -> Import
                 "importitem" -> ImportItem(rest.substringBefore(':').toInt(), rest.substringAfter(':').toInt())
                 "list" -> Collection(

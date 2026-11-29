@@ -68,22 +68,6 @@ JNI_FN(void, CoreSettings, nativeSetShuffle, jlong handle, jboolean on) {
   JNI_CHECK(mc_settings_set_shuffle(settings_of(handle), on ? 1 : 0));
 }
 
-JNI_FN(jboolean, CoreSettings, nativeAlbumInOrder, jlong handle) {
-  return JNI_BOOL(mc_settings_album_in_order(settings_of(handle)));
-}
-
-JNI_FN(void, CoreSettings, nativeSetAlbumInOrder, jlong handle, jboolean on) {
-  JNI_CHECK(mc_settings_set_album_in_order(settings_of(handle), on ? 1 : 0));
-}
-
-JNI_FN(jboolean, CoreSettings, nativeQueueTracks, jlong handle) {
-  return JNI_BOOL(mc_settings_queue_tracks(settings_of(handle)));
-}
-
-JNI_FN(void, CoreSettings, nativeSetQueueTracks, jlong handle, jboolean on) {
-  JNI_CHECK(mc_settings_set_queue_tracks(settings_of(handle), on ? 1 : 0));
-}
-
 JNI_FN(jint, CoreSettings, nativeVolume, jlong handle) {
   return mc_settings_volume(settings_of(handle));
 }

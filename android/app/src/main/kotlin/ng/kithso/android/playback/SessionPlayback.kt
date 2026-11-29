@@ -58,6 +58,9 @@ class SessionPlayback(private val context: Context, private val scope: Coroutine
 
     override var upNext by mutableStateOf<List<UpNextEntry>>(emptyList())
         private set
+    override var continueShuffling by mutableStateOf<String?>(null)
+        private set
+    private var continueLookup: Job? = null
 
     private val app = context.applicationContext as KithsongApp
     // In this process, as the service is; see PlaybackService.
@@ -182,7 +185,7 @@ class SessionPlayback(private val context: Context, private val scope: Coroutine
         val connected = CompletableDeferred<CoreMediaPlayer?>()
         withController { connected.complete(player) }
         val player = connected.await() ?: return false
-        return source.addUpNext(player, what, app.settings.queueTracks)
+        return source.addUpNext(player, what)
     }
 
     override fun moveUpNext(id: Int, to: Int) {
@@ -208,6 +211,12 @@ class SessionPlayback(private val context: Context, private val scope: Coroutine
         upNext = player.upNext
         nextTrack = player.itemAt(1)?.toTrack()
         previousTrack = player.itemAt(-1)?.toTrack()
+        // A name from the library, read on its thread; the newest change's lookup wins.
+        val source = app.library as? CoreLibrarySource
+        continueLookup?.cancel()
+        continueLookup = scope.launch {
+            continueShuffling = if (shuffleOn && source != null) source.continueShuffling(player) else null
+        }
     }
 
     private fun withController(action: (MediaController) -> Unit) {

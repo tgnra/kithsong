@@ -39,6 +39,9 @@ void search_view_set_library(mc_library *lib);
 
 void search_view_focus(void);
 
+/* Empties the box and the results, as when the page is opened from another. */
+void search_view_clear(void);
+
 /* Searches for text, as if it had been typed into the box (--page search:<text>). */
 void search_view_set_text(const wchar_t *text);
 
