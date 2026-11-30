@@ -1,6 +1,6 @@
 /* The Artists page ("artists" in the window's stack): every artist, album artists and those
  * only credited on tracks alike, by sort name (mc_library_list_artists()). Opening one shows
- * its page in place of the list (and puts it first in the recents): Albums (every album it is
+ * its page in place of the list: Albums (every album it is
  * on, its own first; mc_library_list_artist_albums()), Singles (tracks alone on their album or
  * on none, which album listings leave out; mc_library_list_artist_singles()) and Tracks
  * (mc_library_list_artist_tracks()). Empty sections are hidden. The list keeps its place while
@@ -37,8 +37,7 @@ GActionGroup *artist_view_actions(void);
  * library changes. */
 void artist_view_reload(void);
 
-/* Opens the page of the artist with uid and records it in the recents. FALSE if the library
- * hasn't got it. */
+/* Opens the page of the artist with uid. FALSE if the library hasn't got it. */
 gboolean artist_view_open(const char *uid);
 /* The artist whose page is open, or NULL while the list shows. */
 const char *artist_view_artist(void);

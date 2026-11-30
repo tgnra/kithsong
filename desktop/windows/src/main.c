@@ -46,6 +46,7 @@
 #include "add_device.h"
 #include "add_to_playlist.h"
 #include "album_grid.h"
+#include "art_tint.h"
 #include "artist_view.h"
 #include "build_info.h"
 #include "canvas.h"
@@ -318,6 +319,16 @@ static void paint_logo(canvas *c) {
   canvas_draw_image(c, &r, logo_image(size), size, size);
 }
 
+/* Repaints where the art tint shows (art_tint.h): the toolbar, the sidebar column and the
+ * content area's rounded corner, with the children over them, and nothing else. */
+static void invalidate_tint(void) {
+  RECT client;
+  GetClientRect(g_app.wnd, &client);
+  int bar = scale(BAR_H), side_w = scale(SIDE_W), radius = scale(CONTENT_RADIUS);
+  RECT areas[] = {{0, 0, client.right, bar}, {0, bar, side_w, client.bottom}, {side_w, bar, side_w + radius, bar + radius}};
+  for (int i = 0; i < 3; i++) RedrawWindow(g_app.wnd, &areas[i], NULL, RDW_INVALIDATE | RDW_ALLCHILDREN);
+}
+
 static void layout(void) {
   RECT rc;
   GetClientRect(g_app.wnd, &rc);
@@ -390,6 +401,7 @@ static void layout(void) {
   MARGINS m = {theme.mica ? side_w : 0, 0, bar + (theme.mica ? scale(CONTENT_RADIUS) : 0), 0};
   DwmExtendFrameIntoClientArea(g_app.wnd, &m);
   InvalidateRect(g_app.wnd, NULL, TRUE);
+  if (art_tint_shown()) invalidate_tint(); /* it's laid out across the whole window */
 
   import_view_layout(side_w, top, w - side_w, h - top, g_app.dpi);
   settings_view_layout(side_w, top, w - side_w, h - top, g_app.dpi);
@@ -397,8 +409,8 @@ static void layout(void) {
 }
 
 /* The window's own areas, around its children: the toolbar and the sidebar column
- * (transparent over Mica, otherwise the frame colour) and the content background, which
- * shows behind the import and settings views. The album grid draws its own. */
+ * (transparent over Mica, otherwise the frame colour, either tinted by art_tint.c) and the
+ * content background, which shows behind the import and settings views. The album grid draws its own. */
 static void paint_background(HDC dc, const RECT *area) {
   RECT client;
   GetClientRect(g_app.wnd, &client);
@@ -406,21 +418,20 @@ static void paint_background(HDC dc, const RECT *area) {
   if (!canvas_reserve(c, client.right, client.bottom)) return;
 
   int w = client.right, h = client.bottom, bar = scale(BAR_H), side_w = scale(SIDE_W);
-  int frame_alpha = theme.mica ? 0 : 255;
   RECT toolbar = {0, 0, w, bar}, side = {0, bar, side_w, h}, content = {side_w, bar, w, h}, r;
   if (IntersectRect(&r, &toolbar, area)) {
-    canvas_clear(c, &r, theme.frame, frame_alpha);
+    art_tint_clear(c, &r, g_app.wnd);
     RECT logo = logo_rect();
     if (IntersectRect(&r, &logo, area)) paint_logo(c);
   }
-  if (IntersectRect(&r, &side, area)) canvas_clear(c, &r, theme.frame, frame_alpha);
+  if (IntersectRect(&r, &side, area)) art_tint_clear(c, &r, g_app.wnd);
   if (IntersectRect(&r, &content, area)) {
     /* The content area's border and rounded corner, as the album grid draws them. */
     int radius = scale(CONTENT_RADIUS);
     RECT border = {side_w, bar, w + radius, h + radius};
     canvas_clear(c, &r, theme.bg, 255);
     canvas_frame(c, &border, radius, 1, theme.line, 255);
-    canvas_round_corners(c, &content, radius, CORNER_TL, theme.frame, frame_alpha);
+    art_tint_round_corners(c, &content, radius, CORNER_TL, g_app.wnd);
   }
   if (g_app.show_tracks && library_page()) {
     RECT line = {w - g_app.tracks_w - scale(1), bar, w - g_app.tracks_w, h};
@@ -506,8 +517,8 @@ static void show_album(void) {
   }
 }
 
-/* The sidebar's recents: the albums and playlists last played and the artists and
- * album groups last opened, on any device, smart playlists and groups included. */
+/* The sidebar's recents: the albums, artists, playlists and album groups last played, on any
+ * device, smart playlists and groups included. */
 static void refresh_recents(void) {
   mc_recent_list *list = NULL;
   if (!g_app.lib || mc_library_list_recents(g_app.lib, 0, MC_LIST_PLAYABLE, &list) != MC_OK)
@@ -537,10 +548,8 @@ static void refresh_recents(void) {
   }
 }
 
-/* An artist's page has opened: it goes first in the recents, and its tracks in the list. */
+/* An artist's page has opened: its tracks go in the list. */
 static void artist_opened(void) {
-  if (g_app.lib && mc_library_record_opened(g_app.lib, MC_RECENT_ARTIST, artist_view_artist()) == MC_OK)
-    refresh_recents();
   show_album();
   layout();
 }
@@ -699,7 +708,7 @@ static void draw_button(const DRAWITEMSTRUCT *dis) {
   RECT rc = {0, 0, dis->rcItem.right - dis->rcItem.left, dis->rcItem.bottom - dis->rcItem.top};
   canvas *c = &g_app.button;
   if (!canvas_reserve(c, rc.right, rc.bottom)) return;
-  canvas_clear(c, &rc, theme.frame, theme.mica ? 0 : 255);
+  art_tint_clear(c, &rc, dis->hwndItem);
 
   BOOL shuffle = dis->CtlID == ID_SHUFFLE;
   BOOL on = shuffle && playback_shuffle();
@@ -736,6 +745,7 @@ static void draw_button(const DRAWITEMSTRUCT *dis) {
 /* After creating the controls, and whenever the Windows theme changes. */
 static void apply_theme(void) {
   theme_apply_window(g_app.wnd, TRUE);
+  art_tint_theme_changed();
   theme_apply_controls(g_app.wnd);
   theme_apply_control(g_app.tooltip);
   sidebar_update(g_app.dpi);
@@ -830,8 +840,7 @@ static void create_controls(void) {
 
 /* Plays n tracks, item_at's, in order from track start on; or with start -1 from the first
  * track, which shuffled is any. Tracks with no file on this device are left out of the queue.
- * Playing them puts the shown album, playlist or artist first in the recents, as on
- * Android. */
+ * What plays goes into the recents as it starts (playback.c). */
 static void play_items(int n, track_list_item (*item_at)(int), int start) {
   int count = 0, first = start < 0 ? -1 : 0;
   playback_track *queue = n ? calloc((size_t)n, sizeof *queue) : NULL;
@@ -843,21 +852,16 @@ static void play_items(int n, track_list_item (*item_at)(int), int start) {
     queue[count++] = (playback_track){t.uid, t.path, t.title, t.artist, t.album, t.cover_dir, t.duration_ms};
   }
   char uid[MC_UID_STRLEN] = "";
-  mc_recent_kind kind = album_grid_showing_playlists() ? MC_RECENT_PLAYLIST : MC_RECENT_ALBUM;
+  mc_play_context context = album_grid_showing_playlists() ? MC_PLAY_CONTEXT_PLAYLIST : MC_PLAY_CONTEXT_ALBUM;
   if (artist_page()) {
-    kind = MC_RECENT_ARTIST;
+    context = MC_PLAY_CONTEXT_ARTIST;
     snprintf(uid, sizeof uid, "%s", artist_view_artist());
   } else if (!album_grid_selection(uid)) {
     uid[0] = '\0';
   }
-  mc_play_context context = !uid[0]                      ? MC_PLAY_CONTEXT_UNKNOWN
-                            : kind == MC_RECENT_ARTIST   ? MC_PLAY_CONTEXT_ARTIST
-                            : kind == MC_RECENT_PLAYLIST ? MC_PLAY_CONTEXT_PLAYLIST
-                                                         : MC_PLAY_CONTEXT_ALBUM;
+  if (!uid[0]) context = MC_PLAY_CONTEXT_UNKNOWN;
   if (count) playback_play(queue, count, first, context, uid);
   free(queue);
-
-  if (count && g_app.lib && uid[0] && mc_library_record_opened(g_app.lib, kind, uid) == MC_OK) refresh_recents();
 }
 
 static BOOL play_group_from(const char *album, int start);
@@ -987,8 +991,7 @@ static mc_track_list *group_tracks(const int *order) {
 }
 
 /* Plays list, the shown group's (group_tracks()), from item start; or with start -1 from the
- * first, which shuffled is any. Playing it puts the group first in the recents, as playing an
- * album does. */
+ * first, which shuffled is any. */
 static void play_group_tracks(const mc_track_list *list, int start) {
   int n = list->count;
   playback_track *queue = calloc((size_t)n, sizeof *queue);
@@ -1008,8 +1011,6 @@ static void play_group_tracks(const mc_track_list *list, int start) {
   }
   free(text);
   free(queue);
-  const char *group = album_grid_group();
-  if (group && mc_library_record_opened(g_app.lib, MC_RECENT_ALBUM_GROUP, group) == MC_OK) refresh_recents();
 }
 
 /* A group's Play, Shuffle Albums and Shuffle Tracks (album_grid.h): its albums' tracks with a
@@ -1113,10 +1114,6 @@ static void on_track_request(int code) {
         message_dialog(g_app.wnd, mc_wstr(MC_STR_SMART_PLAYLIST), mc_wstr(MC_STR_RESHUFFLE_FAILED), MB_ICONERROR);
       break;
   }
-  /* A change to the shown playlist's tracks puts it first in the recents, as adding to one
-   * does (add_to_playlist()). */
-  if (changed && (code == TLN_REMOVE || code == TLN_MOVE) && name)
-    mc_library_record_opened(g_app.lib, MC_RECENT_PLAYLIST, uid);
   if (changed) {
     refresh_library();
     UpdateWindow(g_app.grid); /* reload the grid now: a deleted playlist's tracks go at once */
@@ -1665,9 +1662,6 @@ static void on_command(int id, int code) {
       else if (code == AGN_IMPORT) show_page(PAGE_IMPORT);
       else if (code == AGN_SYNC_SETTINGS) show_own_page();
       else if (code == AGN_PLAY_GROUP) play_group();
-      else if (code == AGN_OPEN_GROUP && g_app.lib && album_grid_group() &&
-               mc_library_record_opened(g_app.lib, MC_RECENT_ALBUM_GROUP, album_grid_group()) == MC_OK)
-        refresh_recents();
       break;
     case ID_WAITING:
       if (code == WAITING_BANNER_REMOVE) {
@@ -1767,9 +1761,11 @@ static LRESULT CALLBACK wnd_proc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
       g_app.wnd = wnd;
       g_app.dpi = GetDpiForWindow(wnd);
       g_app.page = PAGE_ALBUMS; /* the sidebar starts there */
+      art_tint_init(wnd, invalidate_tint);
       playback_init(wnd, playback_changed);
       playback_on_shuffle_requested(set_shuffle_flash);
       playback_on_up_next_changed(queue_popup_update);
+      playback_on_recents_changed(refresh_recents);
       theme_apply_window(wnd, TRUE);
       create_controls();
       playback_set_shuffle(mc_settings_shuffle(g_app.settings)); /* as it was left */
@@ -2038,6 +2034,7 @@ static LRESULT CALLBACK wnd_proc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
       device_view_destroy();
       canvas_free(&g_app.back);
       canvas_free(&g_app.button);
+      art_tint_free();
       PostQuitMessage(0);
       return 0;
     default:

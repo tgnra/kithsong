@@ -2,6 +2,7 @@ package ng.kithso.android.archive
 
 import android.content.Context
 import android.net.Uri
+import android.os.StatFs
 import android.provider.DocumentsContract
 import android.util.Log
 import kotlinx.coroutines.CoroutineScope
@@ -10,14 +11,16 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import ng.kithso.core.ArchiveInfo
 import ng.kithso.core.ArchiveOutcome
 import ng.kithso.core.CoreLibrary
 import ng.kithso.core.LibraryArchive
 import java.io.File
+import java.io.IOException
 
 /** An export or restore under way ([result] null), or just over. */
 data class ArchiveJob(val restoring: Boolean, val percent: Int = 0, val result: Result? = null, val tooBig: Int = 0) {
-    enum class Result { Done, Cancelled, NoSpace, TooBig, Newer, Bad, Failed }
+    enum class Result { Done, Cancelled, NoSpace, TooBig, Newer, Bad, Unreadable, Failed }
 
     val isOver: Boolean get() = result != null
 }
@@ -26,19 +29,26 @@ data class ArchiveJob(val restoring: Boolean, val percent: Int = 0, val result: 
  * Exports the library as one zip to a document the user picked, and restores such a zip
  * into an empty library (kithcore/library_archive.h), one at a time, with [ArchiveService]
  * keeping the process running meanwhile. The export reads the library through a connection of
- * its own, so the app goes on as usual. The zip to restore is read where it is, through its
- * descriptor, without a copy; once restored, [onRestored] starts the app again, so that nothing
- * holding the empty library open is left.
+ * its own, so the app goes on as usual. The zip to restore is read where it is, through the
+ * descriptor the document was opened with (the core reads a duplicate of it at offsets), never
+ * copied or opened again by path, so a document of another app's works; once restored,
+ * [onRestored] starts the app again, so that nothing holding the empty library open is left.
+ *
+ * As [LibraryExports], it tells the importer which zips are exports, so none is imported as
+ * music, and restores one picked on its own, or says why it can't.
  */
 class LibraryArchiver(
     private val context: Context,
     private val libraryDir: () -> File,
-    /** Whether a restore may go ahead: the library has no tracks and isn't in a sync group. */
-    private val canRestore: suspend () -> Boolean,
+    /**
+     * Why the library can't take a restore, if it can't: it has tracks
+     * ([RestoreRefusal.Reason.NotEmpty]) or is in a sync group ([RestoreRefusal.Reason.InGroup]).
+     */
+    private val restoreBlocker: suspend () -> RestoreRefusal.Reason?,
     /** Given how the restore ended, so a restart can still say what it left out. */
     private val onRestored: (ArchiveJob) -> Unit,
     private val scope: CoroutineScope,
-) {
+) : LibraryExports {
     private val state = MutableStateFlow<ArchiveJob?>(null)
 
     /** The current or last export or restore; null for none, or once [dismiss]ed. */
@@ -79,33 +89,59 @@ class LibraryArchiver(
         return true
     }
 
-    /**
-     * Restores the library from [uri] if it's a library export and a restore can go ahead,
-     * returning whether it does; otherwise it's for importing as usual. Reading it needs a
-     * file the core can seek in, which a document from a local volume is.
-     */
-    suspend fun restoreIfExport(uri: Uri): Boolean = withContext(Dispatchers.IO) {
-        if (isRunning || !canRestore()) return@withContext false
+    override fun probe(uri: Uri): ExportProbe {
+        val resolver = context.contentResolver
+        val info = try {
+            resolver.openFileDescriptor(uri, "r")?.use { LibraryArchive.info(it.fd) }
+        } catch (e: Exception) {
+            // FileNotFoundException, SecurityException: what's in it is told from its start.
+            Log.w(TAG, "Couldn't open $uri to see if it's a library export", e)
+            null
+        } ?: ArchiveInfo(ArchiveInfo.UNREADABLE, isExport = false, files = 0, bytes = 0, spaceNeeded = 0)
+        return ExportRules.probe(info) {
+            try {
+                resolver.openInputStream(uri)?.use { input ->
+                    val header = ByteArray(ExportRules.HEADER_BYTES)
+                    var n = 0
+                    while (n < header.size) {
+                        val k = input.read(header, n, header.size - n)
+                        if (k < 0) break
+                        n += k
+                    }
+                    ExportRules.looksLikeExport(header, n)
+                } ?: false
+            } catch (e: Exception) {
+                Log.w(TAG, "Couldn't read $uri", e)
+                false
+            }
+        }
+    }
+
+    override suspend fun restore(uri: Uri, probe: ExportProbe, alone: Boolean): RestoreRefusal? = withContext(Dispatchers.IO) {
+        val free = try {
+            StatFs(libraryDir().apply { mkdirs() }.path).availableBytes
+        } catch (e: IllegalArgumentException) {
+            Long.MAX_VALUE // the core checks again
+        }
+        ExportRules.refusal(probe, restoreBlocker(), alone, isRunning, free)?.let { return@withContext it }
         val pfd = try {
             context.contentResolver.openFileDescriptor(uri, "r")
         } catch (e: Exception) {
             Log.w(TAG, "Couldn't open $uri", e)
             null
-        } ?: return@withContext false
-        val path = "/proc/self/fd/${pfd.fd}"
-        if (LibraryArchive.exportBytes(path) == null) {
-            pfd.close()
-            return@withContext false
-        }
+        } ?: return@withContext RestoreRefusal(RestoreRefusal.Reason.Unreadable)
         begin(restoring = true)
         scope.launch(Dispatchers.IO) {
             val outcome = try {
                 pfd.use {
                     CoreLibrary(libraryDir().path).use { lib ->
-                        LibraryArchive.restore(lib, path, tempDir.path, ::progress)
+                        LibraryArchive.restore(lib, pfd.fd, tempDir.path, ::progress)
                     }
                 }
-            } catch (e: Exception) {
+            } catch (e: IOException) {
+                Log.e(TAG, "Couldn't restore the library", e)
+                null
+            } catch (e: RuntimeException) {
                 Log.e(TAG, "Couldn't restore the library", e)
                 null
             }
@@ -113,7 +149,7 @@ class LibraryArchiver(
             val job = state.value
             if (outcome?.ok == true && job != null) withContext(Dispatchers.Main) { onRestored(job) }
         }
-        true
+        null
     }
 
     fun cancel() {
@@ -150,6 +186,7 @@ class LibraryArchiver(
                 ArchiveOutcome.TOO_BIG -> ArchiveJob.Result.TooBig
                 ArchiveOutcome.NEWER -> ArchiveJob.Result.Newer
                 ArchiveOutcome.BAD -> ArchiveJob.Result.Bad
+                ArchiveOutcome.UNREADABLE -> ArchiveJob.Result.Unreadable
                 else -> ArchiveJob.Result.Failed
             }
         }

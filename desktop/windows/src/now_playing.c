@@ -7,6 +7,7 @@
 #include <wchar.h>
 #include <windowsx.h>
 
+#include "art_tint.h"
 #include "canvas.h"
 #include "cover.h"
 #include "theme.h"
@@ -247,7 +248,7 @@ static void paint(HDC dc, const RECT *dirty) {
   GetClientRect(s.wnd, &client);
   if (!canvas_reserve(&s.buf, client.right, client.bottom)) return;
   canvas *c = &s.buf;
-  canvas_clear(c, &client, theme.frame, theme.mica ? 0 : 255);
+  art_tint_clear(c, &client, s.wnd);
 
   if (s.art_px) {
     canvas_draw_image(c, &s.art_rect, s.art_px, s.art_size, s.art_size);
@@ -497,6 +498,7 @@ void now_playing_show(const wchar_t *title, const wchar_t *artist, int duration_
   s.pos_ms = 0;
   SetWindowTextW(s.wnd, title); /* for screen readers */
   load_art();
+  art_tint_set_cover(s.cover_dir);
   relayout();
   InvalidateRect(s.wnd, NULL, FALSE);
   BOOL has_nodes = s.title != NULL;
@@ -505,6 +507,7 @@ void now_playing_show(const wchar_t *title, const wchar_t *artist, int duration_
 
 void now_playing_art_changed(void) {
   load_art();
+  art_tint_art_changed();
   InvalidateRect(s.wnd, NULL, FALSE);
 }
 

@@ -252,8 +252,12 @@ interface LibrarySource {
     /** The tracks [uids], in order, with null for one the library doesn't have. */
     suspend fun tracks(uids: List<String>): List<Track?>
 
-    /** Notes that [ref] was played, putting it first under Recents. */
-    fun notePlayed(ref: CollectionRef)
+    /**
+     * A track started to be heard: what it's played from goes first under Recents
+     * (CoreLibrary.noteStarted, the same on every platform). The player calls it for every start;
+     * nothing else puts anything there.
+     */
+    fun noteStarted(start: CorePlayer.PlayStart)
 
     /** What matches [query] (see the core's search.h), among what's on this phone. */
     suspend fun search(query: String): SearchResults
@@ -284,7 +288,7 @@ interface LibrarySource {
 
 /**
  * Taking things out of Recents, for a [LibrarySource] that can ([CoreLibrarySource]; the
- * made-up library's recents stay as they are). Like opening, it syncs to every device.
+ * made-up library's recents stay as they are). Like playing, it syncs to every device.
  */
 interface RecentsEditor {
     /** Takes [ref] out of Recents until it's next played. */

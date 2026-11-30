@@ -5,7 +5,8 @@
  * of a flat Bandcamp-style zip with skip_tagging (no network): its tracks and cover reach the
  * library, a broken zip becomes a failed item, and the staging folder is gone afterwards.
  * Last, a dropped folder: its zips are extracted, a zip inside one of them isn't, and the
- * session's limit on all its zips together leaves one out. */
+ * session's limit on all its zips together leaves one out. And a library export, given or in a
+ * folder, is refused as one before any limit or extraction. */
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -14,6 +15,7 @@
 #include "miniz.h"
 #include "kithcore/i18n.h"
 #include "kithcore/kithcore.h"
+#include "kithcore/library_archive.h"
 #include "kithcore/tagger.h"
 #include "tagger/unzip.h"
 #include "util/platform.h"
@@ -624,6 +626,95 @@ static void test_import_folder(const char *root) {
   mc_remove_tree(drop);
 }
 
+/* Writes a zip laid out as a library export (library_archive.h) whose manifest says format,
+ * with a real track in it, so that importing it as music would bring that in. */
+static int write_export_zip(const char *scratch, const char *path, int format) {
+  char manifest[256];
+  snprintf(manifest, sizeof manifest,
+           "{\"format\":%d,\"library_uid\":\"01a1a919-5e78-719a-adac-afb8bb094d6a\",\"schema\":21,"
+           "\"files\":1,\"bytes\":1}\n",
+           format);
+  static const unsigned char db[] = "SQLite format 3";
+  unsigned char *track = NULL;
+  size_t len = make_track(scratch, "Export Artist", "Export Album", "Exported", 1, &track);
+  zip_entry e[] = {
+      {MC_LIBRARY_ARCHIVE_MANIFEST, (const unsigned char *)manifest, strlen(manifest), 1, 0},
+      {"library.db", db, sizeof db, 1, 0},
+      {"Export Artist/Export Album/01 Exported.wav", track, len, 1, 0},
+  };
+  int ok = len > 0 && write_zip(path, e, 3);
+  free(track);
+  return ok;
+}
+
+/* A library export, given or found in a folder, isn't imported as music: it's a failed item
+ * saying what it is, refused before it's extracted or held to the limits on zips, even one
+ * from a newer Kithsong. Other zips beside it are imported as usual. */
+static void test_import_export(const char *root) {
+  char scratch[1200], drop[1200], lib_dir[1200], staging[1200], path[1500], newer[1500];
+  path_join(scratch, sizeof scratch, root, "export-track.wav");
+  path_join(drop, sizeof drop, root, "export-drop");
+  path_join(lib_dir, sizeof lib_dir, root, "export-lib");
+  path_join(staging, sizeof staging, root, "export-staging");
+  CHECK(mc_mkdirs(drop) == MC_OK && mc_mkdirs(lib_dir) == MC_OK && mc_mkdirs(staging) == MC_OK);
+  path_join(path, sizeof path, root, "Kithsong library 2026-11-24.zip");
+  CHECK(write_export_zip(scratch, path, 1));
+  path_join(newer, sizeof newer, root, "Kithsong library from the future.zip");
+  CHECK(write_export_zip(scratch, newer, 99));
+
+  mc_archive_info info;
+  CHECK(mc_library_archive_info(path, &info) == MC_OK && info.is_export);
+  CHECK(mc_library_archive_info(newer, &info) == MC_ERR_VERSION && info.is_export);
+
+  mc_library *lib = NULL;
+  CHECK(mc_library_open(lib_dir, &lib) == MC_OK);
+  if (!lib) return;
+  /* The limit on what a session unzips is 1 byte: were the exports held to it, that's the
+   * error they'd get. */
+  int64_t was = mc_unzip_session_max_bytes;
+  mc_unzip_session_max_bytes = 1;
+  const char *paths[] = {path, newer};
+  mc_import_options opts = {.fetch_art = 0, .skip_tagging = 1, .staging_dir = staging};
+  mc_import *imp = NULL;
+  CHECK(mc_import_start(lib, paths, 2, &opts, NULL, NULL, &imp) == MC_OK);
+  if (imp) {
+    CHECK(wait_settled(imp, 20000) == 2);
+    for (int i = 0; i < mc_import_item_count(imp); i++) {
+      mc_import_item *it;
+      if (mc_import_item_get(imp, i, &it) != MC_OK) continue;
+      CHECK(it->state == MC_IMPORT_FAILED && it->file_count == 0);
+      CHECK_STR(it->error, mc_str(MC_STR_IMPORT_ERROR_LIBRARY_EXPORT));
+      CHECK(it->folder && (strcmp(it->folder, path) == 0 || strcmp(it->folder, newer) == 0));
+      mc_import_item_free(it);
+    }
+    /* Nothing was extracted. */
+    CHECK(count_entries(staging) == 0);
+    mc_import_free(imp);
+  }
+  mc_unzip_session_max_bytes = was;
+  int64_t tracks = -1;
+  mc_library_count(lib, MC_ENTITY_TRACKS, &tracks);
+  CHECK(tracks == 0);
+
+  /* In a dropped folder, beside an album's zip: the album comes in, the export doesn't. */
+  char in_drop[1500];
+  path_join(in_drop, sizeof in_drop, drop, "Kithsong library.zip");
+  CHECK(write_export_zip(scratch, in_drop, 1));
+  int64_t bytes;
+  path_join(in_drop, sizeof in_drop, drop, "Album.zip");
+  CHECK(write_album_zip(scratch, in_drop, "Beside The Export", 2, NULL, 0, &bytes));
+  int done, failed;
+  char *error;
+  import_folder(lib, drop, staging, &done, &failed, &error);
+  CHECK(done == 1 && failed == 1);
+  CHECK_STR(error, mc_str(MC_STR_IMPORT_ERROR_LIBRARY_EXPORT));
+  free(error);
+  mc_library_count(lib, MC_ENTITY_TRACKS, &tracks);
+  CHECK(tracks == 2);
+  mc_library_close(lib);
+  mc_remove_tree(drop);
+}
+
 int main(int argc, char **argv) {
   CHECK(mc_init() == MC_OK);
   char root[1024];
@@ -636,6 +727,7 @@ int main(int argc, char **argv) {
   test_extract(root);
   test_import(root);
   test_import_folder(root);
+  test_import_export(root);
 
   mc_remove_tree(root);
   mc_shutdown();

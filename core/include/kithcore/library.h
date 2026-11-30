@@ -349,8 +349,10 @@ void mc_album_group_list_free(mc_album_group_list *list);
  * there's no such group. Free with mc_album_list_free(). */
 mc_status mc_library_list_album_group_albums(mc_library *lib, const char *group_uid, mc_album_list **out);
 
-/* Recents: what was last opened, on any device. They're library data and sync with it; an
- * item has one entry everywhere, which the newest open wins. A kind added here is a value older
+/* Recents: what was last played, on any device. They're library data and sync with it; an
+ * item has one entry everywhere, which the newest wins. Playing is what puts things there,
+ * through mc_library_note_started(); "opened" in the names below is from when opening a page
+ * did too. A kind added here is a value older
  * apps will meet in their recents, and leave out: see Recents in docs/schema.md. */
 
 typedef enum mc_recent_kind {
@@ -369,6 +371,19 @@ mc_status mc_library_record_opened(mc_library *lib, mc_recent_kind kind, const c
 mc_status mc_library_remove_recent(mc_library *lib, const char *uid);
 /* Empties the recents, on every device once it syncs. */
 mc_status mc_library_clear_recents(mc_library *lib);
+
+/* Puts what start (from mc_player_take_started()) is playing from into the recents: the album,
+ * artist or playlist (smart ones included) its context says, the first time in its queue, and
+ * again once something else of that queue has been put there meanwhile (a queued album, say).
+ * From an album group (smart ones included), it's the album of the track while all that's
+ * started of that group in the queue is of the one album; once a track of a second album
+ * starts, it's the group, and the album's entry goes again unless the album was in the recents
+ * before the queue put it there. A new queue starts this afresh. Starts of anything else (a
+ * single track, an unknown context) and of items that are gone change nothing. Every frontend
+ * calls this for every start, so all of them fill the recents alike. *changed (unless NULL)
+ * says whether the recents changed, for showing them again. MC_OK unless the database
+ * fails. */
+mc_status mc_library_note_started(mc_library *lib, const mc_play_start *start, int *changed);
 
 typedef struct mc_recent_info {
   mc_recent_kind kind;

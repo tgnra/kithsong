@@ -11,6 +11,7 @@
 #include <windowsx.h>
 
 #include "add_to_playlist.h"
+#include "art_tint.h"
 #include "canvas.h"
 #include "cover.h"
 #include "drag.h"
@@ -1400,7 +1401,7 @@ static void end_drag(void) {
 }
 
 /* The mouse button came up: moves the album if it was dragged somewhere else in its group,
- * or adds it to the group it was dropped on. Either puts the group first in the recents. */
+ * or adds it to the group it was dropped on. */
 static void drop(void) {
   int from = g.drag_tile, slot = g.drop_slot;
   BOOL dragged = g.dragging;
@@ -1419,7 +1420,6 @@ static void drop(void) {
       message_dialog(owner, mc_wstr(MC_STR_ALBUM_GROUP), mc_wstr(MC_STR_ALBUM_GROUP_MOVE_FAILED), MB_ICONERROR);
       return;
     }
-    mc_library_record_opened(g.lib, MC_RECENT_ALBUM_GROUP, group);
     notify_changed();
   } else if (target[0] && add_to_album_group(owner, g.lib, album, target)) {
     notify_changed();
@@ -1767,7 +1767,7 @@ static void paint(HDC dc, const RECT *dirty) {
   RECT all = {0, 0, g.client_w, g.client_h}, border = {0, 0, g.client_w + radius, g.client_h + radius};
   if (g.below_banner) border.top = -2 * radius;
   canvas_frame(c, &border, radius, 1, theme.line, 255);
-  if (!g.below_banner) canvas_round_corners(c, &all, radius, CORNER_TL, theme.frame, theme.mica ? 0 : 255);
+  if (!g.below_banner) art_tint_round_corners(c, &all, radius, CORNER_TL, g.wnd);
 
   canvas_blit(c, dc, dirty->left, dirty->top, dirty);
 }

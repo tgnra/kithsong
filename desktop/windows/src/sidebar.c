@@ -6,6 +6,7 @@
 #include <string.h>
 #include <uiautomation.h>
 
+#include "art_tint.h"
 #include "canvas.h"
 #include "drag.h"
 #include "playback.h"
@@ -544,8 +545,7 @@ static void paint(HDC dc, const RECT *dirty) {
   GetClientRect(s.wnd, &client);
   if (!canvas_reserve(&s.buf, client.right, client.bottom)) return;
   canvas *c = &s.buf;
-  int alpha = theme.mica ? 0 : 255;
-  canvas_clear(c, &client, theme.frame, alpha);
+  art_tint_clear(c, &client, s.wnd);
 
   BOOL focused = GetFocus() == s.wnd && !(SendMessageW(s.wnd, WM_QUERYUISTATE, 0, 0) & UISF_HIDEFOCUS);
   RECT isect;
@@ -554,7 +554,7 @@ static void paint(HDC dc, const RECT *dirty) {
     if (!s.rows[i].pinned && IntersectRect(&isect, &rc, &s.scroll.view)) draw_row(c, i, &rc, focused);
   }
   RECT pinned = {0, s.pinned_top, client.right, client.bottom};
-  canvas_clear(c, &pinned, theme.frame, alpha);
+  art_tint_clear(c, &pinned, s.wnd);
   if (scroller_max(&s.scroll) > 0) { /* a line between what scrolls and what doesn't */
     RECT line = {scale(INSET), s.pinned_top, client.right - scale(INSET), s.pinned_top + 1};
     canvas_clear(c, &line, theme.line, 255);

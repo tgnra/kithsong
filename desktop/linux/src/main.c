@@ -751,6 +751,11 @@ static void before_remove_here(const mc_here_plan *plan) {
     }
 }
 
+/* Playing put something first in the recents (playback_on_recents_changed()). */
+static void on_recents_played(void *user) {
+  recents_refresh(user);
+}
+
 static void playback_changed(void *user) {
   update_buttons(user);
 }
@@ -1014,9 +1019,8 @@ static mc_track_list *group_tracks(app *a, GtkWidget *grid, int n, const int *or
 }
 
 /* Plays list, the open group's (group_tracks()), from item start; or with start -1 from the
- * first, which shuffled is any. Playing it puts the group first in the recents, as playing an
- * album does. */
-static void play_group_tracks(app *a, const mc_track_list *list, int start) {
+ * first, which shuffled is any. */
+static void play_group_tracks(const mc_track_list *list, int start) {
   const char *group = album_groups_open_group();
   playback_track *queue = g_new0(playback_track, (gsize)list->count);
   for (int i = 0; i < list->count; i++) {
@@ -1026,7 +1030,6 @@ static void play_group_tracks(app *a, const mc_track_list *list, int start) {
   }
   playback_play(queue, list->count, start, MC_PLAY_CONTEXT_ALBUM_GROUP, group);
   g_free(queue);
-  if (group && mc_library_record_opened(a->lib, MC_RECENT_ALBUM_GROUP, group) == MC_OK) recents_refresh(a);
 }
 
 /* An album shown in the track list, on its group's page: the whole group as the queue, from
@@ -1047,7 +1050,7 @@ static gboolean play_group_from(app *a, const char *album, int start) {
   int first = -1;
   for (int i = 0; list && i < list->count && first < 0; i++)
     if (!strcmp(list->items[i].album_uid, album) && (!track || !strcmp(list->items[i].uid, track))) first = i;
-  if (first >= 0) play_group_tracks(a, list, first);
+  if (first >= 0) play_group_tracks(list, first);
   mc_track_list_free(list);
   return first >= 0;
 }
@@ -1073,9 +1076,6 @@ void app_play_album(app *a, int start) {
                                                : MC_PLAY_CONTEXT_ALBUM;
   if (count) playback_play(queue, count, first, context, album->uid);
   g_free(queue);
-
-  mc_recent_kind kind = album->is_playlist ? MC_RECENT_PLAYLIST : MC_RECENT_ALBUM;
-  if (count && a->lib && mc_library_record_opened(a->lib, kind, album->uid) == MC_OK) recents_refresh(a);
 }
 
 void app_play_album_group(app *a, app_group_play how) {
@@ -1093,7 +1093,7 @@ void app_play_album_group(app *a, app_group_play how) {
   mc_track_list *list = group_tracks(a, grid, albums, order);
   if (list && list->count) {
     set_shuffle(a, how == APP_PLAY_SHUFFLE_TRACKS);
-    play_group_tracks(a, list, how == APP_PLAY_SHUFFLE_TRACKS ? -1 : 0);
+    play_group_tracks(list, how == APP_PLAY_SHUFFLE_TRACKS ? -1 : 0);
   }
   mc_track_list_free(list);
   g_free(order);
@@ -1248,23 +1248,15 @@ static void playlist_failed(app *a, const char *heading) {
   adw_dialog_present(alert, GTK_WIDGET(a->win));
 }
 
-/* A change to the shown playlist's tracks puts it first in the recents, as adding to one does. */
-static void playlist_changed(app *a) {
-  AlbumItem *playlist = track_list_album();
-  if (playlist && playlist->is_playlist) mc_library_record_opened(a->lib, MC_RECENT_PLAYLIST, playlist->uid);
-}
-
 static void on_track_remove(void *user, const char *entry_uid) {
   app *a = user;
   if (mc_playlist_remove(a->lib, entry_uid) != MC_OK) playlist_failed(a, mc_str(MC_STR_PLAYLIST_REMOVE_FAILED));
-  else playlist_changed(a);
   app_reload_library(a);
 }
 
 static void on_track_move(void *user, const char *entry_uid, const char *after_entry_uid) {
   app *a = user;
   if (mc_playlist_move(a->lib, entry_uid, after_entry_uid) != MC_OK) playlist_failed(a, mc_str(MC_STR_PLAYLIST_MOVE_FAILED));
-  else playlist_changed(a);
   app_reload_library(a);
 }
 
@@ -2230,6 +2222,7 @@ static void on_activate(GtkApplication *gapp, gpointer user) {
   gtk_widget_add_controller(win, typing);
 
   playback_init(a->win, playback_changed, a);
+  playback_on_recents_changed(on_recents_played);
   playback_set_library(a->lib, a->settings_dir);
   delete_dialog_init(before_delete);
   remove_here_init(before_remove_here);

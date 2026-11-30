@@ -66,9 +66,7 @@ typedef struct pending_add {
 } pending_add;
 
 static add_result append(mc_library *lib, const char *playlist_uid, const char *track_uid) {
-  if (mc_playlist_append(lib, playlist_uid, track_uid, NULL) != MC_OK) return ADD_FAILED;
-  mc_library_record_opened(lib, MC_RECENT_PLAYLIST, playlist_uid); /* changed: first in the recents */
-  return ADD_DONE;
+  return mc_playlist_append(lib, playlist_uid, track_uid, NULL) == MC_OK ? ADD_DONE : ADD_FAILED;
 }
 
 static void finish(pending_add *a, add_result result) {

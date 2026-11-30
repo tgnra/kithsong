@@ -39,6 +39,9 @@ void playback_set_library(mc_library *lib, const char *config_dir);
  * progress with it can stop first. */
 mc_scrobbler *playback_scrobbler(void);
 void playback_on_scrobbler_closing(void (*closing)(void));
+/* What's played goes into the recents as it starts (mc_library_note_started()); changed is
+ * called when that changed them, to show them again. */
+void playback_on_recents_changed(void (*changed)(void));
 /* Whether this device scrobbles (mc_settings_scrobble(); on to begin with). */
 void playback_set_scrobble(BOOL on);
 

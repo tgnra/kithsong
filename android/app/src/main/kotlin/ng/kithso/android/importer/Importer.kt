@@ -7,6 +7,8 @@ import android.os.SystemClock
 import android.util.Log
 import androidx.compose.runtime.Immutable
 import ng.kithso.android.R
+import ng.kithso.android.archive.LibraryExports
+import ng.kithso.android.archive.text
 import ng.kithso.android.data.CoreLibrarySource
 import ng.kithso.core.CoreImport
 import ng.kithso.core.KithCoreException
@@ -171,8 +173,11 @@ open class Importer(
     private val context: Context,
     private val source: CoreLibrarySource,
     private val scope: CoroutineScope,
-    /** Takes a picked document as a library export to restore, if it is one and it can be. */
-    private val restore: suspend (Uri) -> Boolean = { false },
+    /**
+     * Tells library exports from other zips, and restores one picked or shared on its own: an
+     * export is never imported as music. None: zips are all imported.
+     */
+    private val exports: LibraryExports? = null,
 ) {
     private val thread = Dispatchers.IO.limitedParallelism(1)
     private val state = MutableStateFlow<ImportProgress?>(null)
@@ -466,21 +471,22 @@ open class Importer(
     // --- The batches, on Dispatchers.IO ---
 
     private suspend fun run(what: ImportSource) {
-        // A library export, picked or shared alone, restores the whole library instead
-        // (LibraryArchiver), when it can: then there's no import.
-        if (what is ImportSource.Documents && what.uris.size == 1 && restore(what.uris[0])) {
-            withContext(thread) {
-                over = true
-                runnerDone = true
-                state.value = null
-            }
-            return
-        }
-        val files = StagedFiles(context, root)
+        val files = stagedFiles()
         try {
             val plan = when (what) {
                 is ImportSource.Folder -> files.planFolder(what.tree)
                 is ImportSource.Documents -> files.planDocuments(what.uris)
+            }
+            // A library export, picked or shared alone, restores the whole library instead
+            // (LibraryArchiver), when it can: then there's no import.
+            val alone = what is ImportSource.Documents && what.uris.distinct().size == 1 && plan.isEmpty()
+            if (handleExports(files, alone)) {
+                withContext(thread) {
+                    over = true
+                    runnerDone = true
+                    state.value = null
+                }
+                return
             }
             withContext(thread) {
                 sourceBatches = plan.size
@@ -516,6 +522,27 @@ open class Importer(
                 runnerFinished()
             }
         }
+    }
+
+    private fun stagedFiles(): StagedFiles {
+        val exports = exports ?: return StagedFiles(context, root)
+        return StagedFiles(context, root, exports::probe)
+    }
+
+    /**
+     * The library exports [files] found while planning, which aren't imported: one picked
+     * [alone] is restored if it can be, returning true once that has started; for the rest the
+     * problems say why they can't be.
+     */
+    private suspend fun handleExports(files: StagedFiles, alone: Boolean): Boolean {
+        val found = files.takeExports()
+        val exports = exports ?: return false
+        for (export in found) {
+            val refusal = exports.restore(export.uri, export.probe, alone && found.size == 1) ?: return true
+            Log.i(TAG, "Not restoring ${export.name}: ${refusal.reason}")
+            withContext(thread) { copyProblems += context.getString(R.string.import_problem, export.name, refusal.text(context)) }
+        }
+        return false
     }
 
     // One batch of a folder: copied, then imported.
@@ -560,9 +587,10 @@ open class Importer(
     }
 
     private suspend fun runAddedFolder(tree: Uri) {
-        val files = StagedFiles(context, root)
+        val files = stagedFiles()
         try {
             val plan = files.planFolder(tree)
+            handleExports(files, alone = false)
             withContext(thread) {
                 batchTotal += plan.size
                 publish()
@@ -575,9 +603,11 @@ open class Importer(
 
     // Copies documents [add]ed under [dir] (a folder each for their batches), as [run] does.
     private suspend fun copyAdded(uris: List<Uri>, dir: File): List<Staged> {
-        val files = StagedFiles(context, root)
+        val files = stagedFiles()
         try {
             val plan = files.planDocuments(uris)
+            // Not while another import runs.
+            handleExports(files, alone = false)
             withContext(thread) {
                 batchTotal += plan.size
                 publish()

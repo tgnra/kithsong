@@ -16,6 +16,7 @@ add_executable(kithsong WIN32
   src/add_to_playlist.c
   src/album_grid.c
   src/artist_view.c
+  src/art_tint.c
   src/canvas.c
   src/cover.c
   src/delete_dialog.c

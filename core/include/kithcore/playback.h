@@ -54,7 +54,8 @@ typedef enum mc_player_event {
   MC_PLAYER_EVENT_PLAYED, /* a play counts: take it with mc_player_take_played() */
   MC_PLAYER_EVENT_ENDED,  /* a play ended, counted or not: take it with mc_player_take_ended() */
   MC_PLAYER_EVENT_QUEUE,  /* the queue got new items: see mc_player_up_next_add() */
-  MC_PLAYER_EVENT_UP_NEXT /* up next changed, by a call or by a track of it starting */
+  MC_PLAYER_EVENT_UP_NEXT, /* up next changed, by a call or by a track of it starting */
+  MC_PLAYER_EVENT_STARTED  /* a track started to be heard: take it with mc_player_take_started() */
 } mc_player_event;
 
 /* Called on the player's thread, never from inside a player call, so it may call the player
@@ -319,6 +320,13 @@ mc_status mc_player_take_played(mc_player *player, int *index, int64_t *started_
  * which track they were, so they outlive the queue; if nobody takes them, the last 64 are
  * kept. */
 mc_status mc_player_take_ended(mc_player *player, mc_play_event *out);
+
+/* Takes the oldest track start since the last call, for mc_library_note_started(), which is
+ * what puts what's played into the recents. A start is a queue item first heard: not on being
+ * picked or skipped to while paused, but once its sound plays; again after a stop or a restart,
+ * not after a pause or a seek. Call until MC_ERR_NOT_FOUND on each MC_PLAYER_EVENT_STARTED. Like
+ * ended plays they outlive the queue; if nobody takes them, the last 16 are kept. */
+mc_status mc_player_take_started(mc_player *player, mc_play_start *out);
 
 /* Ends the play under way there and then, as stopped, so mc_player_take_ended() has it at
  * once: for before mc_player_free() or closing the library, which leave no time to wait for

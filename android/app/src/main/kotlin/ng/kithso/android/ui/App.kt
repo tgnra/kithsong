@@ -221,7 +221,6 @@ fun App(
     val playFrom: (CollectionRef, List<Track>, Int) -> Unit = { ref, tracks, index ->
         val play = { queue: List<Track>, start: Int, from: CollectionRef ->
             playback.play(queue, start, from.origin)
-            source.notePlayed(from)
             onPlay()
         }
         val group = ref.parentGroup
@@ -243,7 +242,6 @@ fun App(
             playFrom(ref, tracks, 0)
         } else {
             playback.play(tracks, -1, ref.origin)
-            source.notePlayed(ref)
             onPlay()
         }
     }
@@ -409,7 +407,6 @@ fun App(
             val tracks = source.trackList(album)?.tracks.orEmpty()
             if (tracks.isEmpty()) return@launch
             playback.play(tracks, tracks.indexOfFirst { it.uid == found.uid }.coerceAtLeast(0), album.origin)
-            source.notePlayed(album)
             onPlay()
         } else if (found.track != null) {
             playback.play(listOf(found.track), 0, CorePlayer.Origin(CorePlayer.PlayContext.Manual))

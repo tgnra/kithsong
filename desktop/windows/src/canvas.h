@@ -35,6 +35,15 @@ void canvas_frame(canvas *c, const RECT *r, int radius, int width, COLORREF colo
 /* Rounds off the given corners of whatever is in r: the pixels outside the rounded shape
  * become color at alpha (alpha 0 cuts them out). */
 void canvas_round_corners(canvas *c, const RECT *r, int radius, int corners, COLORREF color, int alpha);
+/* A colour for each pixel rather than one for all: row writes the premultiplied colours of
+ * the n pixels from (x, y) on, in canvas coordinates, to out. */
+typedef struct canvas_shader {
+  void (*row)(void *data, int x, int y, int n, uint32_t *out);
+  void *data;
+} canvas_shader;
+/* canvas_clear and canvas_round_corners with a shader's colours. */
+void canvas_clear_shaded(canvas *c, const RECT *r, const canvas_shader *shader);
+void canvas_round_corners_shaded(canvas *c, const RECT *r, int radius, int corners, const canvas_shader *shader);
 /* Draws a w x h premultiplied, top-down image over r, scaled (roughly) if the sizes differ. */
 void canvas_draw_image(canvas *c, const RECT *r, const uint32_t *image, int w, int h);
 /* DrawText with correct alpha (grayscale anti-aliasing), so it works over transparency. */

@@ -47,7 +47,6 @@ typedef struct mc_findings {
   char peer[MC_UID_STRLEN];
   mc_uid_list refused[MC_REFUSED_COUNT];
   mc_track_groups away; /* tracks left to another transcoder, by that transcoder */
-  int files_busy;       /* the turn was skipped: another session was fetching */
   int write_failed;
   char write_error[160];
   int unwritable;       /* the library folder can't be written: folder_error says why */

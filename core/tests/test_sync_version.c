@@ -366,16 +366,16 @@ static void test_rule(void) {
   char text[256];
   v = (mc_sync_version){MC_SYNC_PEER_OUTDATED, 3, 3, "0.9.3"};
   mc_sync_version_text("Tania's desktop", &v, text, sizeof text);
-  CHECK_TEXT(text, "Tania's desktop runs Kithsong 0.9.3, which can't sync with this version."
-                   " Update Kithsong on Tania's desktop.");
+  CHECK_TEXT(text, "Tania's desktop runs version 0.9.3, which can't sync with this one."
+                   " Update the app on Tania's desktop.");
   v = (mc_sync_version){MC_SYNC_SELF_OUTDATED, 4, 3, "1.1"};
   mc_sync_version_text("Tania's desktop", &v, text, sizeof text);
-  CHECK_TEXT(text, "Tania's desktop runs Kithsong 1.1, which can't sync with this version."
-                   " Update Kithsong on this device.");
+  CHECK_TEXT(text, "Tania's desktop runs version 1.1, which can't sync with this one."
+                   " Update the app on this device.");
   v = (mc_sync_version){MC_SYNC_PEER_OUTDATED, 1, 0, ""};
   mc_sync_version_text(NULL, &v, text, sizeof text);
-  CHECK_TEXT(text, "The other device runs an older version of Kithsong, which can't sync with"
-                   " this version. Update Kithsong on the other device.");
+  CHECK_TEXT(text, "The other device runs an older version, which can't sync with this one."
+                   " Update the app on the other device.");
   v.outdated = MC_SYNC_VERSION_OK;
   CHECK(mc_sync_version_text("x", &v, text, sizeof text) == 0 && !text[0]);
 }
@@ -478,7 +478,7 @@ int main(int argc, char **argv) {
   char text[256];
   v = version_of(&a, b.uid);
   mc_sync_version_text("b", &v, text, sizeof text);
-  CHECK(strstr(text, "Update Kithsong on this device.") != NULL);
+  CHECK(strstr(text, "Update the app on this device.") != NULL);
   CHECK(playlists_named(&a, "Only on B") == 0);
   CHECK(playlists_named(&b, "Only on A") == 0);
 

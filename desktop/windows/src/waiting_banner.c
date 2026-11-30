@@ -6,6 +6,7 @@
 #include <uiautomation.h>
 #include <wchar.h>
 
+#include "art_tint.h"
 #include "canvas.h"
 #include "theme.h"
 #include "uia.h"
@@ -127,7 +128,7 @@ static void paint(HDC dc) {
   int radius = scale(CONTENT_RADIUS);
   RECT border = {0, 0, rc.right + radius, rc.bottom + 2 * radius};
   canvas_frame(c, &border, radius, 1, theme.line, 255);
-  canvas_round_corners(c, &rc, radius, CORNER_TL, theme.frame, theme.mica ? 0 : 255);
+  art_tint_round_corners(c, &rc, radius, CORNER_TL, b.wnd);
   canvas_blit(c, dc, 0, 0, &rc);
 }
 

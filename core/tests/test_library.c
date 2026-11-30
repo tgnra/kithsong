@@ -1176,6 +1176,133 @@ static void test_recents(const char *scratch) {
   mc_library_close(lib);
 }
 
+/* A start, as the player notes it, of track from context uid in queue. */
+static mc_play_start start_of(const char *track, mc_play_context context, const char *uid, unsigned queue) {
+  mc_play_start s;
+  memset(&s, 0, sizeof s);
+  snprintf(s.track_uid, sizeof s.track_uid, "%s", track);
+  s.context = context;
+  snprintf(s.context_uid, sizeof s.context_uid, "%s", uid);
+  s.queue = queue;
+  return s;
+}
+
+/* Starts track from context uid in queue (each a millisecond or two after the last, so the
+ * order is by time alone) and returns whether the recents changed. */
+static int started(mc_library *lib, const char *track, mc_play_context context, const char *uid,
+                   unsigned queue) {
+  mc_sleep_ms(2);
+  mc_play_start s = start_of(track, context, uid, queue);
+  int changed = -1;
+  CHECK(mc_library_note_started(lib, &s, &changed) == MC_OK);
+  CHECK(changed == 0 || changed == 1);
+  return changed;
+}
+
+/* What playing puts into the recents (mc_library_note_started()): what each context says, once
+ * a queue; from an album group, the one album played of it, until a second one makes it the
+ * group, which replaces the album's entry unless that was there before. */
+static void test_play_recents(const char *scratch) {
+  char path[1024];
+  snprintf(path, sizeof path, "%s/test_library_play_recents.d", scratch);
+  remove_db(path);
+  mc_library *lib = NULL;
+  CHECK(mc_library_open(path, &lib) == MC_OK);
+  if (!lib) return;
+  sqlite3 *db = mc_library_db(lib);
+  CHECK(exec(db, "INSERT INTO artists (uid, name) VALUES ('ar1', 'Low');"
+                 "INSERT INTO albums (uid, title, artist_uid) VALUES ('al1', 'One', 'ar1'), ('al2', 'Two', 'ar1'),"
+                 " ('al3', 'Three', 'ar1');"
+                 "INSERT INTO tracks (uid, title, album_uid) VALUES ('t1a', 'A', 'al1'), ('t1b', 'B', 'al1'),"
+                 " ('t2a', 'C', 'al2'), ('t3a', 'D', 'al3'), ('t0', 'E', NULL);"
+                 "INSERT INTO playlists (uid, name) VALUES ('p1', 'Mix');"
+                 "INSERT INTO album_groups (uid, name) VALUES ('g1', 'Late'), ('g2', 'Early');"
+                 "INSERT INTO album_group_entries (uid, group_uid, album_uid, position) VALUES"
+                 " ('e1', 'g1', 'al1', 'a0'), ('e2', 'g1', 'al2', 'a1'), ('e3', 'g2', 'al3', 'a0'),"
+                 " ('e4', 'g2', 'al1', 'a1');"
+                 "INSERT INTO smart_lists (uid, name, subject, rule) VALUES"
+                 " ('s1', 'Loved', 'tracks', '{}'), ('s2', 'New', 'albums', '{}');") == SQLITE_OK);
+  char uids[256];
+
+  CHECK(mc_library_note_started(NULL, NULL, NULL) == MC_ERR_INVALID_ARG);
+  mc_play_start s = start_of("t1a", MC_PLAY_CONTEXT_ALBUM, "al1", 1);
+  CHECK(mc_library_note_started(lib, &s, NULL) == MC_OK); /* changed may be left out */
+  recent_uids(lib, 0, uids, sizeof uids);
+  CHECK(strcmp(uids, "al1") == 0);
+
+  /* Other contexts: what they say, once a queue; nothing for a single track, shuffle's own or an
+   * unknown context, or what's gone. */
+  CHECK(started(lib, "t1b", MC_PLAY_CONTEXT_ALBUM, "al1", 1) == 0); /* the same queue: no write */
+  CHECK(started(lib, "t1a", MC_PLAY_CONTEXT_ARTIST, "ar1", 2) == 1);
+  CHECK(started(lib, "t1a", MC_PLAY_CONTEXT_PLAYLIST, "p1", 3) == 1);
+  CHECK(started(lib, "t2a", MC_PLAY_CONTEXT_PLAYLIST, "p1", 3) == 0);
+  CHECK(started(lib, "t2a", MC_PLAY_CONTEXT_PLAYLIST, "s1", 4) == 1);
+  CHECK(started(lib, "t1a", MC_PLAY_CONTEXT_MANUAL, "", 5) == 0);
+  CHECK(started(lib, "t1a", MC_PLAY_CONTEXT_UNKNOWN, "", 6) == 0);
+  CHECK(started(lib, "t1a", MC_PLAY_CONTEXT_SHUFFLE, "al1", 7) == 0);
+  CHECK(started(lib, "t1a", MC_PLAY_CONTEXT_ALBUM, "nope", 8) == 0);
+  recent_uids(lib, 0, uids, sizeof uids);
+  CHECK(strcmp(uids, "s1 p1 ar1 al1") == 0);
+  /* The same queue again puts it back first once something else of it was put there (a queued
+   * album, say). */
+  CHECK(started(lib, "t3a", MC_PLAY_CONTEXT_ALBUM, "al3", 4) == 1);
+  CHECK(started(lib, "t2a", MC_PLAY_CONTEXT_PLAYLIST, "s1", 4) == 1);
+  recent_uids(lib, 0, uids, sizeof uids);
+  CHECK(strcmp(uids, "s1 al3 p1 ar1 al1") == 0);
+  CHECK(mc_library_clear_recents(lib) == MC_OK);
+
+  /* One album of a group played: the album goes in, not the group. */
+  CHECK(started(lib, "t1a", MC_PLAY_CONTEXT_ALBUM_GROUP, "g1", 10) == 1);
+  CHECK(started(lib, "t1b", MC_PLAY_CONTEXT_ALBUM_GROUP, "g1", 10) == 0);
+  CHECK(started(lib, "t0", MC_PLAY_CONTEXT_ALBUM_GROUP, "g1", 10) == 0); /* of no album: no change */
+  recent_uids(lib, 0, uids, sizeof uids);
+  CHECK(strcmp(uids, "al1") == 0);
+  /* A second album: the group replaces the album this queue put there, and stays. */
+  CHECK(started(lib, "t2a", MC_PLAY_CONTEXT_ALBUM_GROUP, "g1", 10) == 1);
+  recent_uids(lib, 0, uids, sizeof uids);
+  CHECK(strcmp(uids, "g1") == 0);
+  CHECK(started(lib, "t1a", MC_PLAY_CONTEXT_ALBUM_GROUP, "g1", 10) == 0);
+  recent_uids(lib, 0, uids, sizeof uids);
+  CHECK(strcmp(uids, "g1") == 0);
+
+  /* A new queue of the group starts afresh: its one album goes in, ahead of the group. */
+  CHECK(started(lib, "t2a", MC_PLAY_CONTEXT_ALBUM_GROUP, "g1", 11) == 1);
+  recent_uids(lib, 0, uids, sizeof uids);
+  CHECK(strcmp(uids, "al2 g1") == 0);
+
+  /* An album already in the recents, from playing it by itself, stays when the group takes
+   * over (moved up by its start in the group). */
+  CHECK(started(lib, "t3a", MC_PLAY_CONTEXT_ALBUM, "al3", 12) == 1);
+  CHECK(started(lib, "t1a", MC_PLAY_CONTEXT_ALBUM, "al1", 13) == 1);
+  recent_uids(lib, 0, uids, sizeof uids);
+  CHECK(strcmp(uids, "al1 al3 al2 g1") == 0);
+  CHECK(started(lib, "t3a", MC_PLAY_CONTEXT_ALBUM_GROUP, "g2", 14) == 1);
+  recent_uids(lib, 0, uids, sizeof uids);
+  CHECK(strcmp(uids, "al3 al1 al2 g1") == 0);
+  CHECK(started(lib, "t1b", MC_PLAY_CONTEXT_ALBUM_GROUP, "g2", 14) == 1);
+  recent_uids(lib, 0, uids, sizeof uids);
+  CHECK(strcmp(uids, "g2 al3 al1 al2 g1") == 0);
+
+  /* Smart groups alike; and the album entry taken out by hand meanwhile is no failure. */
+  CHECK(mc_library_clear_recents(lib) == MC_OK);
+  CHECK(started(lib, "t1a", MC_PLAY_CONTEXT_ALBUM_GROUP, "s2", 15) == 1);
+  recent_uids(lib, 0, uids, sizeof uids);
+  CHECK(strcmp(uids, "al1") == 0);
+  CHECK(mc_library_remove_recent(lib, "al1") == MC_OK);
+  CHECK(started(lib, "t2a", MC_PLAY_CONTEXT_ALBUM_GROUP, "s2", 15) == 1);
+  recent_uids(lib, 0, uids, sizeof uids);
+  CHECK(strcmp(uids, "s2") == 0);
+
+  /* A group that's gone leaves the album as it was. */
+  CHECK(mc_library_clear_recents(lib) == MC_OK);
+  CHECK(started(lib, "t1a", MC_PLAY_CONTEXT_ALBUM_GROUP, "g1", 16) == 1);
+  CHECK(exec(db, "DELETE FROM album_groups WHERE uid = 'g1'") == SQLITE_OK);
+  CHECK(started(lib, "t2a", MC_PLAY_CONTEXT_ALBUM_GROUP, "g1", 16) == 0);
+  recent_uids(lib, 0, uids, sizeof uids);
+  CHECK(strcmp(uids, "al1") == 0);
+  mc_library_close(lib);
+}
+
 /* A station in the recents, left by an older version that had radio: left out of the list,
  * whatever the flags, and kept for peers still on such a version. */
 static void test_station_recents(const char *scratch) {
@@ -2135,6 +2262,7 @@ int main(int argc, char **argv) {
   test_migration_v5(argc > 1 ? argv[1] : ".");
   test_migration_v6(argc > 1 ? argv[1] : ".");
   test_recents(argc > 1 ? argv[1] : ".");
+  test_play_recents(argc > 1 ? argv[1] : ".");
   test_station_recents(argc > 1 ? argv[1] : ".");
   test_played(argc > 1 ? argv[1] : ".");
   test_migration_v10(argc > 1 ? argv[1] : ".");

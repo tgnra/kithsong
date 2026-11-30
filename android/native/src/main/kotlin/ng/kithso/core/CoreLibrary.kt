@@ -150,6 +150,14 @@ class CoreLibrary(dir: String) : AutoCloseable {
         event.origin.context.ordinal, event.origin.contextUid,
     )
 
+    /**
+     * Puts what [start] is playing from into the recents (mc_library_note_started(): the album,
+     * artist, playlist or group, or of a group the one album played so far). Whether they changed.
+     */
+    fun noteStarted(start: CorePlayer.PlayStart): Boolean = nativeNoteStarted(
+        handle, start.trackUid, start.origin.context.ordinal, start.origin.contextUid, start.queue,
+    )
+
     override fun close() {
         if (handle != 0L) nativeClose(handle)
         handle = 0
@@ -187,6 +195,9 @@ class CoreLibrary(dir: String) : AutoCloseable {
         @JvmStatic external fun nativeListSmart(handle: Long, flags: Int): Array<SmartInfo>
         @JvmStatic external fun nativePreviewSmartAlbums(handle: Long, rule: String): Array<AlbumInfo>
         @JvmStatic external fun nativeRecordPlay(handle: Long, trackUid: String)
+        @JvmStatic external fun nativeNoteStarted(
+            handle: Long, trackUid: String, context: Int, contextUid: String?, queue: Long,
+        ): Boolean
         @JvmStatic external fun nativeLogPlay(
             handle: Long, trackUid: String, startedMs: Long, listenedMs: Long, end: Int, context: Int, contextUid: String?,
         )

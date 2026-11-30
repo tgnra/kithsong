@@ -25,6 +25,25 @@ data class ArchiveOutcome(val status: Int, val problem: Int, val tooBig: Int = 0
         const val NOT_EMPTY = 5
         const val NEWER = 6
         const val BAD = 7
+        const val UNREADABLE = 8
+    }
+}
+
+/**
+ * What a zip is, as far as restoring goes (mc_library_archive_info_fd): [isExport] if it's a
+ * library export at all, even one this build can't restore; [status] 0 for one it can, of
+ * [files] files holding [bytes], whose restore needs [spaceNeeded] free on the library's
+ * volume. [status] is [NEWER_FORMAT] for an export from a newer Kithsong, [UNREADABLE] for a
+ * zip that couldn't be read through its descriptor (not a file it can seek in, such as a
+ * stream from the network), else not an export or a damaged one.
+ */
+data class ArchiveInfo(val status: Int, val isExport: Boolean, val files: Long, val bytes: Long, val spaceNeeded: Long) {
+    val ok: Boolean get() = status == 0 && isExport
+
+    companion object {
+        // mc_status
+        const val UNREADABLE = -4
+        const val NEWER_FORMAT = -17
     }
 }
 
@@ -45,19 +64,24 @@ object LibraryArchive {
         outcome(nativeExport(library.handle, tempDir, fd, progress))
 
     /**
-     * Restores the export at [zipPath] into [library], which has no tracks, as the whole
-     * library (mc_library_restore). Other connections to it should be opened again after.
+     * Restores the export read through [fd] into [library], which has no tracks, as the whole
+     * library (mc_library_restore_fd). [fd] stays the caller's, and is read at offsets, through
+     * a duplicate of it, never opened again by path: a document from another app works. Other
+     * connections to the library should be opened again after.
      */
-    fun restore(library: CoreLibrary, zipPath: String, tempDir: String, progress: ArchiveProgress): ArchiveOutcome =
-        outcome(nativeRestore(library.handle, zipPath, tempDir, progress))
+    fun restore(library: CoreLibrary, fd: Int, tempDir: String, progress: ArchiveProgress): ArchiveOutcome =
+        outcome(nativeRestoreFd(library.handle, fd, tempDir, progress))
 
-    /** The bytes of music and covers in the export at [zipPath], or null if it isn't one. */
-    fun exportBytes(zipPath: String): Long? = nativeInfo(zipPath)?.get(1)
+    /** What the zip read through [fd] is (see [ArchiveInfo]); [fd] stays the caller's. */
+    fun info(fd: Int): ArchiveInfo {
+        val v = nativeInfoFd(fd) ?: throw OutOfMemoryError()
+        return ArchiveInfo(v[0].toInt(), v[1] != 0L, v[2], v[3], v[4])
+    }
 
     private fun outcome(values: IntArray?): ArchiveOutcome =
         values?.let { ArchiveOutcome(it[0], it[1], it[2]) } ?: throw OutOfMemoryError()
 
     @JvmStatic private external fun nativeExport(handle: Long, tempDir: String, fd: Int, listener: ArchiveProgress): IntArray?
-    @JvmStatic private external fun nativeRestore(handle: Long, zipPath: String, tempDir: String, listener: ArchiveProgress): IntArray?
-    @JvmStatic private external fun nativeInfo(zipPath: String): LongArray?
+    @JvmStatic private external fun nativeRestoreFd(handle: Long, fd: Int, tempDir: String, listener: ArchiveProgress): IntArray?
+    @JvmStatic private external fun nativeInfoFd(fd: Int): LongArray?
 }

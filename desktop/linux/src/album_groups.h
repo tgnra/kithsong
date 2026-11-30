@@ -1,8 +1,8 @@
 /* The Album groups page, in the library page's stack beside the album and playlist grids:
  * the groups' tiles, or a group's own page once one is opened. Its albums select as the album
  * grid's do, showing their tracks in the track list; an album played from there plays as part
- * of the group, going on into the albums after it (app_play_album()). Opening a group, and
- * adding, removing or moving its albums, put it first in the recents.
+ * of the group, going on into the albums after it (app_play_album()). Only playing puts a
+ * group (or the one album of it played) in the recents (mc_library_note_started()).
  *
  * Manual groups take albums dragged onto their tile and can be reordered by drag (drag.h).
  * Smart groups follow the manual ones and show the albums their rule picks; they have nothing
@@ -28,8 +28,7 @@ int album_groups_reload(app *a);
  * in a group: call when that may have changed. */
 void album_groups_update_empty(void);
 
-/* Opens the group with uid, records it in the recents and calls navigated. FALSE if there's
- * no such group. */
+/* Opens the group with uid and calls navigated. FALSE if there's no such group. */
 gboolean album_groups_open(app *a, const char *uid);
 /* The open group's uid, or NULL while the groups show. */
 const char *album_groups_open_group(void);

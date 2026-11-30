@@ -47,6 +47,16 @@ typedef struct mc_unzip_budget {
   int64_t used; /* extracted so far */
 } mc_unzip_budget;
 
+/* Where a zip is read from: the file at path or, with path NULL, the open descriptor fd,
+ * read at offsets with pread() so its file position doesn't matter and nothing opens the file
+ * again by name (on Android, a document from another app, which this process may not be able
+ * to open by path). The descriptor stays the caller's. Not on Windows, where fd is ignored and
+ * such a source can't be read. */
+typedef struct mc_zip_source {
+  const char *path;
+  int fd;
+} mc_zip_source;
+
 /* Whether path names a .zip file (by its extension, ignoring case). */
 int mc_unzip_is_zip(const char *path);
 
@@ -68,6 +78,11 @@ int mc_unzip_is_zip(const char *path);
 mc_unzip_result mc_unzip(const char *zip_path, const char *dest, int64_t max_bytes,
                          mc_unzip_budget *budget, int (*cancel)(void *user), void *user,
                          mc_unzip_stats *stats);
+
+/* As mc_unzip, from src. */
+mc_unzip_result mc_unzip_source(const mc_zip_source *src, const char *dest, int64_t max_bytes,
+                                mc_unzip_budget *budget, int (*cancel)(void *user), void *user,
+                                mc_unzip_stats *stats);
 
 /* An entry's name as UTF-8, from its raw bytes: decoded as UTF-8 if utf8 is set and the
  * bytes are valid UTF-8, else as CP437. malloc'd, or NULL. For tests too. */

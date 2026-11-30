@@ -9,7 +9,6 @@
 #include "delete_dialog.h"
 #include "edit_dialog.h"
 #include "playback.h"
-#include "recents.h"
 #include "remove_here.h"
 #include "track_menu.h"
 
@@ -1268,7 +1267,6 @@ gboolean artist_view_open(const char *uid) {
   /* Where the list will be on the way back. */
   for (guint i = 0, n = g_list_model_get_n_items(G_LIST_MODEL(v.artists)); i < n; i++)
     if (!strcmp(artist_at(i)->uid, v.open)) gtk_single_selection_set_selected(v.artist_selection, i);
-  if (v.a->lib && mc_library_record_opened(v.a->lib, MC_RECENT_ARTIST, v.open) == MC_OK) recents_refresh(v.a);
   changed();
   return TRUE;
 }

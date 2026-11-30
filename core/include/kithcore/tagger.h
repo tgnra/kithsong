@@ -155,6 +155,9 @@ mc_status mc_musicbrainz_reachable(int timeout_ms);
  * folder; the staging folder is deleted when the session is freed. A zip that can't be
  * extracted (size limits, free space, bad archive) becomes an item with no files in
  * MC_IMPORT_FAILED, folder = the zip's path, album = its file name, error = the reason.
+ * A Kithsong library export (library_archive.h) is such an item before anything is
+ * extracted or any limit checked, with error MC_STR_IMPORT_ERROR_LIBRARY_EXPORT: it isn't
+ * music, and is restored rather than imported.
  *
  * Long paths. An unreadable audio file is normally passed over as not audio, but one whose
  * path is 260 characters or more becomes a failed item the same way, with error

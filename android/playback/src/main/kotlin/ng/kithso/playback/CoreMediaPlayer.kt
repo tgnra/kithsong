@@ -44,7 +44,8 @@ fun listPlaceOf(current: Int, listSize: Int, next: Int, before: Int): Int = when
  * Plays go to [onPlayed] (track uid, start in wall clock ms) when the core says they count
  * (half the track or four minutes, whichever is less);
  * [onNowPlaying] gets each track as it starts, for scrobbling; [onPlayEnded] gets every play as
- * it ends, counted or not, for the play log.
+ * it ends, counted or not, for the play log; [onPlayStarted] every track once it's first heard,
+ * for the recents (CoreLibrary.noteStarted).
  *
  * Shuffle is the core's (mc_player_set_shuffle). Its order is published as the timeline's
  * shuffle order ([OrderedTimeline]) so controllers know what comes next, but next and previous
@@ -74,6 +75,7 @@ class CoreMediaPlayer(
     private val onShuffleChanged: (Boolean) -> Unit,
     private val onNowPlaying: (String) -> Unit = {},
     private val onPlayEnded: (CorePlayer.PlayEvent) -> Unit = {},
+    private val onPlayStarted: (CorePlayer.PlayStart) -> Unit = {},
     /**
      * Gives the done callback, on any thread, one queue item for each of the track uids up next
      * added, in order: one for a track the library no longer has too, as indexes have
@@ -589,7 +591,7 @@ class CoreMediaPlayer(
     private fun onCoreEvent(event: CorePlayer.Event) {
         val status = core.status
         when (event) {
-            CorePlayer.Event.Played, CorePlayer.Event.Ended -> takePlays()
+            CorePlayer.Event.Played, CorePlayer.Event.Ended, CorePlayer.Event.Started -> takePlays()
             CorePlayer.Event.Error -> Log.w(TAG, "The core skipped a track or has no audio device")
             CorePlayer.Event.Track, CorePlayer.Event.State, CorePlayer.Event.Queue, CorePlayer.Event.UpNext -> Unit
         }
@@ -641,13 +643,14 @@ class CoreMediaPlayer(
     private fun uidAt(index: Int): String? = items.getOrNull(index)?.mediaId ?: core.queueUid(index)
 
     // Passes on the plays the core says count, whose indexes are into the core's queue, and those
-    // that ended, which say for themselves what they were.
+    // that ended or started, which say for themselves what they were.
     private fun takePlays() {
         while (true) {
             val played = core.takePlayed() ?: break
             uidAt(played.index)?.let { onPlayed(it, played.startedMs) }
         }
         while (true) onPlayEnded(core.takeEnded() ?: break)
+        while (true) onPlayStarted(core.takeStarted() ?: break)
     }
 
     private companion object {

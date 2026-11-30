@@ -63,7 +63,7 @@ class FakeLibrary(empty: Boolean = false) : LibrarySource {
     override suspend fun tracks(uids: List<String>): List<Track?> = uids.map { null }
 
     // The fake's recents stay as they are.
-    override fun notePlayed(ref: CollectionRef) = Unit
+    override fun noteStarted(start: CorePlayer.PlayStart) = Unit
 
     override fun recordPlay(trackUid: String) = Unit
     override fun logPlay(event: CorePlayer.PlayEvent) = Unit

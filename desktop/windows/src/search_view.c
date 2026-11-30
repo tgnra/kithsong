@@ -11,6 +11,7 @@
 #include <windowsx.h>
 
 #include "add_to_playlist.h"
+#include "art_tint.h"
 #include "canvas.h"
 #include "cover.h"
 #include "delete_dialog.h"
@@ -953,7 +954,7 @@ static void paint(HDC dc, const RECT *dirty) {
   BOOL below = waiting_banner_above();
   if (below) border.top = -2 * radius;
   canvas_frame(c, &border, radius, 1, theme.line, 255);
-  if (!below) canvas_round_corners(c, &client, radius, CORNER_TL, theme.frame, theme.mica ? 0 : 255);
+  if (!below) art_tint_round_corners(c, &client, radius, CORNER_TL, v.wnd);
 
   canvas_blit(c, dc, dirty->left, dirty->top, dirty);
 }

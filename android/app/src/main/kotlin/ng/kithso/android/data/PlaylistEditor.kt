@@ -37,8 +37,7 @@ enum class EditFailure {
  * again even when the library looks no different (after a move, say). A change that fails is
  * logged and comes to nothing, and [failures] says so, for the UI to show. Smart playlists
  * can't be added to; their rules are edited with [SmartListEditor].
- * Adding to, removing from or reordering a playlist or group puts it first in the recents, as
- * on the desktops; renaming doesn't.
+ * Edits leave the recents alone: only playing puts something there, as on the desktops.
  *
  * A playlist that's empty only on this phone isn't listed, but one with nothing in it at all
  * is (see [CoreLibrarySource]), so a new one can start empty.

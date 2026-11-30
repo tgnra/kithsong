@@ -76,7 +76,7 @@ object StoreLibrary : LibrarySource {
         TrackList(it.title, it.art, tracks.getValue(it.uid), it.artist, it.year)
     }
     override suspend fun tracks(uids: List<String>): List<Track?> = uids.map { uid -> allTracks.firstOrNull { it.uid == uid } }
-    override fun notePlayed(ref: CollectionRef) = Unit
+    override fun noteStarted(start: CorePlayer.PlayStart) = Unit
 
     // Albums, artists and tracks whose names hold the query, as the core's search finds them.
     override suspend fun search(query: String): SearchResults {

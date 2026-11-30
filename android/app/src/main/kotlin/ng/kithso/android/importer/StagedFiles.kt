@@ -12,6 +12,7 @@ import android.text.format.Formatter
 import android.util.Log
 import android.webkit.MimeTypeMap
 import ng.kithso.android.R
+import ng.kithso.android.archive.ExportProbe
 import ng.kithso.core.NativeCore
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -24,8 +25,17 @@ import java.io.IOException
  * batches of a picked folder or of picked documents, then copies a batch's files under a
  * folder of its own. Blocking; run it on Dispatchers.IO. What goes wrong is collected for
  * [takeProblems], in the user's language.
+ *
+ * Each zip is first [probe]d, where it is: a library export goes to [takeExports] instead of a
+ * batch, so it's never copied, held to the import's free space rule or given to the importer.
  */
-internal class StagedFiles(private val context: Context, private val root: File) {
+internal class StagedFiles(
+    private val context: Context,
+    private val root: File,
+    private val probe: (Uri) -> ExportProbe = { ExportProbe.NotExport },
+) {
+    /** A library export found while planning: [name] as the user knows it. */
+    class FoundExport(val uri: Uri, val name: String, val probe: ExportProbe)
     /** One file to copy: [path] is where it goes, relative to the batch's folder, '/' between parts. */
     class Item(val uri: Uri, val path: String, val size: Long)
 
@@ -36,6 +46,7 @@ internal class StagedFiles(private val context: Context, private val root: File)
 
     private val resolver: ContentResolver = context.contentResolver
     private val problems = mutableListOf<String>()
+    private val exports = mutableListOf<FoundExport>()
 
     // The core's limit on a track file (2 GiB on 32-bit phones, else 0 for none): such files
     // aren't copied in only for the core to refuse them.
@@ -52,6 +63,17 @@ internal class StagedFiles(private val context: Context, private val root: File)
 
     @Synchronized
     fun takeProblems(): List<String> = problems.toList().also { problems.clear() }
+
+    @Synchronized
+    fun takeExports(): List<FoundExport> = exports.toList().also { exports.clear() }
+
+    // Whether the zip at [uri] is a library export, keeping it if so.
+    private fun leftOutAsExport(uri: Uri, name: String): Boolean {
+        val found = probe(uri)
+        if (found == ExportProbe.NotExport) return false
+        synchronized(this) { exports += FoundExport(uri, name, found) }
+        return true
+    }
 
     @Synchronized
     private fun problem(text: String) {
@@ -99,7 +121,9 @@ internal class StagedFiles(private val context: Context, private val root: File)
                     } else if (isAudio(name) || isPicture(name) || isZip(name, mime)) {
                         val size = if (c.isNull(3)) -1L else c.getLong(3)
                         if (leftOutAsTooBig(name, size)) continue
-                        found += Entry(DocumentsContract.buildDocumentUriUsingTree(tree, childId), path, size)
+                        val uri = DocumentsContract.buildDocumentUriUsingTree(tree, childId)
+                        if (isZip(name, mime) && leftOutAsExport(uri, name)) continue
+                        found += Entry(uri, path, size)
                     }
                 }
             }
@@ -148,6 +172,7 @@ internal class StagedFiles(private val context: Context, private val root: File)
             else if (!isAudio(name) && mime?.startsWith("audio/") == true && ext != null) name += ".$ext"
             name = unique(name, used)
             when {
+                isZip(name, mime) && leftOutAsExport(uri, shown ?: name) -> {}
                 isZip(name, mime) -> zips += Batch(name, listOf(Item(uri, name, size)), isZip = true)
                 leftOutAsTooBig(name, size) -> {}
                 isAudio(name) -> audio += Item(uri, name, size)

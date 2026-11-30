@@ -1,13 +1,27 @@
 /* Zip extraction for the importer; see unzip.h. Only reading: miniz is built without its
- * writer, and the zip is read through a FILE * from mc_fopen so UTF-8 paths work on Windows. */
+ * writer, and the zip is read through a FILE * from mc_fopen so UTF-8 paths work on Windows,
+ * or through a descriptor with pread() (zip_reader.h). */
+#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L /* pread */
+#endif
+#if !defined(_WIN32) && !defined(__ANDROID__) && !defined(_FILE_OFFSET_BITS)
+#define _FILE_OFFSET_BITS 64 /* a 64-bit off_t for pread() on 32-bit Linux */
+#endif
 #include "tagger/unzip.h"
 
 #include <ctype.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef _WIN32
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <unistd.h>
+#endif
 
 #include "miniz.h"
+#include "tagger/zip_reader.h"
 #include "util/platform.h"
 
 /* Some room left over on the volume after extracting, for the copies into the library. */
@@ -302,33 +316,107 @@ static void note_too_big(mc_unzip_stats *stats, const char *rel) {
   grown[stats->too_big_count++] = name;
 }
 
+/* --- Opening --- */
+
+#ifndef _WIN32
+/* miniz's read callback for a descriptor: all n bytes at ofs, or fewer only at the end. */
+static size_t read_fd(void *opaque, mz_uint64 ofs, void *buf, size_t n) {
+  mc_zip_reader *r = opaque;
+  size_t got = 0;
+  while (got < n) {
+#ifdef __ANDROID__
+    ssize_t k = pread64(r->fd, (char *)buf + got, n - got, (off64_t)(ofs + got));
+#else
+    ssize_t k = pread(r->fd, (char *)buf + got, n - got, (off_t)(ofs + got));
+#endif
+    if (k < 0) {
+      if (errno == EINTR) continue;
+      r->read_failed = 1;
+      break;
+    }
+    if (k == 0) break;
+    got += (size_t)k;
+  }
+  return got;
+}
+#endif
+
+mc_status mc_zip_reader_open(mc_zip_reader *r, const mc_zip_source *src) {
+  memset(r, 0, sizeof *r);
+  r->fd = -1;
+  if (!src) return MC_ERR_INVALID_ARG;
+  if (src->path) {
+    int64_t size = 0, mtime = 0;
+    if (mc_file_info(src->path, &size, &mtime) != MC_OK) return MC_ERR_IO;
+    if (size <= 0) return MC_ERR_FORMAT;
+    if (!(r->f = mc_fopen(src->path, "rb"))) return MC_ERR_IO;
+    if (!mz_zip_reader_init_cfile(&r->z, r->f, (mz_uint64)size, 0)) {
+      fclose(r->f);
+      r->f = NULL;
+      return MC_ERR_FORMAT;
+    }
+    return MC_OK;
+  }
+#ifdef _WIN32
+  return MC_ERR_UNIMPLEMENTED;
+#else
+  if (src->fd < 0) return MC_ERR_INVALID_ARG;
+  struct stat st;
+  /* Only a file can be read at offsets: a pipe or socket (a document streamed from the
+   * network) can't. */
+  if (fstat(src->fd, &st) != 0 || !S_ISREG(st.st_mode)) return MC_ERR_IO;
+  if (st.st_size <= 0) return MC_ERR_FORMAT;
+  r->fd = src->fd;
+  r->z.m_pRead = read_fd;
+  r->z.m_pIO_opaque = r;
+  if (!mz_zip_reader_init(&r->z, (mz_uint64)st.st_size, 0)) {
+    mc_status st_out = r->read_failed ? MC_ERR_IO : MC_ERR_FORMAT;
+    r->fd = -1;
+    return st_out;
+  }
+  return MC_OK;
+#endif
+}
+
+void mc_zip_reader_close(mc_zip_reader *r) {
+  mz_zip_reader_end(&r->z);
+  if (r->f) fclose(r->f);
+  r->f = NULL;
+  r->fd = -1;
+}
+
+/* --- Extracting --- */
+
 mc_unzip_result mc_unzip(const char *zip_path, const char *dest, int64_t max_bytes,
                          mc_unzip_budget *budget, int (*cancel)(void *user), void *user,
                          mc_unzip_stats *stats) {
+  mc_zip_source src = {zip_path, -1};
+  if (!zip_path) {
+    if (stats) memset(stats, 0, sizeof *stats);
+    return MC_UNZIP_BAD;
+  }
+  return mc_unzip_source(&src, dest, max_bytes, budget, cancel, user, stats);
+}
+
+mc_unzip_result mc_unzip_source(const mc_zip_source *src, const char *dest, int64_t max_bytes,
+                                mc_unzip_budget *budget, int (*cancel)(void *user), void *user,
+                                mc_unzip_stats *stats) {
   mc_unzip_stats local = {0};
   if (!stats) stats = &local;
   memset(stats, 0, sizeof *stats);
-  if (!zip_path || !dest) return MC_UNZIP_BAD;
+  if (!src || !dest) return MC_UNZIP_BAD;
   if (max_bytes <= 0) max_bytes = MC_UNZIP_MAX_BYTES;
 
-  int64_t size = 0, mtime = 0;
-  if (mc_file_info(zip_path, &size, &mtime) != MC_OK || size <= 0) return MC_UNZIP_BAD;
-  FILE *f = mc_fopen(zip_path, "rb");
-  if (!f) return MC_UNZIP_BAD;
-  mz_zip_archive z;
-  memset(&z, 0, sizeof z);
-  if (!mz_zip_reader_init_cfile(&z, f, (mz_uint64)size, 0)) {
-    fclose(f);
-    return MC_UNZIP_BAD;
-  }
+  mc_zip_reader reader;
+  if (mc_zip_reader_open(&reader, src) != MC_OK) return MC_UNZIP_BAD;
 
   /* First the sizes, so nothing is written for a zip that can't fit. */
   mc_unzip_result result = MC_UNZIP_OK;
-  mz_uint count = mz_zip_reader_get_num_files(&z);
+  mz_uint count = mz_zip_reader_get_num_files(&reader.z);
   int64_t total = 0;
   for (mz_uint i = 0; i < count && result == MC_UNZIP_OK; i++) {
     mz_zip_archive_file_stat st;
-    if (!mz_zip_reader_file_stat(&z, i, &st)) result = MC_UNZIP_BAD;
+    if (!mz_zip_reader_file_stat(&reader.z, i, &st)) result = MC_UNZIP_BAD;
     else if (!st.m_is_directory && st.m_is_encrypted) result = MC_UNZIP_BAD;
     else if (!st.m_is_directory && mc_file_too_big((int64_t)st.m_uncomp_size))
       continue; /* left out, so not counted */
@@ -350,12 +438,12 @@ mc_unzip_result mc_unzip(const char *zip_path, const char *dest, int64_t max_byt
       break;
     }
     mz_zip_archive_file_stat st;
-    if (!mz_zip_reader_file_stat(&z, i, &st)) {
+    if (!mz_zip_reader_file_stat(&reader.z, i, &st)) {
       result = MC_UNZIP_BAD;
       break;
     }
     int unsafe = 0;
-    char *rel = entry_path(&z, i, &st, &unsafe);
+    char *rel = entry_path(&reader.z, i, &st, &unsafe);
     if (unsafe) stats->unsafe++;
     char *path = rel ? join(dest, rel) : NULL;
     free(rel);
@@ -391,7 +479,7 @@ mc_unzip_result mc_unzip(const char *zip_path, const char *dest, int64_t max_byt
       result = MC_UNZIP_WRITE;
       break;
     }
-    mz_bool ok = mz_zip_reader_extract_to_callback(&z, i, write_out, &s, 0);
+    mz_bool ok = mz_zip_reader_extract_to_callback(&reader.z, i, write_out, &s, 0);
     if (fclose(s.f) != 0 && ok) ok = 0, s.failed = 1;
     if (!ok) {
       mc_remove(path);
@@ -403,7 +491,6 @@ mc_unzip_result mc_unzip(const char *zip_path, const char *dest, int64_t max_byt
     free(path);
   }
   if (budget && result == MC_UNZIP_OK) budget->used += stats->bytes;
-  mz_zip_reader_end(&z);
-  fclose(f);
+  mc_zip_reader_close(&reader);
   return result;
 }

@@ -1,5 +1,6 @@
 /* A play log row, which the player fills in and the library keeps (mc_player_take_ended(),
- * mc_library_log_play()). Included by kithcore.h, ahead of both of theirs. */
+ * mc_library_log_play()), and the starts the recents go by. Included by kithcore.h, ahead of
+ * both of theirs. */
 #ifndef KITHCORE_PLAY_LOG_H
 #define KITHCORE_PLAY_LOG_H
 
@@ -40,6 +41,17 @@ typedef struct mc_play_event {
   mc_play_context context;
   char context_uid[MC_UID_STRLEN]; /* the album, playlist, group or artist; "" if none */
 } mc_play_event;
+
+/* A track starting to be heard, which the player notes (mc_player_take_started()) and the
+ * library makes recents of (mc_library_note_started()). */
+typedef struct mc_play_start {
+  char track_uid[MC_UID_STRLEN];
+  /* What it's from, as its origin said: a list started shuffled still says what was shuffled
+   * (never MC_PLAY_CONTEXT_SHUFFLE, unlike the play log). */
+  mc_play_context context;
+  char context_uid[MC_UID_STRLEN]; /* the album, playlist, group or artist; "" if none */
+  unsigned queue; /* which queue it's of: every queue a player is given gets a new number */
+} mc_play_start;
 
 #ifdef __cplusplus
 }

@@ -826,8 +826,8 @@ typedef enum mc_sync_issue_kind {
   MC_ISSUE_DISK_FULL,         /* the planned fetch (bytes) doesn't fit in bytes_free at detail;
                                * nothing was fetched */
   MC_ISSUE_WRITE_FAILED,      /* count files from device couldn't be written; error: the last */
-  MC_ISSUE_FILES_BUSY,        /* the last session with device fetched nothing: another session
-                               * here was fetching */
+  MC_ISSUE_FILES_BUSY,        /* no longer reported; keeps its place so later values don't
+                               * shift (the Android binding maps by order) */
   MC_ISSUE_FAILED_FILES,      /* count files here failed a check (mc_sync_problems.failed) */
   MC_ISSUE_UNKNOWN_FILES,     /* count files the archive's sweep couldn't place */
   /* Tracks this device wants that it doesn't get. */

@@ -241,7 +241,6 @@ internal class BrowseTree(private val context: Context, private val source: () -
     private fun queueOf(ref: CollectionRef?, tracks: List<Track>, index: Int?): MediaItemsWithStartPosition? {
         val playable = tracks.filter { it.path != null }
         if (playable.isEmpty()) return null
-        if (ref != null) source().notePlayed(ref)
         val items = queueItems(context, playable, ref?.origin ?: CorePlayer.Origin(CorePlayer.PlayContext.Manual))
         if (index == null) return MediaItemsWithStartPosition(items, C.INDEX_UNSET, C.TIME_UNSET)
         val start = tracks.take(index).count { it.path != null }.coerceAtMost(playable.lastIndex)

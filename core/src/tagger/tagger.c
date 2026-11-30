@@ -15,6 +15,7 @@
  */
 #include "kithcore/tagger.h"
 #include "kithcore/i18n.h"
+#include "kithcore/library_archive.h"
 
 #include <ctype.h>
 #include <stddef.h>
@@ -3022,6 +3023,15 @@ static void add_zip_failure(mc_import *imp, const char *path, const char *error)
 /* Extracts the zip at path into the staging folder, returning the folder to scan (malloc'd),
  * or NULL with a failure noted. */
 static char *stage_zip(mc_import *imp, const char *path) {
+  /* A Kithsong library export isn't music: it's refused before anything is extracted, or
+   * checked against the limits below, which it would likely exceed (it's the whole library).
+   * Only its directory and manifest are read. */
+  mc_archive_info info = {0};
+  mc_library_archive_info(path, &info);
+  if (info.is_export) {
+    add_zip_failure(imp, path, mc_str(MC_STR_IMPORT_ERROR_LIBRARY_EXPORT));
+    return NULL;
+  }
   const char *root = staging_root(imp);
   if (!root) {
     add_zip_failure(imp, path, mc_str(MC_STR_IMPORT_ERROR_ZIP_WRITE));

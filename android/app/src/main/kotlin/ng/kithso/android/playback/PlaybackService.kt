@@ -87,6 +87,7 @@ class PlaybackService : MediaLibraryService() {
             onShuffleChanged = { settings.shuffle = it },
             onNowPlaying = { trackUid -> app.scrobbling.nowPlaying(trackUid) },
             onPlayEnded = { event -> app.library.logPlay(event) },
+            onPlayStarted = { start -> app.library.noteStarted(start) },
             addedItems = { uids, origin, done ->
                 scope.launch {
                     val tracks = app.library.tracks(uids)

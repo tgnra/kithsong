@@ -178,6 +178,23 @@ JNI_FN(void, CoreLibrary, nativeLogPlay, jlong handle, jstring track_uid, jlong 
   JNI_CHECK(mc_library_log_play(jni_lib_of(handle), &event));
 }
 
+/* A track start, as CorePlayer.takeStarted() gave it, for the recents: whether they changed.
+ * context_uid may be null. */
+JNI_FN(jboolean, CoreLibrary, nativeNoteStarted, jlong handle, jstring track_uid, jint context, jstring context_uid,
+       jlong queue) {
+  mc_play_start start;
+  memset(&start, 0, sizeof start);
+  start.context = (mc_play_context)context;
+  start.queue = (unsigned)queue;
+  JNI_STR(ctrack, track_uid, JNI_FALSE);
+  snprintf(start.track_uid, sizeof start.track_uid, "%s", ctrack);
+  JNI_STR(cuid, context_uid, JNI_FALSE);
+  if (cuid) snprintf(start.context_uid, sizeof start.context_uid, "%s", cuid);
+  int changed = 0;
+  JNI_CHECK(mc_library_note_started(jni_lib_of(handle), &start, &changed), JNI_FALSE);
+  return changed ? JNI_TRUE : JNI_FALSE;
+}
+
 JNI_FN(void, CoreLibrary, nativeRecordPlay, jlong handle, jstring uid) {
   JNI_STR(cuid, uid);
   JNI_CHECK(mc_library_record_play(jni_lib_of(handle), cuid));
@@ -903,6 +920,20 @@ JNI_FN(jboolean, CorePlayer, nativeTakeEnded, jlong handle, jlongArray out, jobj
   (*env)->SetLongArrayRegion(env, out, 0, 4, values);
   jstring track = (*env)->NewStringUTF(env, e.track_uid);
   jstring context = e.context_uid[0] ? (*env)->NewStringUTF(env, e.context_uid) : NULL;
+  (*env)->SetObjectArrayElement(env, strings, 0, track);
+  (*env)->SetObjectArrayElement(env, strings, 1, context);
+  return JNI_TRUE;
+}
+
+/* out gets the context and the queue's number; strings the track uid and the context's uid
+ * (null if none). */
+JNI_FN(jboolean, CorePlayer, nativeTakeStarted, jlong handle, jlongArray out, jobjectArray strings) {
+  mc_play_start s;
+  if (mc_player_take_started(player_of(handle), &s) != MC_OK) return JNI_FALSE;
+  jlong values[2] = {s.context, s.queue};
+  (*env)->SetLongArrayRegion(env, out, 0, 2, values);
+  jstring track = (*env)->NewStringUTF(env, s.track_uid);
+  jstring context = s.context_uid[0] ? (*env)->NewStringUTF(env, s.context_uid) : NULL;
   (*env)->SetObjectArrayElement(env, strings, 0, track);
   (*env)->SetObjectArrayElement(env, strings, 1, context);
   return JNI_TRUE;

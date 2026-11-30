@@ -1,7 +1,8 @@
 /* The play log as the player keeps it, against the real audio device, with silent WAVs.
  * Skipped (exit 77) when there is no device. Each case plays something and checks the rows it
  * leaves: gapless moves, skips, seeks, pauses, a file that can't be played, a queue replaced,
- * the app closing mid-track, and starts that are never heard. */
+ * the app closing mid-track, and starts that are never heard; and the starts the recents go by. */
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -19,6 +20,7 @@
 #define T_BAD "aaaaaaaa-0000-7000-8000-000000000004"
 #define ALBUM "bbbbbbbb-0000-7000-8000-000000000001"
 #define PLAYLIST "bbbbbbbb-0000-7000-8000-000000000002"
+#define GROUP "bbbbbbbb-0000-7000-8000-000000000003"
 
 static void put16(FILE *f, unsigned v) {
   fputc((int)(v & 0xff), f);
@@ -59,6 +61,12 @@ static char *join(const char *dir, const char *name) {
 }
 
 static mc_player *player;
+static atomic_int g_started_events;
+
+static void on_event(void *user, mc_player_event event) {
+  (void)user;
+  if (event == MC_PLAYER_EVENT_STARTED) atomic_fetch_add(&g_started_events, 1);
+}
 
 static void wait_position(int64_t ms) {
   mc_player_status st;
@@ -103,7 +111,7 @@ int main(int argc, char **argv) {
   write_wav(b, 48000, 1, 300);
   write_wav(longer, 22050, 2, 4000);
 
-  CHECK(mc_player_new(NULL, NULL, &player) == MC_OK);
+  CHECK(mc_player_new(on_event, NULL, &player) == MC_OK);
   mc_play_event rows[16];
   mc_player_status st;
 
@@ -350,6 +358,47 @@ int main(int argc, char **argv) {
 
     CHECK(mc_player_end_play(player) == MC_OK); /* stopped: nothing under way */
     CHECK(mc_player_take_ended(player, &rows[0]) == MC_ERR_NOT_FOUND);
+  }
+
+  /* Starts, what the recents go by: one for each item once it's heard, saying what the queue is
+   * from even shuffled, and which queue; a queue loaded stopped has none till it plays. */
+  {
+    mc_play_start start, starts[8];
+    while (mc_player_take_started(player, &start) == MC_OK) {}
+    atomic_store(&g_started_events, 0);
+    const char *paths[] = {a, b}, *uids[] = {T_SHORT, T_OTHER};
+    mc_play_origin origin = {uids, MC_PLAY_CONTEXT_ALBUM_GROUP, GROUP};
+    CHECK(mc_player_set_shuffle(player, 1) == MC_OK);
+    CHECK(mc_player_set_queue(player, paths, 2, -1, &origin) == MC_OK);
+    int n = 0; /* shuffled, it goes on: the first two are the two items */
+    for (uint64_t end = mc_mono_ms() + 3000; n < 2 && mc_mono_ms() < end;) {
+      if (mc_player_take_started(player, &starts[n]) == MC_OK) n++;
+      else mc_sleep_ms(5);
+    }
+    CHECK(mc_player_stop(player) == MC_OK);
+    wait_stopped();
+    CHECK(mc_player_set_shuffle(player, 0) == MC_OK);
+    while (mc_player_take_started(player, &start) == MC_OK) {}
+    CHECK(n == 2);
+    CHECK(atomic_load(&g_started_events) > 0); /* the event that says to take them */
+    if (n == 2) {
+      CHECK((same(starts[0].track_uid, T_SHORT) && same(starts[1].track_uid, T_OTHER)) ||
+            (same(starts[0].track_uid, T_OTHER) && same(starts[1].track_uid, T_SHORT)));
+      CHECK(starts[0].context == MC_PLAY_CONTEXT_ALBUM_GROUP && same(starts[0].context_uid, GROUP));
+      CHECK(starts[0].queue && starts[0].queue == starts[1].queue);
+    }
+    CHECK(mc_player_load_queue(player, paths, 1, 0, &origin) == MC_OK);
+    mc_sleep_ms(100);
+    CHECK(mc_player_take_started(player, &start) == MC_ERR_NOT_FOUND);
+    CHECK(mc_player_resume(player) == MC_OK);
+    wait_stopped();
+    CHECK(mc_player_take_started(player, &start) == MC_OK);
+    CHECK(same(start.track_uid, T_SHORT) && n == 2 && start.queue != starts[0].queue);
+    CHECK(mc_player_take_started(player, &start) == MC_ERR_NOT_FOUND);
+    CHECK(mc_player_take_started(NULL, &start) == MC_ERR_INVALID_ARG);
+    CHECK(mc_player_take_started(player, NULL) == MC_ERR_INVALID_ARG);
+    mc_sleep_ms(60);
+    while (mc_player_take_ended(player, &rows[0]) == MC_OK) {} /* what these left in the log */
   }
 
   /* Nobody taking them: the newest are kept, and nothing is overrun. */

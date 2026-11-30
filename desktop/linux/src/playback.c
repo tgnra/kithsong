@@ -28,6 +28,7 @@ static struct {
   mc_scrobbler *scrobbler;
   gboolean scrobble_off;              /* this device doesn't scrobble (the account is the group's) */
   void (*scrobbler_closing)(void);
+  void (*recents_changed)(void *user);
   int announced;   /* the item last sent as now playing, or -1 */
   item *items;
   int count;
@@ -186,7 +187,8 @@ static gboolean next_exists(void) {
 }
 
 /* Counts the plays the player says count, and scrobbles them. Writes the ones that ended to
- * the play log, or with no library open leaves them for the one that opens next. */
+ * the play log, or with no library open leaves them for the one that opens next. Tracks that
+ * started go to the library's recents, the one way anything gets there. */
 static void count_plays(void) {
   int index;
   int64_t started_ms;
@@ -199,6 +201,11 @@ static void count_plays(void) {
   mc_play_event ended;
   while (s.player && s.lib && mc_player_take_ended(s.player, &ended) == MC_OK)
     mc_library_log_play(s.lib, &ended);
+  mc_play_start start;
+  int changed = 0, any = 0;
+  while (s.player && s.lib && mc_player_take_started(s.player, &start) == MC_OK)
+    if (mc_library_note_started(s.lib, &start, &changed) == MC_OK) any |= changed;
+  if (any && s.recents_changed) s.recents_changed(s.user);
 }
 
 /* Brings everything showing playback up to date with the player. */
@@ -561,6 +568,10 @@ int64_t playback_duration_ms(void) {
 
 mc_scrobbler *playback_scrobbler(void) {
   return s.scrobbler;
+}
+
+void playback_on_recents_changed(void (*changed)(void *user)) {
+  s.recents_changed = changed;
 }
 
 void playback_on_scrobbler_closing(void (*closing)(void)) {

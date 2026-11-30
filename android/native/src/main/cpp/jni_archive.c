@@ -1,5 +1,6 @@
 /* Exporting the library as a zip and restoring one (LibraryArchive.kt, kithcore/library_archive.h). */
 #include <errno.h>
+#include <string.h>
 #include <unistd.h>
 
 #include "kithcore/library_archive.h"
@@ -66,24 +67,38 @@ JNI_FN(jintArray, LibraryArchive, nativeExport, jlong handle, jstring temp_dir, 
   return outcome(env, st, problem, 0);
 }
 
-JNI_FN(jintArray, LibraryArchive, nativeRestore, jlong handle, jstring zip_path, jstring temp_dir, jobject listener) {
-  JNI_STR(zip, zip_path, NULL);
+/* The zip is read through fd, a descriptor the caller opened (a document from the Storage
+ * Access Framework) and stays the caller's: a dup() of it is read with pread(), so the restore
+ * keeps it however the caller's copy is closed, and it's never opened again by path (which an
+ * app may not be allowed to do for another app's file). Streamed front to back. */
+JNI_FN(jintArray, LibraryArchive, nativeRestoreFd, jlong handle, jint fd, jstring temp_dir, jobject listener) {
   JNI_STR(temp, temp_dir, NULL);
   archive_call a = {0};
   if (!begin(env, listener, &a)) return NULL;
-  mc_archive_problem problem = MC_ARCHIVE_OK;
+  mc_archive_problem problem = MC_ARCHIVE_UNREADABLE;
   int too_big = 0;
-  mc_status st = mc_library_restore(jni_lib_of(handle), zip, temp, report, &a, &problem, &too_big);
+  mc_status st = MC_ERR_IO;
+  int own = dup(fd);
+  if (own >= 0) {
+    st = mc_library_restore_fd(jni_lib_of(handle), own, temp, report, &a, &problem, &too_big);
+    close(own);
+  }
   return outcome(env, st, problem, too_big);
 }
 
-/* { files, bytes } for an export, null for any other file. */
-JNI_FN(jlongArray, LibraryArchive, nativeInfo, jstring zip_path) {
-  JNI_STR(zip, zip_path, NULL);
+/* { status, is_export, files, bytes, space needed } for the zip read through fd, as above
+ * (mc_library_archive_info_fd): status 0 for an export this build can restore. */
+JNI_FN(jlongArray, LibraryArchive, nativeInfoFd, jint fd) {
   mc_archive_info info;
-  if (mc_library_archive_info(zip, &info) != MC_OK) return NULL;
-  jlong values[2] = {info.files, info.bytes};
-  jlongArray out = (*env)->NewLongArray(env, 2);
-  if (out) (*env)->SetLongArrayRegion(env, out, 0, 2, values);
+  memset(&info, 0, sizeof info);
+  mc_status st = MC_ERR_IO;
+  int own = dup(fd);
+  if (own >= 0) {
+    st = mc_library_archive_info_fd(own, &info);
+    close(own);
+  }
+  jlong values[5] = {st, info.is_export, info.files, info.bytes, st == MC_OK ? mc_library_archive_space_needed(&info) : 0};
+  jlongArray out = (*env)->NewLongArray(env, 5);
+  if (out) (*env)->SetLongArrayRegion(env, out, 0, 5, values);
   return out;
 }

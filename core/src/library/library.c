@@ -1570,6 +1570,90 @@ mc_status mc_library_clear_recents(mc_library *lib) {
   return st == MC_ERR_NOT_FOUND ? MC_OK : st;
 }
 
+/* Puts uid first in the recents as kind, unless it's what was put there last for this queue.
+ * An item that's gone (or isn't of that kind) is no failure: nothing changes. */
+static mc_status note_recent(mc_library *lib, mc_recent_kind kind, const char *uid, int *changed) {
+  if (!uid[0] || !strcmp(lib->playing.last, uid)) return MC_OK;
+  mc_status st = mc_library_record_opened(lib, kind, uid);
+  if (st == MC_ERR_NOT_FOUND) return MC_OK;
+  if (st != MC_OK) return st;
+  snprintf(lib->playing.last, sizeof lib->playing.last, "%s", uid);
+  *changed = 1;
+  return MC_OK;
+}
+
+/* Whether uid has an entry in the recents, whatever its kind. */
+static mc_status in_recents(mc_library *lib, const char *uid, int *out) {
+  *out = 0;
+  sqlite3_stmt *stmt;
+  if (sqlite3_prepare_v2(lib->db, "SELECT 1 FROM recents WHERE uid = ?1", -1, &stmt, NULL) != SQLITE_OK)
+    return MC_ERR_DB;
+  sqlite3_bind_text(stmt, 1, uid, -1, SQLITE_STATIC);
+  int rc = sqlite3_step(stmt);
+  sqlite3_finalize(stmt);
+  if (rc != SQLITE_ROW && rc != SQLITE_DONE) return MC_ERR_DB;
+  *out = rc == SQLITE_ROW;
+  return MC_OK;
+}
+
+/* A start of track_uid from album group group: the album while it's the only one of the group
+ * the queue has started, then the group. */
+static mc_status note_group_start(mc_library *lib, const char *group, const char *track_uid, int *changed) {
+  if (!group[0]) return MC_OK;
+  if (strcmp(lib->playing.group, group)) { /* the first of this group in the queue */
+    snprintf(lib->playing.group, sizeof lib->playing.group, "%s", group);
+    lib->playing.album[0] = '\0';
+    lib->playing.album_was_recent = 0;
+    lib->playing.mixed = 0;
+  }
+  if (lib->playing.mixed) return note_recent(lib, MC_RECENT_ALBUM_GROUP, group, changed);
+
+  char album[MC_UID_STRLEN] = "";
+  sqlite3_stmt *stmt;
+  if (sqlite3_prepare_v2(lib->db, "SELECT album_uid FROM tracks WHERE uid = ?1", -1, &stmt, NULL) != SQLITE_OK)
+    return MC_ERR_DB;
+  sqlite3_bind_text(stmt, 1, track_uid, -1, SQLITE_STATIC);
+  int rc = sqlite3_step(stmt);
+  const char *found = rc == SQLITE_ROW ? (const char *)sqlite3_column_text(stmt, 0) : NULL;
+  if (found && strlen(found) < sizeof album) strcpy(album, found);
+  sqlite3_finalize(stmt);
+  if (rc != SQLITE_ROW && rc != SQLITE_DONE) return MC_ERR_DB;
+  if (!album[0]) return MC_OK; /* gone, or of no album: says nothing either way */
+
+  if (!lib->playing.album[0]) {
+    mc_status st = in_recents(lib, album, &lib->playing.album_was_recent);
+    if (st != MC_OK) return st;
+    strcpy(lib->playing.album, album);
+  }
+  if (!strcmp(lib->playing.album, album)) return note_recent(lib, MC_RECENT_ALBUM, album, changed);
+
+  /* A second album: the group takes over, and the album's entry goes if this queue made it. */
+  lib->playing.mixed = 1;
+  int before = *changed;
+  mc_status st = note_recent(lib, MC_RECENT_ALBUM_GROUP, group, changed);
+  if (st != MC_OK || *changed == before || lib->playing.album_was_recent) return st;
+  st = mc_library_remove_recent(lib, lib->playing.album);
+  return st == MC_ERR_NOT_FOUND ? MC_OK : st; /* gone already: taken out by hand, say */
+}
+
+mc_status mc_library_note_started(mc_library *lib, const mc_play_start *start, int *changed) {
+  int ignored;
+  if (!changed) changed = &ignored;
+  *changed = 0;
+  if (!lib || !start) return MC_ERR_INVALID_ARG;
+  if (start->queue != lib->playing.queue) {
+    memset(&lib->playing, 0, sizeof lib->playing);
+    lib->playing.queue = start->queue;
+  }
+  switch (start->context) {
+  case MC_PLAY_CONTEXT_ALBUM: return note_recent(lib, MC_RECENT_ALBUM, start->context_uid, changed);
+  case MC_PLAY_CONTEXT_ARTIST: return note_recent(lib, MC_RECENT_ARTIST, start->context_uid, changed);
+  case MC_PLAY_CONTEXT_PLAYLIST: return note_recent(lib, MC_RECENT_PLAYLIST, start->context_uid, changed);
+  case MC_PLAY_CONTEXT_ALBUM_GROUP: return note_group_start(lib, start->context_uid, start->track_uid, changed);
+  default: return MC_OK;
+  }
+}
+
 mc_status mc_library_list_recents(mc_library *lib, int limit, unsigned flags, mc_recent_list **out) {
   if (!lib || !out) return MC_ERR_INVALID_ARG;
   *out = NULL;

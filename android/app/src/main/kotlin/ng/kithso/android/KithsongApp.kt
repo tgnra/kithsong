@@ -15,6 +15,7 @@ import androidx.work.WorkManager
 import ng.kithso.android.archive.ArchiveJob
 import ng.kithso.android.archive.ArchiveService
 import ng.kithso.android.archive.LibraryArchiver
+import ng.kithso.android.archive.RestoreRefusal
 import ng.kithso.android.data.CollectionRef
 import ng.kithso.android.data.CoreLibrarySource
 import ng.kithso.android.data.FakeLibrary
@@ -152,10 +153,15 @@ class KithsongApp : Application(), SingletonImageLoader.Factory {
         archiver = LibraryArchiver(
             this,
             { libraryDir },
-            // Into the real library alone, and not in a group, whose library it would change.
-            canRestore = {
-                stressDir == null && !syncer.status.value.inGroup &&
+            // Into the real, empty library alone, and not in a group, whose library it would change.
+            restoreBlocker = {
+                val empty = stressDir == null &&
                     runCatching { CoreLibrary(libraryDir.path).use { it.trackCount == 0L } }.getOrDefault(false)
+                when {
+                    !empty -> RestoreRefusal.Reason.NotEmpty
+                    syncer.status.value.inGroup -> RestoreRefusal.Reason.InGroup
+                    else -> null
+                }
             },
             // Started again, so nothing is left holding the empty library open. Out of sight,
             // the process just goes, and the app opens with the library next time.
@@ -171,7 +177,7 @@ class KithsongApp : Application(), SingletonImageLoader.Factory {
             },
             MainScope(),
         )
-        importer = Importer(this, core, MainScope(), restore = archiver::restoreIfExport)
+        importer = Importer(this, core, MainScope(), exports = archiver)
         scrobbling = Scrobbling(libraryDir, File(noBackupFilesDir, "sync"), settings, MainScope())
         testing = Testing(this, noBackupFilesDir, settings, MainScope())
         CoreTesting.mark("app_created")

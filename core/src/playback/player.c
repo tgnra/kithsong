@@ -46,6 +46,7 @@
 #include "kithcore/playback.h"
 
 #include <limits.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -66,6 +67,7 @@ enum {
   START_RETRIES = 5,     /* ...and how many, after the first */
   MAX_PLAYED = 16,   /* counted plays waiting for mc_player_take_played() */
   MAX_ENDED = 64,    /* ended plays waiting for mc_player_take_ended() */
+  MAX_STARTED = 16,  /* track starts waiting for mc_player_take_started() */
   MAX_PLAY_MS = 4 * 60 * 1000,
   FADE_MS = 10, /* a volume change goes all the way from silence to full in this long */
   TAP_FRAMES = 1 << 18, /* the tap's buffer: over five seconds at 48 kHz */
@@ -267,6 +269,9 @@ struct mc_player {
   uint64_t log_frames;
   mc_play_event ended[MAX_ENDED]; /* closed rows, oldest first */
   int nended;
+  unsigned queue_number; /* the queue's, for mc_play_start.queue */
+  mc_play_start started[MAX_STARTED]; /* oldest first */
+  int nstarted;
   unsigned pending_events; /* from calls, for the thread to report */
 
   /* Player thread only. */
@@ -679,6 +684,24 @@ static unsigned log_failed(mc_player *p, int index) {
   return log_push(p, &e);
 }
 
+/* Queue item index (this queue's) has started to be heard: notes it for
+ * mc_player_take_started(), with what its origin said, shuffled or not. An item with no uid
+ * isn't noted. Under lock. */
+static unsigned note_started(mc_player *p, int index) {
+  if (!p->track_uids || index < 0 || index >= p->count || !p->track_uids[index][0]) return 0;
+  mc_play_start s;
+  memset(&s, 0, sizeof s);
+  memcpy(s.track_uid, p->track_uids[index], MC_UID_STRLEN);
+  int origin = p->item_origins[index];
+  s.context = origin ? p->origins[origin - 1].context : p->list_context;
+  memcpy(s.context_uid, origin ? p->origins[origin - 1].context_uid : p->context_uid, MC_UID_STRLEN);
+  s.queue = p->queue_number;
+  if (p->nstarted == MAX_STARTED) /* nobody's taking them: keep the newest */
+    memmove(p->started, p->started + 1, (size_t)--p->nstarted * sizeof *p->started);
+  p->started[p->nstarted++] = s;
+  return EV(MC_PLAYER_EVENT_STARTED);
+}
+
 /* --- Player thread --- */
 
 /* Opens the device at rate, 0 for its own, so the OS doesn't resample again. Without the
@@ -841,6 +864,7 @@ static unsigned count_heard(mc_player *p, uint64_t played) {
       p->play_frames = 0;
       p->play_counted = 0;
       p->play_started_ms = began;
+      events |= note_started(p, seg->index);
     }
     p->play_frames += to - from;
     if (!p->play_counted &&
@@ -1016,7 +1040,7 @@ static void run(void *arg) {
     }
     if (events && p->cb) {
       mc_mutex_unlock(&p->lock);
-      for (int e = MC_PLAYER_EVENT_STATE; e <= MC_PLAYER_EVENT_UP_NEXT; e++)
+      for (int e = MC_PLAYER_EVENT_STATE; e <= MC_PLAYER_EVENT_STARTED; e++)
         if (events & EV(e)) p->cb(p->user, (mc_player_event)e);
       mc_mutex_lock(&p->lock);
     }
@@ -1197,6 +1221,14 @@ static void up_rehome(mc_player *p, char **old, char (*old_uids)[MC_UID_STRLEN])
  * leaves it. */
 typedef enum up_next_fate { UP_NEXT_CLEARS, UP_NEXT_STAYS } up_next_fate;
 
+/* A number for a new queue, unique in the process, so the library can tell queues apart even
+ * across players (one closed and another made). Never 0. */
+static unsigned next_queue_number(void) {
+  static atomic_uint last;
+  unsigned n = atomic_fetch_add(&last, 1) + 1;
+  return n ? n : atomic_fetch_add(&last, 1) + 1;
+}
+
 /* mc_player_set_queue(), and with play 0 mc_player_load_queue(). */
 static mc_status set_queue(mc_player *p, const char *const *paths, int count, int start, int play,
                            const mc_play_origin *origin, up_next_fate fate) {
@@ -1251,6 +1283,7 @@ static mc_status set_queue(mc_player *p, const char *const *paths, int count, in
     strcpy(p->context_uid, origin->context_uid);
   p->nplays = 0;
   p->play_index = -1;
+  p->queue_number = next_queue_number();
   for (int i = 0; i < p->nsegs; i++) p->segs[i].index = -1; /* what's still sounding isn't this queue's */
   mc_shuffle_init(&p->order, count, new_seed(), start);
   int pos = start >= 0 && !p->shuffle ? start : 0;
@@ -1941,6 +1974,18 @@ mc_status mc_player_take_ended(mc_player *p, mc_play_event *out) {
   if (st == MC_OK) {
     *out = p->ended[0];
     memmove(p->ended, p->ended + 1, (size_t)--p->nended * sizeof *p->ended);
+  }
+  mc_mutex_unlock(&p->lock);
+  return st;
+}
+
+mc_status mc_player_take_started(mc_player *p, mc_play_start *out) {
+  if (!p || !out) return MC_ERR_INVALID_ARG;
+  mc_mutex_lock(&p->lock);
+  mc_status st = p->nstarted ? MC_OK : MC_ERR_NOT_FOUND;
+  if (st == MC_OK) {
+    *out = p->started[0];
+    memmove(p->started, p->started + 1, (size_t)--p->nstarted * sizeof *p->started);
   }
   mc_mutex_unlock(&p->lock);
   return st;

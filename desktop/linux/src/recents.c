@@ -106,7 +106,6 @@ static gboolean on_drop(GtkDropTarget *target, const GValue *value, double x, do
     adw_toast_overlay_add_toast(r.a->toasts, adw_toast_new(mc_str(MC_STR_ALBUM_GROUP_ADD_FAILED)));
     return FALSE;
   }
-  mc_library_record_opened(r.a->lib, MC_RECENT_ALBUM_GROUP, into);
   g_idle_add_once(reload_later, NULL); /* not now: it rebuilds this row, which is still dropping */
   return TRUE;
 }

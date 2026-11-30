@@ -90,9 +90,9 @@ GtkWidget *app_list_header(const char *title, const char *tooltip, const char *a
                            gpointer user, GMenuModel *menu, const char *menu_tooltip);
 
 /* Plays the album or playlist shown in the track list, from track start on (or with start
- * -1 from the first track, which shuffled is any), and puts it first in the recents. An
- * album on an album group's page plays as part of the group, going on into the albums after
- * it, and puts the group first instead. */
+ * -1 from the first track, which shuffled is any). An album on an album group's page plays as
+ * part of the group, going on into the albums after it. What plays goes into the recents as
+ * it starts (playback.c). */
 void app_play_album(app *a, int start);
 
 /* How the open album group plays (album_groups.h): its albums in its order, or in a random
@@ -102,8 +102,7 @@ typedef enum app_group_play {
   APP_PLAY_SHUFFLE_ALBUMS,
   APP_PLAY_SHUFFLE_TRACKS,
 } app_group_play;
-/* Plays the open album group's tracks that have a file here, as how says, and puts the group
- * first in the recents. */
+/* Plays the open album group's tracks that have a file here, as how says. */
 void app_play_album_group(app *a, app_group_play how);
 
 /* Shows the album (or the playlist, if playlist) with uid selected on the Albums (or
@@ -117,8 +116,7 @@ void app_open_album_or_single(app *a, const char *uid, const char *artist);
 /* Shows the album with album_uid, as app_open() does, with its track track_uid selected. */
 void app_open_track(app *a, const char *album_uid, const char *track_uid);
 
-/* Opens the page of the artist, or of the album group, with uid, and puts it first in the
- * recents. */
+/* Opens the page of the artist, or of the album group, with uid. */
 void app_open_artist(app *a, const char *uid);
 void app_open_album_group(app *a, const char *uid);
 

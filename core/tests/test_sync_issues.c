@@ -423,7 +423,7 @@ int main(int argc, char **argv) {
     mc_sync_issue_text it;
     mc_sync_issue_describe(is, 0, &it);
     CHECK_TEXT(it.title, "b hasn't chosen what to keep");
-    CHECK_TEXT(it.fix, "Open Kithsong on b, choose what to sync and press Sync.");
+    CHECK_TEXT(it.fix, "Open the app on b, choose what to sync and press Sync.");
     mc_sync_problems_free(p);
     mc_sync_device_list *list = NULL;
     const mc_sync_device *row = NULL;
@@ -432,7 +432,7 @@ int main(int argc, char **argv) {
       CHECK(row->peer_hold == MC_HOLD_NOT_CHOSEN);
       char warn[512];
       mc_sync_device_warning(a.sync, row, 0, warn, sizeof warn);
-      CHECK_TEXT(warn, "b hasn't chosen what to keep Open Kithsong on b, choose what to sync and press Sync.");
+      CHECK_TEXT(warn, "b hasn't chosen what to keep Open the app on b, choose what to sync and press Sync.");
     }
     mc_sync_device_list_free(list);
   }
@@ -577,7 +577,7 @@ int main(int argc, char **argv) {
       CHECK_TEXT(it.title, "Sync was cancelled on b");
       snprintf(want, sizeof want, "b holds sync back until %s after a Cancel.", at);
       CHECK_TEXT(it.body, want);
-      CHECK_TEXT(it.fix, "Open Kithsong on b and press Sync.");
+      CHECK_TEXT(it.fix, "Open the app on b and press Sync.");
     }
     mc_sync_problems_free(p);
     mc_sync_device_list *list = NULL;
@@ -648,7 +648,7 @@ int main(int argc, char **argv) {
       snprintf(want, sizeof want, "Next automatic sync after %s", at);
       CHECK_TEXT(note, want);
       mc_sync_device_note(row, MC_SYNC_TEXT_APP_OPEN, 0, note, sizeof note);
-      snprintf(want, sizeof want, "Next sync: the next time Kithsong is open after %s", at);
+      snprintf(want, sizeof want, "Next sync: the next time the app is open after %s", at);
       CHECK_TEXT(note, want);
       CHECK(row->last_seen_ms >= row->last_sync_ms && row->last_sync_ms > 0);
     }

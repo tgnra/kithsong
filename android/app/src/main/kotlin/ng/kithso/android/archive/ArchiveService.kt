@@ -171,6 +171,7 @@ fun ArchiveJob.title(context: Context): String = when (result) {
     ArchiveJob.Result.TooBig -> context.getString(R.string.library_export_too_big)
     ArchiveJob.Result.Newer -> context.getString(R.string.library_restore_newer)
     ArchiveJob.Result.Bad -> context.getString(R.string.library_restore_bad)
+    ArchiveJob.Result.Unreadable -> context.getString(R.string.library_restore_unreadable)
     ArchiveJob.Result.Failed ->
         context.getString(if (restoring) R.string.library_restore_failed else R.string.library_export_failed)
 }

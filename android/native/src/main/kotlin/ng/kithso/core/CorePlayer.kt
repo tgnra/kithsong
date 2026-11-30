@@ -40,9 +40,10 @@ class CorePlayer(private val listener: (Event) -> Unit) : AutoCloseable {
     /**
      * mc_player_event, in the same order. Played: a play counts, to take with [takePlayed]. Ended:
      * one ended, to take with [takeEnded]. Queue: the queue got new items (up next's).
-     * UpNext: up next changed, by a call or by a track of it starting.
+     * UpNext: up next changed, by a call or by a track of it starting. Started: a track started
+     * to be heard, to take with [takeStarted].
      */
-    enum class Event { State, Track, Error, Played, Ended, Queue, UpNext }
+    enum class Event { State, Track, Error, Played, Ended, Queue, UpNext, Started }
 
     /** What there is to add to up next as a whole (mc_up_next_kind, in the same order). */
     enum class UpNextKind { Track, Album, Artist, Playlist, SmartPlaylist, AlbumGroup, SmartAlbumGroup }
@@ -66,6 +67,13 @@ class CorePlayer(private val listener: (Event) -> Unit) : AutoCloseable {
         val end: PlayEnd,
         val origin: Origin,
     )
+
+    /**
+     * A track that started to be heard (mc_play_start), for [CoreLibrary.noteStarted], which puts
+     * what's played into the recents. [origin] is what the queue was given, shuffled or not;
+     * [queue] tells queues apart.
+     */
+    data class PlayStart(val trackUid: String, val origin: Origin, val queue: Long)
 
     data class Status(
         val state: State,
@@ -222,6 +230,14 @@ class CorePlayer(private val listener: (Event) -> Unit) : AutoCloseable {
         return PlayEvent(strings[0].orEmpty(), v[0], v[1], PlayEnd.entries[v[2].toInt()], origin)
     }
 
+    /** The oldest track start since the last call, or null. They outlive the queue. */
+    fun takeStarted(): PlayStart? {
+        val v = LongArray(2)
+        val strings = arrayOfNulls<String>(2)
+        if (!nativeTakeStarted(handle, v, strings)) return null
+        return PlayStart(strings[0].orEmpty(), Origin(PlayContext.entries[v[0].toInt()], strings[1]), v[1])
+    }
+
     /** Ends the play under way there and then, so [takeEnded] has it: for before [close]. */
     fun endPlay() = nativeEndPlay(handle)
 
@@ -275,6 +291,7 @@ class CorePlayer(private val listener: (Event) -> Unit) : AutoCloseable {
         @JvmStatic external fun nativeStatus(handle: Long, out: LongArray)
         @JvmStatic external fun nativeTakePlayed(handle: Long, out: LongArray): Boolean
         @JvmStatic external fun nativeTakeEnded(handle: Long, out: LongArray, strings: Array<String?>): Boolean
+        @JvmStatic external fun nativeTakeStarted(handle: Long, out: LongArray, strings: Array<String?>): Boolean
         @JvmStatic external fun nativeEndPlay(handle: Long)
     }
 }

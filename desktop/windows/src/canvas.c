@@ -175,6 +175,35 @@ void canvas_round_corners(canvas *c, const RECT *r, int radius, int corners, COL
   }
 }
 
+void canvas_clear_shaded(canvas *c, const RECT *r, const canvas_shader *shader) {
+  RECT rc;
+  if (!clip(c, r, &rc)) return;
+  for (int y = rc.top; y < rc.bottom; y++)
+    shader->row(shader->data, rc.left, y, rc.right - rc.left, c->px + (size_t)y * (size_t)c->w + rc.left);
+}
+
+void canvas_round_corners_shaded(canvas *c, const RECT *r, int radius, int corners, const canvas_shader *shader) {
+  radius = clamp_radius(r, radius);
+  if (!radius) return;
+  uint32_t stack[64], *v = radius <= 64 ? stack : malloc((size_t)radius * sizeof *v);
+  if (!v) return;
+  for (int i = 0; i < 4; i++) {
+    if (!(corners & 1 << i)) continue;
+    int x0 = i & 1 ? r->right - radius : r->left, y0 = i & 2 ? r->bottom - radius : r->top;
+    RECT corner = {x0, y0, x0 + radius, y0 + radius}, rc;
+    if (!clip(c, &corner, &rc)) continue;
+    for (int y = rc.top; y < rc.bottom; y++) {
+      uint32_t *row = c->px + (size_t)y * (size_t)c->w;
+      shader->row(shader->data, rc.left, y, rc.right - rc.left, v);
+      for (int x = rc.left; x < rc.right; x++) {
+        uint32_t k = 255 - coverage(x, y, r, radius);
+        if (k) row[x] = lerp(row[x], v[x - rc.left], k);
+      }
+    }
+  }
+  if (v != stack) free(v);
+}
+
 void canvas_text(canvas *c, const wchar_t *s, int n, const RECT *r, UINT format, HFONT font,
                  COLORREF color) {
   if (!c->dc) return;

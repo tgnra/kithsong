@@ -2371,7 +2371,7 @@ static mc_status receive_turn(mc_session *s) {
   s->findings = found;
   /* Another session already fetching skips this turn: its peer may have it all anyway. */
   if (x && !files_try(s->sync)) {
-    if (found) found->files_busy = 1;
+    /* Nothing to report: the files come in the next sync. */
   } else if (x) {
     x->receiving = 1;
     int64_t free_bytes = mc_sync_free_space(s->conn->lib);

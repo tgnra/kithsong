@@ -20,6 +20,15 @@ struct mc_library {
   mc_changelog_ctx log; /* points the trigger functions at hlc, node_uid, applying_remote */
   struct mc_search *search; /* search.c's index and its builder; NULL until first used */
   const struct mc_edit_watch *edit_watch; /* mc_edit_set_watch()'s */
+  /* What mc_library_note_started() has made of the queue playing, in memory only. */
+  struct {
+    unsigned queue;             /* mc_play_start.queue; 0 before the first start */
+    char last[MC_UID_STRLEN];   /* what it last put first in the recents */
+    char group[MC_UID_STRLEN];  /* the album group being played from, or "" */
+    char album[MC_UID_STRLEN];  /* the one album started of it so far, or "" */
+    int album_was_recent;       /* ...which was in the recents before it was put there */
+    int mixed;                  /* a second album of the group has started */
+  } playing;
 };
 
 /* mc_library_open() without the work it does for the frontend's handle (putting right a
@@ -184,5 +193,8 @@ mc_status mc_library_meta_set(mc_library *lib, const char *key, const char *valu
  * copy just before that replaces the library's; non-zero fails the restore there
  * (MC_ARCHIVE_WRITE). NULL by default. */
 extern int (*mc_library_restore_test_swap)(const char *db_path);
+/* Tests only: when 0 or more, the free space mc_library_restore() takes the library folder's
+ * volume to have. -1 by default. */
+extern int64_t mc_library_restore_test_free_space;
 
 #endif

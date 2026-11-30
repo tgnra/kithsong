@@ -8,7 +8,6 @@
 #include "edit_dialog.h"
 #include "playback.h"
 #include "playlist_dialogs.h"
-#include "recents.h"
 #include "remove_here.h"
 #include "smart_editor.h"
 #include "track_menu.h"
@@ -85,7 +84,6 @@ static void on_add(GSimpleAction *action, GVariant *param, gpointer user) {
   if (!a->lib || !v.menu_album[0]) return;
   const char *group = g_variant_get_string(param, NULL);
   if (mc_album_group_add(a->lib, group, v.menu_album) != MC_OK) fail(mc_str(MC_STR_ALBUM_GROUP_ADD_FAILED));
-  else mc_library_record_opened(a->lib, MC_RECENT_ALBUM_GROUP, group); /* changed: first in the recents */
   app_reload_library(a);
 }
 
@@ -103,7 +101,6 @@ static void on_remove(GSimpleAction *action, GVariant *param, gpointer user) {
   app *a = user;
   if (!a->lib || !v.menu_album[0] || !v.menu_group[0]) return;
   if (mc_album_group_remove(a->lib, v.menu_group, v.menu_album) != MC_OK) fail(mc_str(MC_STR_ALBUM_GROUP_REMOVE_FAILED));
-  else mc_library_record_opened(a->lib, MC_RECENT_ALBUM_GROUP, v.menu_group);
   app_reload_library(a);
 }
 
@@ -111,7 +108,6 @@ static void move(app *a, const char *after) {
   if (!a->lib || !v.menu_album[0] || !v.menu_group[0]) return;
   if (mc_album_group_move(a->lib, v.menu_group, v.menu_album, after[0] ? after : NULL) != MC_OK)
     fail(mc_str(MC_STR_ALBUM_GROUP_MOVE_FAILED));
-  else mc_library_record_opened(a->lib, MC_RECENT_ALBUM_GROUP, v.menu_group);
   app_reload_library(a);
 }
 
@@ -369,7 +365,6 @@ gboolean album_groups_open(app *a, const char *uid) {
   reload_open(a);
   show_open();
   album_grid_focus(v.albums); /* so Alt+Left and the arrow keys work from the start */
-  if (a->lib && mc_library_record_opened(a->lib, MC_RECENT_ALBUM_GROUP, v.open) == MC_OK) recents_refresh(a);
   if (v.navigated) v.navigated(a);
   return TRUE;
 }
@@ -456,7 +451,6 @@ static gboolean on_group_dropped(void *user, AlbumItem *target, const drag_item 
     fail(mc_str(MC_STR_ALBUM_GROUP_ADD_FAILED));
     return FALSE;
   }
-  mc_library_record_opened(a->lib, MC_RECENT_ALBUM_GROUP, target->uid);
   app_reload_library(a);
   return TRUE;
 }
@@ -484,7 +478,6 @@ static gboolean on_album_dropped(void *user, AlbumItem *target, const drag_item 
     fail(mc_str(MC_STR_ALBUM_GROUP_MOVE_FAILED));
     return FALSE;
   }
-  mc_library_record_opened(a->lib, MC_RECENT_ALBUM_GROUP, group);
   app_reload_library(a);
   return TRUE;
 }

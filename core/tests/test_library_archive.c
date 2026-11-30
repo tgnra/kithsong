@@ -8,9 +8,15 @@
 #include "kithcore/kithcore.h"
 #include "kithcore/library.h"
 #include "kithcore/library_archive.h"
+#include "library/library_internal.h"
 #include "miniz.h"
+#include "tagger/unzip.h"
 #include "test.h"
 #include "util/platform.h"
+#ifndef _WIN32
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 
 #define CHECK_TEXT(a, b) CHECK(strcmp((a), (b)) == 0)
 
@@ -112,6 +118,29 @@ int main(int argc, char **argv) {
   CHECK(mc_library_archive_info(zip, &info) == MC_OK);
   CHECK_TEXT(info.library_uid, mc_library_uid(a));
   CHECK(info.schema == mc_library_schema_version(a) && info.files > 34 && info.bytes > 0);
+  CHECK(info.is_export && info.db_bytes > 0);
+  CHECK(mc_library_archive_space_needed(&info) == info.bytes + 2 * info.db_bytes + MC_LIBRARY_ARCHIVE_SPACE_MARGIN);
+#ifndef _WIN32
+  {
+    /* Through a descriptor, read at offsets: where it was left doesn't matter, and stays. */
+    int fd = open(zip, O_RDONLY);
+    CHECK(fd >= 0);
+    CHECK(lseek(fd, 1000, SEEK_SET) == 1000);
+    mc_archive_info by_fd;
+    CHECK(mc_library_archive_info_fd(fd, &by_fd) == MC_OK && by_fd.is_export);
+    CHECK_TEXT(by_fd.library_uid, info.library_uid);
+    CHECK(by_fd.bytes == info.bytes && by_fd.files == info.files && by_fd.db_bytes == info.db_bytes);
+    CHECK(lseek(fd, 0, SEEK_CUR) == 1000);
+    close(fd);
+    /* A pipe can't be read that way: unreadable, not "not an export". */
+    int p[2];
+    CHECK(pipe(p) == 0);
+    CHECK(write(p[1], "PK\x03\x04", 4) == 4);
+    CHECK(mc_library_archive_info_fd(p[0], &by_fd) == MC_ERR_IO && !by_fd.is_export);
+    close(p[0]);
+    close(p[1]);
+  }
+#endif
   CHECK(!mc_file_exists(temp) || mc_folder_is_empty(temp));
 
   /* Stopped half way, or a full destination: says so. */
@@ -125,7 +154,7 @@ int main(int argc, char **argv) {
   CHECK(problem == MC_ARCHIVE_NO_SPACE);
 
   /* Other zips aren't exports. */
-  CHECK(mc_library_archive_info(cut, &info) == MC_ERR_FORMAT);
+  CHECK(mc_library_archive_info(cut, &info) == MC_ERR_FORMAT && !info.is_export);
 
   /* Restored into an empty library: the same library, with a node id of its own. */
   mc_library *b = NULL;
@@ -173,6 +202,53 @@ int main(int argc, char **argv) {
   CHECK(tracks(c) == 0);
   mc_library_close(c);
   CHECK(mc_folder_takes_new_library(c_dir));
+
+  /* Not enough room on the library's volume: refused up front, with nothing changed. */
+  CHECK(mc_library_open(c_dir, &c) == MC_OK);
+  CHECK(mc_library_archive_info(zip, &info) == MC_OK);
+  mc_library_restore_test_free_space = mc_library_archive_space_needed(&info) - 1;
+  CHECK(mc_library_restore(c, zip, temp, NULL, NULL, &problem, NULL) == MC_ERR_IO);
+  CHECK(problem == MC_ARCHIVE_NO_SPACE);
+  mc_library_restore_test_free_space = -1;
+  CHECK(tracks(c) == 0);
+  mc_library_close(c);
+  CHECK(mc_folder_takes_new_library(c_dir));
+
+#ifndef _WIN32
+  /* Through a descriptor, as Android reads a document: the same restore. None of the
+   * importer's limits apply, however low they are. */
+  {
+    char d_dir[1100];
+    path_in(d_dir, sizeof d_dir, "d");
+    mc_library *d = NULL;
+    CHECK(mc_library_open(d_dir, &d) == MC_OK);
+    int fd = open(zip, O_RDONLY);
+    CHECK(fd >= 0);
+    int64_t was = mc_unzip_session_max_bytes;
+    mc_unzip_session_max_bytes = 1;
+    last_done = 0;
+    CHECK(mc_library_restore_fd(d, fd, temp, on_progress, NULL, &problem, NULL) == MC_OK && problem == MC_ARCHIVE_OK);
+    mc_unzip_session_max_bytes = was;
+    close(fd);
+    CHECK(tracks(d) == 34);
+    CHECK_TEXT(mc_library_uid(d), mc_library_uid(a));
+    mc_library_close(d);
+
+    /* One it can't read that way says so. */
+    char e_dir[1100];
+    path_in(e_dir, sizeof e_dir, "e");
+    mc_library *e = NULL;
+    CHECK(mc_library_open(e_dir, &e) == MC_OK);
+    int p[2];
+    CHECK(pipe(p) == 0);
+    CHECK(mc_library_restore_fd(e, p[0], temp, NULL, NULL, &problem, NULL) == MC_ERR_IO);
+    CHECK(problem == MC_ARCHIVE_UNREADABLE);
+    close(p[0]);
+    close(p[1]);
+    CHECK(tracks(e) == 0);
+    mc_library_close(e);
+  }
+#endif
 
   mc_library_close(a);
   mc_remove_tree(root);

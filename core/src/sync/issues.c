@@ -511,7 +511,6 @@ static void from_findings(builder *b) {
       is->count = x->write_failed;
       set_text(b, &is->error, x->write_error);
     }
-    if (x->files_busy) add(b, MC_ISSUE_FILES_BUSY, x->peer);
     for (int r = 0; r < MC_REFUSED_COUNT; r++)
       if ((is = add_tracks(b, MC_ISSUE_REFUSED, x->peer, &x->refused[r]))) is->refusal = r;
     for (int k = 0; k < x->away.n; k++) {
@@ -904,10 +903,7 @@ void mc_sync_issue_describe(const mc_sync_issue *is, int flags, mc_sync_issue_te
                 MC_D(is->count), MC_S(name), MC_S(is->error ? is->error : "?"));
       mc_format(fix, fs, mc_str(MC_STR_SYNC_ISSUE_WRITE_FAILED_FIX), MC_S(""));
       break;
-    case MC_ISSUE_FILES_BUSY:
-      mc_format(t, ts, mc_str(MC_STR_SYNC_ISSUE_FILES_BUSY_TITLE), MC_S(name));
-      mc_format(body, bs, mc_str(MC_STR_SYNC_ISSUE_FILES_BUSY_BODY), MC_S(name));
-      mc_format(fix, fs, mc_str(MC_STR_SYNC_ISSUE_FILES_BUSY_FIX), MC_S(name));
+    case MC_ISSUE_FILES_BUSY: /* no longer reported */
       break;
     case MC_ISSUE_FAILED_FILES:
       mc_format(t, ts, mc_str_plural(MC_STR_SYNC_PROBLEMS_FAILED, is->count), MC_D(is->count));

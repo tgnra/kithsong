@@ -19,6 +19,7 @@
 #include "library/library_internal.h"
 #include "miniz.h"
 #include "tagger/unzip.h"
+#include "tagger/zip_reader.h"
 #include "util/changelog.h"
 #include "util/log.h"
 #include "util/platform.h"
@@ -412,53 +413,60 @@ mc_status mc_library_export(mc_library *lib, const char *temp_dir, mc_archive_wr
 
 /* --- Reading --- */
 
-static mc_status open_zip(const char *zip_path, mz_zip_archive *z, FILE **f) {
-  int64_t size = 0, mtime = 0;
-  if (mc_file_info(zip_path, &size, &mtime) != MC_OK || size <= 0) return MC_ERR_FORMAT;
-  if (!(*f = mc_fopen(zip_path, "rb"))) return MC_ERR_IO;
-  memset(z, 0, sizeof *z);
-  if (!mz_zip_reader_init_cfile(z, *f, (mz_uint64)size, 0)) {
-    fclose(*f);
-    return MC_ERR_FORMAT;
-  }
-  return MC_OK;
-}
-
-static void close_zip(mz_zip_archive *z, FILE *f) {
-  mz_zip_reader_end(z);
-  fclose(f);
-}
-
-mc_status mc_library_archive_info(const char *zip_path, mc_archive_info *out) {
-  if (!zip_path || !out) return MC_ERR_INVALID_ARG;
+static mc_status mc_library_archive_info_source(const mc_zip_source *src, mc_archive_info *out) {
+  if (!src || !out) return MC_ERR_INVALID_ARG;
   memset(out, 0, sizeof *out);
-  mz_zip_archive z;
-  FILE *f;
-  mc_status st = open_zip(zip_path, &z, &f);
+  mc_zip_reader r;
+  mc_status st = mc_zip_reader_open(&r, src);
   if (st != MC_OK) return st;
   st = MC_ERR_FORMAT;
-  int at = mz_zip_reader_locate_file(&z, MC_LIBRARY_ARCHIVE_MANIFEST, NULL, 0);
-  mz_zip_archive_file_stat stat;
-  if (at >= 0 && mz_zip_reader_locate_file(&z, MC_LIBRARY_DB_NAME, NULL, 0) >= 0 &&
-      mz_zip_reader_file_stat(&z, (mz_uint)at, &stat) && stat.m_uncomp_size < 4096) {
+  int at = mz_zip_reader_locate_file(&r.z, MC_LIBRARY_ARCHIVE_MANIFEST, NULL, 0);
+  int db_at = mz_zip_reader_locate_file(&r.z, MC_LIBRARY_DB_NAME, NULL, 0);
+  mz_zip_archive_file_stat stat, db_stat;
+  /* The manifest's name is ours alone: a zip that has it is an export, even one this build
+   * can't read, and is never music to import. */
+  out->is_export = at >= 0;
+  if (at >= 0 && db_at >= 0 && mz_zip_reader_file_stat(&r.z, (mz_uint)at, &stat) &&
+      mz_zip_reader_file_stat(&r.z, (mz_uint)db_at, &db_stat) && stat.m_uncomp_size < 4096) {
     size_t len = 0;
-    char *text = mz_zip_reader_extract_to_heap(&z, (mz_uint)at, &len, 0);
+    char *text = mz_zip_reader_extract_to_heap(&r.z, (mz_uint)at, &len, 0);
     yyjson_doc *doc = text ? yyjson_read(text, len, 0) : NULL;
     yyjson_val *root = yyjson_doc_get_root(doc);
+    yyjson_val *format = yyjson_obj_get(root, "format");
     const char *uid = yyjson_get_str(yyjson_obj_get(root, "library_uid"));
-    if (yyjson_get_int(yyjson_obj_get(root, "format")) == MANIFEST_FORMAT && uid &&
-        strlen(uid) == MC_UID_STRLEN - 1) {
+    if (yyjson_is_int(format) && yyjson_get_sint(format) > MANIFEST_FORMAT) {
+      st = MC_ERR_VERSION;
+    } else if (yyjson_get_int(format) == MANIFEST_FORMAT && uid && strlen(uid) == MC_UID_STRLEN - 1) {
       memcpy(out->library_uid, uid, MC_UID_STRLEN);
       out->schema = (int)yyjson_get_int(yyjson_obj_get(root, "schema"));
       out->files = (int)yyjson_get_int(yyjson_obj_get(root, "files"));
       out->bytes = yyjson_get_sint(yyjson_obj_get(root, "bytes"));
+      out->db_bytes = (int64_t)db_stat.m_uncomp_size;
       st = MC_OK;
     }
     yyjson_doc_free(doc);
     mz_free(text);
   }
-  close_zip(&z, f);
+  mc_zip_reader_close(&r);
   return st;
+}
+
+mc_status mc_library_archive_info(const char *zip_path, mc_archive_info *out) {
+  if (!zip_path) return MC_ERR_INVALID_ARG;
+  mc_zip_source src = {zip_path, -1};
+  return mc_library_archive_info_source(&src, out);
+}
+
+mc_status mc_library_archive_info_fd(int fd, mc_archive_info *out) {
+  if (fd < 0) return MC_ERR_INVALID_ARG;
+  mc_zip_source src = {NULL, fd};
+  return mc_library_archive_info_source(&src, out);
+}
+
+int64_t mc_library_archive_space_needed(const mc_archive_info *info) {
+  if (!info) return 0;
+  /* library.db twice: its copy, migrated where temp_dir is, then what replaces the library's. */
+  return info->bytes + 2 * info->db_bytes + MC_LIBRARY_ARCHIVE_SPACE_MARGIN;
 }
 
 static size_t to_file(void *opaque, mz_uint64 ofs, const void *buf, size_t n) {
@@ -467,16 +475,15 @@ static size_t to_file(void *opaque, mz_uint64 ofs, const void *buf, size_t n) {
 }
 
 /* The zip's library.db, into path. */
-static mc_status extract_db(const char *zip_path, const char *path) {
-  mz_zip_archive z;
-  FILE *f;
-  mc_status st = open_zip(zip_path, &z, &f);
-  if (st != MC_OK) return st;
-  int at = mz_zip_reader_locate_file(&z, MC_LIBRARY_DB_NAME, NULL, 0);
+static mc_status extract_db(const mc_zip_source *src, const char *path) {
+  mc_zip_reader r;
+  mc_status st = mc_zip_reader_open(&r, src);
+  if (st != MC_OK) return st == MC_ERR_IO ? MC_ERR_FORMAT : st;
+  int at = mz_zip_reader_locate_file(&r.z, MC_LIBRARY_DB_NAME, NULL, 0);
   FILE *o = at >= 0 ? mc_fopen(path, "wb") : NULL;
-  st = o && mz_zip_reader_extract_to_callback(&z, (mz_uint)at, to_file, o, 0) ? MC_OK : MC_ERR_FORMAT;
+  st = o && mz_zip_reader_extract_to_callback(&r.z, (mz_uint)at, to_file, o, 0) ? MC_OK : MC_ERR_FORMAT;
   if (o && fclose(o) != 0) st = MC_ERR_IO;
-  close_zip(&z, f);
+  mc_zip_reader_close(&r);
   return st;
 }
 
@@ -585,15 +592,34 @@ static mc_status drop_too_big(const char *path, const mc_unzip_stats *stats, int
 }
 
 int (*mc_library_restore_test_swap)(const char *db_path) = NULL;
+int64_t mc_library_restore_test_free_space = -1;
+
+static mc_status restore_source(mc_library *lib, const mc_zip_source *src, const char *temp_dir,
+                                mc_archive_progress_fn progress, void *user,
+                                mc_archive_problem *problem, int *too_big);
 
 mc_status mc_library_restore(mc_library *lib, const char *zip_path, const char *temp_dir,
                              mc_archive_progress_fn progress, void *user,
                              mc_archive_problem *problem, int *too_big) {
+  mc_zip_source src = {zip_path, -1};
+  return restore_source(lib, zip_path ? &src : NULL, temp_dir, progress, user, problem, too_big);
+}
+
+mc_status mc_library_restore_fd(mc_library *lib, int fd, const char *temp_dir,
+                                mc_archive_progress_fn progress, void *user,
+                                mc_archive_problem *problem, int *too_big) {
+  mc_zip_source src = {NULL, fd};
+  return restore_source(lib, fd >= 0 ? &src : NULL, temp_dir, progress, user, problem, too_big);
+}
+
+static mc_status restore_source(mc_library *lib, const mc_zip_source *src, const char *temp_dir,
+                                mc_archive_progress_fn progress, void *user,
+                                mc_archive_problem *problem, int *too_big) {
   mc_archive_problem local;
   if (!problem) problem = &local;
   *problem = MC_ARCHIVE_OK;
   if (too_big) *too_big = 0;
-  if (!lib || !zip_path || !temp_dir) return MC_ERR_INVALID_ARG;
+  if (!lib || !src || !temp_dir) return MC_ERR_INVALID_ARG;
   int64_t tracks = 0;
   mc_status st = mc_library_count(lib, MC_ENTITY_TRACKS, &tracks);
   if (st != MC_OK) return st;
@@ -602,13 +628,20 @@ mc_status mc_library_restore(mc_library *lib, const char *zip_path, const char *
     return MC_ERR_LIBRARY_MISMATCH;
   }
   mc_archive_info info;
-  if ((st = mc_library_archive_info(zip_path, &info)) != MC_OK) {
-    *problem = MC_ARCHIVE_BAD;
-    return st;
+  if ((st = mc_library_archive_info_source(src, &info)) != MC_OK) {
+    *problem = st == MC_ERR_VERSION ? MC_ARCHIVE_NEWER : st == MC_ERR_IO ? MC_ARCHIVE_UNREADABLE : MC_ARCHIVE_BAD;
+    return st == MC_ERR_VERSION ? MC_ERR_FORMAT : st;
   }
   if (info.schema > mc_library_schema_latest()) {
     *problem = MC_ARCHIVE_NEWER;
     return MC_ERR_FORMAT;
+  }
+  /* Room for it all on the library's volume, up front, rather than part way through. None of
+   * the importer's limits apply: an export is the whole library, however big. */
+  int64_t space = mc_library_restore_test_free_space;
+  if ((space >= 0 || mc_free_space(lib->dir, &space) == MC_OK) && space < mc_library_archive_space_needed(&info)) {
+    *problem = MC_ARCHIVE_NO_SPACE;
+    return MC_ERR_IO;
   }
 
   /* The database first, in a folder of its own: opened there, it's migrated to this build's
@@ -621,7 +654,7 @@ mc_status mc_library_restore(mc_library *lib, const char *zip_path, const char *
   }
   mc_remove_tree(work);
   st = mc_mkdirs(work);
-  if (st == MC_OK) st = extract_db(zip_path, db);
+  if (st == MC_OK) st = extract_db(src, db);
   if (st != MC_OK) *problem = st == MC_ERR_FORMAT ? MC_ARCHIVE_BAD : MC_ARCHIVE_NO_SPACE;
   if (st == MC_OK) {
     mc_library *copy = NULL;
@@ -637,7 +670,9 @@ mc_status mc_library_restore(mc_library *lib, const char *zip_path, const char *
   mc_list_dir(lib->dir, note_name, &before);
   restore_ctx r = {progress, user, {0}, info.bytes, 0};
   if (st == MC_OK) {
-    mc_unzip_result u = mc_unzip(zip_path, lib->dir, INT64_MAX / 2, NULL, restore_cancel, &r, &r.stats);
+    /* No limit on what it holds and no session budget: those are the importer's, against zip
+     * bombs, and this is a library export, checked above. */
+    mc_unzip_result u = mc_unzip_source(src, lib->dir, INT64_MAX / 2, NULL, restore_cancel, &r, &r.stats);
     if (u != MC_UNZIP_OK) {
       st = u == MC_UNZIP_CANCELLED ? MC_ERR_CANCELLED : MC_ERR_IO;
       *problem = u == MC_UNZIP_CANCELLED ? MC_ARCHIVE_OK

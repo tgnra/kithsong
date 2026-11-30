@@ -75,7 +75,6 @@ BOOL add_to_playlist(HWND owner, mc_library *lib, const char *track_uid, BOOL he
     message_dialog(owner, mc_wstr(MC_STR_ADD_TO_PLAYLIST), mc_wstr(MC_STR_PLAYLIST_ADD_FAILED), MB_ICONERROR);
     return created;
   }
-  mc_library_record_opened(lib, MC_RECENT_PLAYLIST, playlist_uid); /* changed: first in the recents */
   return TRUE;
 }
 
@@ -108,6 +107,5 @@ BOOL add_to_album_group(HWND owner, mc_library *lib, const char *album_uid, cons
     message_dialog(owner, mc_wstr(MC_STR_ADD_TO_ALBUM_GROUP), mc_wstr(MC_STR_ALBUM_GROUP_ADD_FAILED), MB_ICONERROR);
     return created;
   }
-  mc_library_record_opened(lib, MC_RECENT_ALBUM_GROUP, group_uid);
   return TRUE;
 }

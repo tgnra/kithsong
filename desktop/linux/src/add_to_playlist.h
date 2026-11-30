@@ -18,7 +18,7 @@ void add_to_playlist_present(GtkWidget *parent, mc_library *lib, const char *tra
 
 /* How an add_to_playlist_append() came out. */
 typedef enum add_result {
-  ADD_DONE,      /* added, and the playlist put first in the recents */
+  ADD_DONE,      /* added */
   ADD_FAILED,    /* couldn't be added (or checked); nothing was said */
   ADD_CANCELLED, /* it was in the playlist already, and the user chose not to add it again */
 } add_result;
