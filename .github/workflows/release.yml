@@ -76,14 +76,15 @@ jobs:
           Expand-Archive "$env:RUNNER_TEMP\ninja.zip" "$tools\ninja"
           "LLVM_MINGW=$llvmMingw" >> $env:GITHUB_ENV
           "$tools\ninja" >> $env:GITHUB_PATH
-      # FetchContent's subbuilds record absolute paths, so the key includes the repository
-      # (and with it the checkout path): a cache from before a rename won't configure. The _deps
-      # folder holds objects too, so the key also has the architecture and the toolchain's pin.
+      # FetchContent's subbuilds record absolute paths, so the key includes the checkout path:
+      # a cache from before a rename, or from a runner that checked out to another drive (C: vs
+      # D:), won't configure. The _deps folder holds objects too, so the key also has the
+      # architecture and the toolchain's pin.
       - name: Cache fetched dependencies
         uses: actions/cache@v6
         with:
           path: build/windows-${{ matrix.arch }}-release/_deps
-          key: deps-windows-${{ matrix.arch }}-${{ github.repository }}-${{ hashFiles('third_party/CMakeLists.txt', 'cmake/llvm-mingw.pin') }}
+          key: deps-windows-${{ matrix.arch }}-${{ github.workspace }}-${{ hashFiles('third_party/CMakeLists.txt', 'cmake/llvm-mingw.pin') }}
       - name: Build
         shell: pwsh
         env:

@@ -89,7 +89,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: build/windows-x64-release/_deps
-          key: deps-windows-x64-${{ github.repository }}-${{ hashFiles('third_party/CMakeLists.txt', 'cmake/llvm-mingw.pin') }}
+          key: deps-windows-x64-${{ github.workspace }}-${{ hashFiles('third_party/CMakeLists.txt', 'cmake/llvm-mingw.pin') }}
       - name: Build
         shell: pwsh
         run: |
