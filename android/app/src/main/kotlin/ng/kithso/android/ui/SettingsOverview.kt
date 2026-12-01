@@ -277,11 +277,13 @@ internal fun Context.measureStorage(): DeviceStorage {
 
 /**
  * The size of the files under [dir], not following links out of it (the app's lib link, say,
- * which is the installed app's).
+ * which is the installed app's). [dir] itself is resolved first, as the app's folders come
+ * through links (/data/user/0 to /data/data), and otherwise every folder under it would look
+ * like a link and be skipped.
  */
 internal fun folderSize(dir: File): Long {
     var size = 0L
-    val stack = ArrayDeque(listOf(dir))
+    val stack = ArrayDeque(listOf(runCatching { dir.canonicalFile }.getOrDefault(dir)))
     while (stack.isNotEmpty()) {
         val d = stack.removeLast()
         for (f in d.listFiles() ?: continue) {

@@ -104,12 +104,9 @@ static const field_def k_fields[] = {
   {"added", F_DATE, {{"t.added_ms", NULL, NULL}, {"(SELECT max(tt.added_ms)" A_TRACKS, NULL, NULL}}},
   {"plays", F_INT, {{T_PLAYS, NULL, NULL}, {"(SELECT coalesce(sum(p.play_count), 0)" A_PLAYS, NULL, NULL}}},
   {"last_played", F_DATE, {{T_LAST, NULL, NULL}, {"(SELECT max(p.last_played_ms)" A_PLAYS, NULL, NULL}}},
-  /* A single: a track alone on its album in the library, or on none; an album of one track. */
-  {"singles",
-   F_BOOL,
-   {{"(t.album_uid IS NULL OR (SELECT count(*) FROM tracks st WHERE st.album_uid = t.album_uid) = 1)", NULL,
-     NULL},
-    {ALBUM_IS_SINGLE, NULL, NULL}}},
+  /* A single: a track alone on its album in the library, or on none, or on an album treated as
+   * singles; such an album, or one of one track. */
+  {"singles", F_BOOL, {{TRACK_IS_SINGLE, NULL, NULL}, {ALBUM_IS_SINGLE, NULL, NULL}}},
   {"on_device",
    F_BOOL,
    {{"EXISTS (SELECT 1 FROM files f WHERE f.track_uid = t.uid)", NULL, NULL},

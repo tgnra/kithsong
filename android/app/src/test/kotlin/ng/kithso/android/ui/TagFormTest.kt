@@ -64,6 +64,18 @@ class TagFormTest {
         assertTrue(form.changed)
         form.mix = false
         assertFalse(form.changed)
+        form.singles = true
+        assertTrue(form.changed)
+        assertTrue((form.values() as TagValues.Album).flags.singles)
+        form.singles = false
+        assertFalse(form.changed)
+    }
+
+    @Test
+    fun singlesIsReadIn() {
+        val form = form(album.copy(flags = AlbumFlags(false, false, singles = true)), TagTarget.Kind.Album)
+        assertTrue(form.singles)
+        assertFalse(form.changed)
     }
 
     @Test
@@ -94,10 +106,12 @@ class TagFormTest {
         val form = form(album, TagTarget.Kind.Album)
         form[TagField.Title] = "Kid A"
         form.mix = true
+        form.singles = true
         val again = TagForm(form.target, form.kept())
         again.start(album)
         assertEquals("Kid A", again[TagField.Title])
         assertTrue(again.mix)
+        assertTrue(again.singles)
         assertTrue(again.changed)
     }
 

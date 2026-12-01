@@ -25,7 +25,13 @@ data class TrackTags(
 )
 
 /** mc_album_flags: what an album's tags can't say. [artChosen] is only read: a cover the user chose. */
-data class AlbumFlags(val noScrobble: Boolean, val mix: Boolean, val artChosen: Boolean = false)
+data class AlbumFlags(
+    val noScrobble: Boolean,
+    val mix: Boolean,
+    val artChosen: Boolean = false,
+    /** Treated as singles: its tracks are listed among the artist's singles, and the album isn't listed. */
+    val singles: Boolean = false,
+)
 
 /** mc_track_mix: a single's flag, which only a track that [canSet] has; a longer album's is the album's. */
 data class TrackMix(val canSet: Boolean, val mix: Boolean)
@@ -108,10 +114,10 @@ fun CoreLibrary.setTrackTags(uid: String, tags: TrackTags) = EditNatives.nativeS
 )
 
 fun CoreLibrary.albumFlags(uid: String): AlbumFlags =
-    EditNatives.nativeAlbumFlags(handle, uid).let { AlbumFlags(it[0] != 0, it[1] != 0, it[2] != 0) }
+    EditNatives.nativeAlbumFlags(handle, uid).let { AlbumFlags(it[0] != 0, it[1] != 0, it[2] != 0, it[3] != 0) }
 
 fun CoreLibrary.setAlbumFlags(uid: String, flags: AlbumFlags) =
-    EditNatives.nativeSetAlbumFlags(handle, uid, flags.noScrobble, flags.mix)
+    EditNatives.nativeSetAlbumFlags(handle, uid, flags.noScrobble, flags.mix, flags.singles)
 
 /** Back to the cover an import would give album [uid], for one the user chose: see mc_album_art_reset(). Waits for the network. */
 fun CoreLibrary.resetAlbumArt(uid: String) = EditNatives.nativeResetAlbumArt(handle, uid)
@@ -160,7 +166,7 @@ internal object EditNatives {
         handle: Long, uid: String, title: ByteArray, artist: ByteArray, trackNo: Int, discNo: Int, year: Int, genre: ByteArray,
     )
     @JvmStatic external fun nativeAlbumFlags(handle: Long, uid: String): IntArray
-    @JvmStatic external fun nativeSetAlbumFlags(handle: Long, uid: String, noScrobble: Boolean, mix: Boolean)
+    @JvmStatic external fun nativeSetAlbumFlags(handle: Long, uid: String, noScrobble: Boolean, mix: Boolean, singles: Boolean)
     @JvmStatic external fun nativeResetAlbumArt(handle: Long, uid: String)
     @JvmStatic external fun nativeArtistSameName(handle: Long, uid: String, name: ByteArray): String?
     @JvmStatic external fun nativeMergeArtists(handle: Long, uid: String, other: String)

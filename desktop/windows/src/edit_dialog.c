@@ -91,7 +91,7 @@ enum field {
 };
 
 /* Its other parts, and the search window's, numbered on from those. */
-enum { ID_ART_COVER = NUM_FIELDS, ID_ART_CHANGE, ID_ART_AUTO, ID_SEARCH_MB, ID_UNLINK_MB, ID_NO_SCROBBLE, ID_MIX, ID_SAVE, ID_CANCEL, ID_CLOSE, ID_SEARCH, ID_LIST, ID_USE };
+enum { ID_ART_COVER = NUM_FIELDS, ID_ART_CHANGE, ID_ART_AUTO, ID_SEARCH_MB, ID_UNLINK_MB, ID_NO_SCROBBLE, ID_MIX, ID_SINGLES, ID_SAVE, ID_CANCEL, ID_CLOSE, ID_SEARCH, ID_LIST, ID_USE };
 
 typedef enum { KIND_ALBUM, KIND_ARTIST, KIND_TRACK } edit_kind;
 
@@ -1887,7 +1887,10 @@ static void form_update(void) {
   if (p) p->disabled = off;
   if ((p = part_of(s, ID_UNLINK_MB))) p->disabled = off || !GetWindowTextLengthW(part_of(s, F_MB)->edit);
   if ((p = part_of(s, ID_NO_SCROBBLE))) p->disabled = off;
-  if ((p = part_of(s, ID_MIX))) p->disabled = off;
+  /* Never a mix while it's singles: the core keeps the mix choice for when it isn't. */
+  part *singles = part_of(s, ID_SINGLES);
+  if ((p = part_of(s, ID_MIX))) p->disabled = off || (singles && singles->checked);
+  if (singles) singles->disabled = off;
   if ((p = part_of(s, ID_ART_CHANGE))) p->disabled = off || !g_form.art_ok;
   if ((p = part_of(s, ID_ART_AUTO))) p->disabled = off || !g_form.art_ok || g_form.reset_art;
   if ((p = part_of(s, ID_ART_COVER))) p->disabled = off || !g_form.art_ok;
@@ -1964,7 +1967,9 @@ static void save(void) {
   if (g_form.kind == KIND_ALBUM) {
     j->flags.no_scrobble = part_of(s, ID_NO_SCROBBLE)->checked;
     j->flags.mix = part_of(s, ID_MIX)->checked;
-    j->set_flags = !j->flags.no_scrobble != !g_form.saved_flags.no_scrobble || !j->flags.mix != !g_form.saved_flags.mix;
+    j->flags.singles = part_of(s, ID_SINGLES)->checked;
+    j->set_flags = !j->flags.no_scrobble != !g_form.saved_flags.no_scrobble || !j->flags.mix != !g_form.saved_flags.mix ||
+                   !j->flags.singles != !g_form.saved_flags.singles;
   } else if (g_form.track_mix) {
     j->flags.mix = part_of(s, ID_MIX)->checked;
     j->set_flags = !j->flags.mix != !g_form.saved_flags.mix;
@@ -2078,20 +2083,23 @@ static void form_activate(part *p) {
       break;
     case ID_NO_SCROBBLE:
     case ID_MIX:
+    case ID_SINGLES:
       p->checked = !p->checked;
       uia_toggled(&s->ui, ui_node_of(s, (int)(p - s->parts)), p->checked);
       InvalidateRect(s->wnd, &p->rc, FALSE);
+      if (p->id == ID_SINGLES) form_update();
       break;
   }
 }
 
-/* The checks in a card: two for an album, a track's one. Returns the y under it. */
+/* The checks in a card: three for an album, a track's one. Returns the y under it. */
 static int layout_checks(sheet *s, int x, int y, int w) {
   int pad = scale(s, CARD_PAD), size = scale(s, CHECK_SIZE), gap = scale(s, CHECK_GAP);
   int row_gap = scale(s, CHECK_ROW_GAP);
-  int ids[] = {ID_NO_SCROBBLE, ID_MIX};
+  int ids[] = {ID_NO_SCROBBLE, ID_MIX, ID_SINGLES};
   y += pad / 2;
-  for (int i = g_form.kind == KIND_TRACK; i < 2; i++) {
+  int track = g_form.kind == KIND_TRACK;
+  for (int i = track; i < (track ? 2 : 3); i++) {
     part *p = part_of(s, ids[i]);
     int text_x = x + pad + size + gap, text_w = x + w - pad - text_x;
     int note_h = text_height(s->font, mc_wstr(p->note), text_w), h = scale(s, 6) * 2 + size + note_h;
@@ -2266,6 +2274,7 @@ static void build_form(void) {
     add_check(ID_NO_SCROBBLE, MC_STR_EDIT_NO_SCROBBLE, MC_STR_EDIT_NO_SCROBBLE_TEXT, L"NoScrobble",
               g_form.saved_flags.no_scrobble);
     add_check(ID_MIX, MC_STR_EDIT_MIX, MC_STR_EDIT_MIX_TEXT, L"ContinuousMix", g_form.saved_flags.mix);
+    add_check(ID_SINGLES, MC_STR_EDIT_SINGLES, MC_STR_EDIT_SINGLES_TEXT, L"TreatAsSingles", g_form.saved_flags.singles);
   } else if (g_form.kind == KIND_ARTIST) {
     add_field(F_NAME, MC_STR_NAME, 0, 0, 0);
     add_field(F_SORT_NAME, MC_STR_EDIT_SORT_NAME, 0, 0, 0);

@@ -2237,8 +2237,9 @@ typedef struct track_edit {
 mc_status mc_track_mix_get(mc_library *lib, const char *track_uid, mc_track_mix *out) {
   if (!lib || !track_uid || !out) return MC_ERR_INVALID_ARG;
   memset(out, 0, sizeof *out);
-  sqlite3_stmt *stmt = prepare(lib, "SELECT t.album_uid IS NULL OR (SELECT count(*) FROM tracks st"
-                                    "  WHERE st.album_uid = t.album_uid) = 1,"
+  /* Not on an album treated as singles: that's the album's to undo first. */
+  sqlite3_stmt *stmt = prepare(lib, "SELECT t.album_uid IS NULL OR (coalesce(al.singles, 0) = 0"
+                                    "  AND (SELECT count(*) FROM tracks st WHERE st.album_uid = t.album_uid) = 1),"
                                     " " TRACK_IN_MIX ", coalesce(al.mix <> 0, 0)"
                                     " FROM tracks t LEFT JOIN albums al ON al.uid = t.album_uid"
                                     " WHERE t.uid = ?1");

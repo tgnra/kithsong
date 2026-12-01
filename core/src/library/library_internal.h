@@ -106,24 +106,35 @@ void mc_library_rollback(mc_library *lib);
 #define MC_SQL_NUM(n) MC_SQL_NUM_(n)
 
 /* Whether album alias a is a continuous mix: albums.mix is the user's choice, 1 or -1, and 0
- * leaves it to the album's one track being long. See "Album flags" in docs/schema.md. */
+ * leaves it to the album's one track being long. An album treated as singles never is, its
+ * mix choice kept for when it no longer is. See "Album flags" in docs/schema.md. */
 #define MC_ALBUM_IS_MIX(a)                                                                      \
-  "(" a ".mix = 1 OR (" a ".mix = 0 AND coalesce((SELECT count(*) = 1 AND max(st.duration_ms) >= " \
-  MC_SQL_NUM(MC_MIX_MIN_MS) " FROM tracks st WHERE st.album_uid = " a ".uid), 0)))"
+  "(" a ".singles = 0 AND (" a ".mix = 1 OR (" a ".mix = 0 AND coalesce((SELECT count(*) = 1"     \
+  " AND max(st.duration_ms) >= " MC_SQL_NUM(MC_MIX_MIN_MS) " FROM tracks st"                      \
+  " WHERE st.album_uid = " a ".uid), 0))))"
 
 /* The same for track t on album al, as in TRACK_JOINS: never NULL, also with no album. Only a
  * long track costs a count, as every track of a smart list asks. */
 #define TRACK_IN_MIX                                                                  \
-  "coalesce(al.mix = 1 OR (al.mix = 0 AND t.duration_ms >= " MC_SQL_NUM(MC_MIX_MIN_MS) \
-  " AND (SELECT count(*) FROM tracks st WHERE st.album_uid = al.uid) = 1), 0)"
+  "coalesce(al.singles = 0 AND (al.mix = 1 OR (al.mix = 0 AND t.duration_ms >= "     \
+  MC_SQL_NUM(MC_MIX_MIN_MS) " AND (SELECT count(*) FROM tracks st"                    \
+  " WHERE st.album_uid = al.uid) = 1)), 0)"
+
+/* Whether track t on album al is a single: alone on its album or on none, or on an album
+ * treated as singles, and not a mix. As ALBUM_IS_SINGLE, from the track. */
+#define TRACK_IS_SINGLE                                                                         \
+  "((t.album_uid IS NULL OR coalesce(al.singles, 0) = 1"                                       \
+  " OR (SELECT count(*) FROM tracks st WHERE st.album_uid = t.album_uid) = 1) AND NOT " TRACK_IN_MIX ")"
 
 /* The flag two albums being made one end up with: either's yes, else either's no. */
 #define MC_MIX_EITHER(a, b) "CASE WHEN " a " = 1 OR " b " = 1 THEN 1 ELSE min(" a ", " b ") END"
 
-/* Whether album a has exactly one track in the library and isn't a mix: a single. Album
- * listings leave those out, and mc_library_list_artist_singles() lists their tracks instead. */
-#define ALBUM_IS_SINGLE \
-  "((SELECT count(*) FROM tracks st WHERE st.album_uid = a.uid) = 1 AND NOT " MC_ALBUM_IS_MIX("a") ")"
+/* Whether album a is singles: treated as singles by the user (albums.singles), or with
+ * exactly one track in the library and not a mix. Album listings leave those out, and
+ * mc_library_list_artist_singles() lists their tracks instead. */
+#define ALBUM_IS_SINGLE                                                                         \
+  "(a.singles = 1 OR ((SELECT count(*) FROM tracks st WHERE st.album_uid = a.uid) = 1 AND NOT " \
+  MC_ALBUM_IS_MIX("a") "))"
 
 /* The columns mc_library_read_albums() reads, the join they need and the album display order;
  * a is the album and ar its artist. The folder is wherever the album's files are: any one

@@ -251,6 +251,10 @@ static const char *const k_migrations[] = {
   "  size_bytes INTEGER,"
   "  mtime_ms   INTEGER"
   ") WITHOUT ROWID;",
+  /* v22: an album the user treats as singles (kithcore/edit.h): its tracks are listed as
+   * singles, however many there are, and the album isn't (ALBUM_IS_SINGLE). Only ever set by
+   * hand, never written to files. */
+  "ALTER TABLE albums ADD COLUMN singles INTEGER NOT NULL DEFAULT 0;",
 };
 #define MC_SCHEMA_VERSION ((int)(sizeof k_migrations / sizeof k_migrations[0]))
 
@@ -259,11 +263,11 @@ static const char *const k_artist_cols[] = {"name", "sort_name", "mb_artistid", 
 static const char *const k_album_cols[] = {"title", "artist_uid", "year", "original_year",
                                            "disc_total", "mb_albumid", "mb_releasegroupid",
                                            "art_hash", "artist_credit", "no_scrobble", "mix",
-                                           "art_chosen", NULL};
+                                           "art_chosen", "singles", NULL};
 /* Only ever set by hand (a detected mix is worked out, never stored), so a new row's 0 says
  * nothing: logged, it would beat a flag set earlier on a duplicate of the album once sync
  * merges the two (merge.h). */
-static const char *const k_album_flags[] = {"no_scrobble", "mix", NULL};
+static const char *const k_album_flags[] = {"no_scrobble", "mix", "singles", NULL};
 static const char *const k_track_cols[] = {"album_uid", "artist_uid", "title", "track_no",
                                            "disc_no", "duration_ms", "genre", "mb_trackid",
                                            "mb_releasetrackid", "year", "mb_albumid", "added_ms",
@@ -393,6 +397,7 @@ static const struct {
   {17, "entity = 'albums' AND field = 'art_chosen'"},
   {18, "entity = 'play_events'"},
   {19, "entity = 'track_analysis'"},
+  {22, "entity = 'albums' AND field = 'singles'"},
 };
 
 /* A loose track long enough to be a mix has no album row to be one on (mc_mix_file_tracks()).
@@ -1208,8 +1213,7 @@ mc_status mc_library_list_artist_singles(mc_library *lib, const char *artist_uid
     TRACK_COLS " FROM tracks t" TRACK_JOINS
     " WHERE t.uid IN (" CREDITED_TRACKS("?1")
     "  UNION SELECT t2.uid FROM tracks t2 WHERE t2.album_uid IN (" CREDITED_ALBUMS("?1") "))"
-    " AND (t.album_uid IS NULL OR (SELECT count(*) FROM tracks st WHERE st.album_uid = t.album_uid) = 1)"
-    " AND NOT " TRACK_IN_MIX
+    " AND " TRACK_IS_SINGLE
     " ORDER BY coalesce(t.year, al.year), t.title COLLATE NOCASE, t.uid";
   return list_tracks(lib, sql, artist_uid, out);
 }

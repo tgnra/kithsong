@@ -88,6 +88,7 @@ kithsong_test(test_import_discs)
 kithsong_test(test_import_single)
 kithsong_test(test_import_single_art)
 kithsong_test(test_mix)
+kithsong_test(test_album_singles)
 kithsong_test(test_import_credit)
 kithsong_test(test_import_cover)
 target_link_libraries(test_import_cover PRIVATE mc_stb)  # makes a cover the user chooses

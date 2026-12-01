@@ -424,7 +424,7 @@ fun App(
     val pageContent: PageContent = { page, pagePadding, pageOpen, dismiss ->
         when (page) {
             Page.Settings -> SettingsScreen(
-                settings, source, libraryDir, pagePadding,
+                settings, source, pagePadding,
                 onLicenses = { nav = nav.push(Page.Licenses) },
                 onBack = dismiss,
                 binCount = binCount,

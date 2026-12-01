@@ -132,6 +132,9 @@ typedef struct mc_album_flags {
   /* The cover is the user's choice, so mc_album_art_reset() has something to undo. Ignored by
    * _set(). */
   int art_chosen;
+  /* Treated as singles: its tracks are listed as singles however many there are, and the
+   * album isn't in album listings (library.h). Never a mix while set, whatever mix says. */
+  int singles;
 } mc_album_flags;
 
 mc_status mc_album_flags_get(mc_library *lib, const char *album_uid, mc_album_flags *out);

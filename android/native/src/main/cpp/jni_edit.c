@@ -115,18 +115,19 @@ JNI_FN(void, EditNatives, nativeSetTrackTags, jlong handle, jstring uid, jbyteAr
   free(cgenre);
 }
 
-/* The album's flags: {no_scrobble, mix, art_chosen}. */
+/* The album's flags: {no_scrobble, mix, art_chosen, singles}. */
 JNI_FN(jintArray, EditNatives, nativeAlbumFlags, jlong handle, jstring uid) {
   JNI_STR(cuid, uid, NULL);
   mc_album_flags flags = {0};
   JNI_CHECK(mc_album_flags_get(jni_lib_of(handle), cuid, &flags), NULL);
-  jint values[] = {flags.no_scrobble, flags.mix, flags.art_chosen};
-  return jni_ints(env, values, 3);
+  jint values[] = {flags.no_scrobble, flags.mix, flags.art_chosen, flags.singles};
+  return jni_ints(env, values, 4);
 }
 
-JNI_FN(void, EditNatives, nativeSetAlbumFlags, jlong handle, jstring uid, jboolean no_scrobble, jboolean mix) {
+JNI_FN(void, EditNatives, nativeSetAlbumFlags, jlong handle, jstring uid, jboolean no_scrobble, jboolean mix,
+       jboolean singles) {
   JNI_STR(cuid, uid);
-  mc_album_flags flags = {no_scrobble ? 1 : 0, mix ? 1 : 0};
+  mc_album_flags flags = {.no_scrobble = no_scrobble ? 1 : 0, .mix = mix ? 1 : 0, .singles = singles ? 1 : 0};
   JNI_CHECK(mc_album_flags_set(jni_lib_of(handle), cuid, &flags));
 }
 

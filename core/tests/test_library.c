@@ -70,8 +70,16 @@ static int has_column(sqlite3 *db, const char *table, const char *column) {
   "ALTER TABLE albums DROP COLUMN artist_credit;" \
   "DELETE FROM meta WHERE key = 'artist_refresh';"
 
+/* Takes a library back before v22: no albums treated as singles. Every winding back needs it,
+ * since v22 is run again. */
+#define V21_SINGLES \
+  "DROP TRIGGER mc_log_ins_albums_singles;" \
+  "DROP TRIGGER mc_log_upd_albums_singles;" \
+  "ALTER TABLE albums DROP COLUMN singles;"
+
 /* Takes a library back before v17: no chosen covers. */
 #define V16_ART_CHOSEN \
+  V21_SINGLES \
   "DROP TRIGGER mc_log_ins_albums_art_chosen;" \
   "DROP TRIGGER mc_log_upd_albums_art_chosen;" \
   "ALTER TABLE albums DROP COLUMN art_chosen;"
@@ -600,6 +608,42 @@ static void test_migration_v15(const char *scratch) {
   mc_library_close(lib);
 }
 
+/* v22's albums treated as singles, upgrading from exactly v21: a peer that upgraded first has
+ * logged the flag here, and the migration applies it. */
+static void test_migration_v22(const char *scratch) {
+  char path[1024];
+  snprintf(path, sizeof path, "%s/test_library_v22.d", scratch);
+  remove_db(path);
+
+  mc_library *lib = NULL;
+  CHECK(mc_library_open(path, &lib) == MC_OK);
+  if (!lib) return;
+  sqlite3 *db = mc_library_db(lib);
+  lib->applying_remote = 1;
+  CHECK(exec(db, V21_SINGLES
+                 "INSERT INTO albums (uid, title) VALUES ('al1', 'Singles Elsewhere'), ('al2', 'Changed Mind'),"
+                 " ('al3', 'Untouched');"
+                 "INSERT INTO changelog (hlc, origin_uid, entity, row_uid, field, value) VALUES"
+                 " (1000, 'peer0000-0000-7000-8000-000000000000', 'albums', 'al1', 'singles', 1),"
+                 " (1001, 'peer0000-0000-7000-8000-000000000000', 'albums', 'al2', 'singles', 1),"
+                 " (1002, 'peer0000-0000-7000-8000-000000000000', 'albums', 'al2', 'singles', 0);"
+                 "PRAGMA user_version = 21;") == SQLITE_OK);
+  CHECK(!has_column(db, "albums", "singles"));
+  lib->applying_remote = 0;
+  mc_library_close(lib);
+
+  lib = NULL;
+  CHECK(mc_library_open(path, &lib) == MC_OK);
+  if (!lib) return;
+  db = mc_library_db(lib);
+  CHECK(mc_library_schema_version(lib) == mc_library_schema_latest());
+  CHECK(query_int(db, "SELECT count(*) FROM albums WHERE uid = 'al1' AND singles = 1") == 1);
+  CHECK(query_int(db, "SELECT count(*) FROM albums WHERE uid = 'al2' AND singles = 0") == 1);
+  CHECK(query_int(db, "SELECT count(*) FROM albums WHERE uid = 'al3' AND singles = 0") == 1);
+  CHECK(changelog_count(db, "1") == 3); /* nothing of it logged here */
+  mc_library_close(lib);
+}
+
 /* v17's chosen covers, upgrading from exactly v16: from anything older, k_newly_known's entry
  * for them runs even with too low a version, and nothing would notice. */
 static void test_migration_v17(const char *scratch) {
@@ -648,7 +692,7 @@ static void test_migration_v18(const char *scratch) {
   if (!lib) return;
   sqlite3 *db = mc_library_db(lib);
   lib->applying_remote = 1;
-  CHECK(exec(db, "DROP TABLE play_events;"
+  CHECK(exec(db, V21_SINGLES "DROP TABLE play_events;"
                  "INSERT INTO tracks (uid, title) VALUES ('t1', 'Heard Elsewhere');"
                  "INSERT INTO changelog (hlc, origin_uid, entity, row_uid, field, value) VALUES"
                  " (1000, 'peer0000-0000-7000-8000-000000000000', 'play_events', 'e1', 'row',"
@@ -2271,6 +2315,7 @@ int main(int argc, char **argv) {
   test_migration_v15(argc > 1 ? argv[1] : ".");
   test_migration_v17(argc > 1 ? argv[1] : ".");
   test_migration_v18(argc > 1 ? argv[1] : ".");
+  test_migration_v22(argc > 1 ? argv[1] : ".");
   test_play_log(argc > 1 ? argv[1] : ".");
   test_credited_artists(argc > 1 ? argv[1] : ".");
   test_artist_cover(argc > 1 ? argv[1] : ".");

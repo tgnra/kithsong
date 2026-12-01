@@ -20,9 +20,14 @@ static const char k_stats_sql[] =
   "   sum(album_uid IS NULL), sum(album_uid IS NULL AND here)"
   "  FROM (SELECT t.album_uid, t.duration_ms, nullif(lower(trim(t.genre)), '') AS genre,"
   "   " TRACK_HERE " AS here FROM tracks t)),"
-  /* As mc_library_list_albums() and the singles of mc_library_list_artist_singles(). */
-  " (SELECT sum(NOT single), sum(NOT single AND here), sum(single), sum(single AND here)"
-  "  FROM (SELECT " ALBUM_IS_SINGLE " AS single, " ALBUM_HERE " AS here FROM albums a)),"
+  /* As mc_library_list_albums() and the singles of mc_library_list_artist_singles(): each
+   * track of an album treated as singles is one. */
+  " (SELECT sum(NOT single), sum(NOT single AND here),"
+  "   sum(CASE WHEN single THEN n END), sum(CASE WHEN single THEN n_here END)"
+  "  FROM (SELECT " ALBUM_IS_SINGLE " AS single, " ALBUM_HERE " AS here,"
+  "   (SELECT count(*) FROM tracks t WHERE t.album_uid = a.uid) AS n,"
+  "   (SELECT count(*) FROM tracks t WHERE t.album_uid = a.uid AND " TRACK_HERE ") AS n_here"
+  "  FROM albums a)),"
   /* As mc_library_list_artists(). */
   " (SELECT count(*) FROM artists ar"
   "  WHERE EXISTS (SELECT 1 FROM albums a WHERE a.artist_uid = ar.uid)"

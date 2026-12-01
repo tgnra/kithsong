@@ -547,6 +547,7 @@ int mc_import_db_chosen_art(mc_library *lib, const mc_db_album *al, char uid[MC_
 static mc_status delete_if_empty(sqlite3 *db, const char *album_uid, const char *into) {
   sqlite3_stmt *stmt = prepare(db, "UPDATE albums SET no_scrobble = max(albums.no_scrobble, o.no_scrobble),"
                                    " mix = " MC_MIX_EITHER("albums.mix", "o.mix") ","
+                                   " singles = max(albums.singles, o.singles),"
                                    " art_chosen = coalesce(albums.art_chosen, o.art_chosen) FROM albums o"
                                    " WHERE albums.uid = ?2 AND o.uid = ?1"
                                    " AND NOT EXISTS (SELECT 1 FROM tracks WHERE album_uid = ?1)");

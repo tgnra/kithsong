@@ -72,7 +72,6 @@ import ng.kithso.android.archive.ExportLibraryRow
 import ng.kithso.core.NativeCore
 import ng.kithso.android.R
 import coil3.SingletonImageLoader
-import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -80,7 +79,7 @@ import kotlinx.coroutines.withContext
 /**
  * The app's settings, with what's worth knowing about the library and the device on top: the
  * library's numbers ([source]), and the device's storage, Kithsong's share of it and what's in
- * [libraryDir], with the art cache to clear. In a sync group, [binCount] is how many deletes the
+ * it, with the art cache to clear. In a sync group, [binCount] is how many deletes the
  * recycle bin holds, under Storage; null leaves it out. On the phone, [customise] has the main
  * screen's options, which the other layouts haven't. In a wide page the library's numbers and
  * the storage go side by side.
@@ -89,7 +88,6 @@ import kotlinx.coroutines.withContext
 fun SettingsScreen(
     settings: AppSettings,
     source: LibrarySource,
-    libraryDir: File,
     bottomPadding: Dp,
     onLicenses: () -> Unit,
     onBack: () -> Unit,
@@ -116,7 +114,7 @@ fun SettingsScreen(
     val storageColumn = @Composable {
         SettingsHeading(stringResource(R.string.settings_storage))
         StorageCard(storage)
-        StorageRows(libraryDir, binCount, onRecycleBin, cleared) { cleared++ }
+        StorageRows(binCount, onRecycleBin, cleared) { cleared++ }
     }
     Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxSize()) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -171,23 +169,13 @@ fun SettingsScreen(
 }
 
 /**
- * Under the storage chart: the library's size, exporting it, the recycle bin if [binCount]
+ * Under the storage chart: exporting the library, the recycle bin if [binCount]
  * isn't null, and the art cache, which [onCleared] says has been cleared; [cleared] counts
  * how often, to measure it again.
  */
 @Composable
-private fun StorageRows(libraryDir: File, binCount: Int?, onRecycleBin: () -> Unit, cleared: Int, onCleared: () -> Unit) {
+private fun StorageRows(binCount: Int?, onRecycleBin: () -> Unit, cleared: Int, onCleared: () -> Unit) {
     val context = LocalContext.current
-    val libraryBytes by produceState<Long?>(null) { value = withContext(Dispatchers.IO) { folderSize(libraryDir) } }
-    ListItem(
-        headlineContent = { Text(stringResource(R.string.storage_library)) },
-        supportingContent = {
-            Text(
-                libraryBytes?.let { stringResource(R.string.storage_library_size, Formatter.formatShortFileSize(context, it)) }
-                    ?: stringResource(R.string.measuring),
-            )
-        },
-    )
     ExportLibraryRow((context.applicationContext as KithsongApp).archiver)
     // What was deleted here since the last sync, which can still be restored.
     if (binCount != null) ListItem(

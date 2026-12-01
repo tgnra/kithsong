@@ -47,7 +47,7 @@ typedef struct edit_form {
   gboolean banner_room;  /* the dialog has grown for it */
   GtkWidget *save_focus; /* what had the focus as Save started, which greying out takes away */
   GtkWidget *fields[NUM_FIELDS]; /* AdwEntryRows; NULL for those not on the form */
-  GtkWidget *mb_row, *mb_search, *mb_unlink, *no_scrobble, *mix;
+  GtkWidget *mb_row, *mb_search, *mb_unlink, *no_scrobble, *mix, *singles;
   GtkWidget *art, *art_picture, *art_none, *art_drop, *art_change, *art_auto, *art_note;
   char *mb;                /* the release the form has now, "" for none */
   char *saved[NUM_FIELDS]; /* what's in the library, as text; NULL for a field not on the form */
@@ -736,7 +736,9 @@ static void save(edit_form *f) {
   if (f->kind == EDIT_ALBUM) {
     j->flags.no_scrobble = adw_switch_row_get_active(ADW_SWITCH_ROW(f->no_scrobble));
     j->flags.mix = adw_switch_row_get_active(ADW_SWITCH_ROW(f->mix));
-    j->set_flags = !j->flags.no_scrobble != !f->saved_flags.no_scrobble || !j->flags.mix != !f->saved_flags.mix;
+    j->flags.singles = adw_switch_row_get_active(ADW_SWITCH_ROW(f->singles));
+    j->set_flags = !j->flags.no_scrobble != !f->saved_flags.no_scrobble || !j->flags.mix != !f->saved_flags.mix ||
+                   !j->flags.singles != !f->saved_flags.singles;
   } else if (f->track_mix) {
     j->flags.mix = adw_switch_row_get_active(ADW_SWITCH_ROW(f->mix));
     j->set_flags = !j->flags.mix != !f->saved_flags.mix;
@@ -1173,6 +1175,9 @@ static void build_album(edit_form *f) {
   group = add_group(f);
   f->no_scrobble = add_switch(group, MC_STR_EDIT_NO_SCROBBLE, MC_STR_EDIT_NO_SCROBBLE_TEXT, f->saved_flags.no_scrobble);
   f->mix = add_switch(group, MC_STR_EDIT_MIX, MC_STR_EDIT_MIX_TEXT, f->saved_flags.mix);
+  f->singles = add_switch(group, MC_STR_EDIT_SINGLES, MC_STR_EDIT_SINGLES_TEXT, f->saved_flags.singles);
+  /* Never a mix while it's singles: the core keeps the mix choice for when it isn't. */
+  g_object_bind_property(f->singles, "active", f->mix, "sensitive", G_BINDING_SYNC_CREATE | G_BINDING_INVERT_BOOLEAN);
 }
 
 static void build_artist(edit_form *f) {

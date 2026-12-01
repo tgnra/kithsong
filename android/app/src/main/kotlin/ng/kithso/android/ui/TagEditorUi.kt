@@ -130,6 +130,7 @@ internal class TagForm(val target: TagTarget, private val restored: List<String>
     private val text = mutableStateMapOf<TagField, String>()
     var noScrobble by mutableStateOf(false)
     var mix by mutableStateOf(false)
+    var singles by mutableStateOf(false)
     var saved by mutableStateOf<TagValues?>(null)
     var saving by mutableStateOf(false)
 
@@ -159,6 +160,7 @@ internal class TagForm(val target: TagTarget, private val restored: List<String>
                 ArtRef(target.uid, "", it.path, it.lastModified())
             }
             resetArt = restored[TagField.entries.size + 3].toBoolean()
+            singles = restored.getOrNull(TagField.entries.size + 4).toBoolean()
         }
     }
 
@@ -180,6 +182,7 @@ internal class TagForm(val target: TagTarget, private val restored: List<String>
                 fill(values.tags)
                 noScrobble = values.flags.noScrobble
                 mix = values.flags.mix
+                singles = values.flags.singles
             }
             is TagValues.Artist -> {
                 this[TagField.Name] = values.tags.name
@@ -214,7 +217,7 @@ internal class TagForm(val target: TagTarget, private val restored: List<String>
                 this[TagField.Title], this[TagField.Artist], number(TagField.Year), number(TagField.OriginalYear),
                 this[TagField.Release],
             ),
-            flags = was.flags.copy(noScrobble = noScrobble, mix = mix),
+            flags = was.flags.copy(noScrobble = noScrobble, mix = mix, singles = singles),
             newArt = newArt,
             resetArt = resetArt,
         )
@@ -237,7 +240,8 @@ internal class TagForm(val target: TagTarget, private val restored: List<String>
 
     /** What a rotation keeps, for [restored]: a new cover by its file, which is what lasts. */
     fun kept(): List<String> =
-        TagField.entries.map { this[it] } + noScrobble.toString() + mix.toString() + newArt?.file.orEmpty() + resetArt.toString()
+        TagField.entries.map { this[it] } + noScrobble.toString() + mix.toString() + newArt?.file.orEmpty() + resetArt.toString() +
+            singles.toString()
 
     companion object {
         /** Keeps what's in the form once it's been read in; what the library has is read again. */
@@ -562,9 +566,15 @@ private fun AlbumFields(editor: TagEditor, form: TagForm, onDone: () -> Unit, on
             stringResource(R.string.edit_no_scrobble), stringResource(R.string.edit_no_scrobble_text),
             form.noScrobble, form.editable,
         ) { form.noScrobble = it }
-        TagOption(stringResource(R.string.edit_mix), stringResource(R.string.edit_mix_text), form.mix, form.editable) {
-            form.mix = it
-        }
+        // Never a mix while it's singles: the core keeps the mix choice for when it isn't.
+        TagOption(
+            stringResource(R.string.edit_mix), stringResource(R.string.edit_mix_text), form.mix,
+            form.editable && !form.singles,
+        ) { form.mix = it }
+        TagOption(
+            stringResource(R.string.edit_singles), stringResource(R.string.edit_singles_text), form.singles,
+            form.editable,
+        ) { form.singles = it }
     }
 }
 
