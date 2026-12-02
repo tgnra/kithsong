@@ -25,8 +25,14 @@ class CoreImport(
         val stagingDir: String? = null,
     )
 
-    /** In mc_import_event's order. [Offline]'s argument is 1 while MusicBrainz can't be reached. */
-    enum class Event { Scanning, Scanned, ItemChanged, Idle, Offline }
+    /**
+     * In mc_import_event's order. [Offline]'s argument is 1 while MusicBrainz can't be reached;
+     * [Slow]'s is a [Slow] ordinal, why matching is taking longer than usual.
+     */
+    enum class Event { Scanning, Scanned, ItemChanged, Idle, Offline, Slow }
+
+    /** Why matching is taking longer than usual, in mc_import_slow's order. */
+    enum class Slow { None, Responses, Busy, Failing }
 
     enum class State {
         Pending, Matching, Review, Writing, Done, Skipped, Failed;
@@ -247,6 +253,9 @@ class CoreImport(
     /** Whether MusicBrainz was unreachable at the last check (see [Event.Offline]). */
     val offline: Boolean get() = nativeOffline(handle)
 
+    /** Why matching is taking longer than usual right now (see [Event.Slow]). */
+    val slow: Slow get() = Slow.entries.getOrElse(nativeSlowReason(handle)) { Slow.None }
+
     /** Stops the session and waits for the import thread. What's already written stays. */
     override fun close() {
         if (handle != 0L) nativeFree(handle)
@@ -297,5 +306,6 @@ class CoreImport(
         @JvmStatic external fun nativeSkipTagging(handle: Long)
         @JvmStatic external fun nativeRetryUnreachable(handle: Long)
         @JvmStatic external fun nativeOffline(handle: Long): Boolean
+        @JvmStatic external fun nativeSlowReason(handle: Long): Int
     }
 }

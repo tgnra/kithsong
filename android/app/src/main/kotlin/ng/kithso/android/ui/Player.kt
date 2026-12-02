@@ -86,10 +86,10 @@ private fun Track.byline() = trackByline(artist, album)
  * The floating player above the content: art, title and byline, play/pause, and a seekbar
  * beneath. Tapping it calls [onOpen] and a long press or a right-click [onMenu]; swiping it
  * left or right skips a track (see [TrackSwipeState]), which accessibility services get as
- * actions.
+ * actions. With no [track] it's there all the same, blank, and does nothing.
  */
 @Composable
-fun MiniPlayer(playback: Playback, track: Track, onOpen: () -> Unit, onMenu: () -> Unit, modifier: Modifier = Modifier) {
+fun MiniPlayer(playback: Playback, track: Track?, onOpen: () -> Unit, onMenu: () -> Unit, modifier: Modifier = Modifier) {
     DockSurface(modifier) { MiniPlayerContent(playback, track, onOpen, onMenu) }
 }
 
@@ -108,29 +108,27 @@ fun DockSurface(modifier: Modifier = Modifier, content: @Composable () -> Unit) 
 
 /** What [MiniPlayer] holds, for [DockSurface]. */
 @Composable
-fun MiniPlayerContent(playback: Playback, track: Track, onOpen: () -> Unit, onMenu: () -> Unit) {
+fun MiniPlayerContent(playback: Playback, track: Track?, onOpen: () -> Unit, onMenu: () -> Unit) {
     val swipe = rememberTrackSwipe(playback)
     val nextLabel = stringResource(R.string.next_track)
     val previousLabel = stringResource(R.string.previous_track)
-    Column(
-        Modifier
-            .verticalDragEndsPress()
-            .trackSwipe(swipe)
-            .semantics {
-                customActions = listOfNotNull(
-                    CustomAccessibilityAction(nextLabel) { playback.next(); true }.takeIf { playback.hasNext },
-                    CustomAccessibilityAction(previousLabel) { playback.skipToPrevious(); true }.takeIf { playback.hasPrevious },
-                )
-            }
-            .combinedClickable(
-                onClickLabel = stringResource(R.string.open_player),
-                onLongClickLabel = stringResource(R.string.track_menu),
-                onLongClick = onMenu,
-                onClick = onOpen,
+    val playing = if (track == null) Modifier else Modifier
+        .verticalDragEndsPress()
+        .trackSwipe(swipe)
+        .semantics {
+            customActions = listOfNotNull(
+                CustomAccessibilityAction(nextLabel) { playback.next(); true }.takeIf { playback.hasNext },
+                CustomAccessibilityAction(previousLabel) { playback.skipToPrevious(); true }.takeIf { playback.hasPrevious },
             )
-            .secondaryClick(onMenu)
-            .padding(start = 10.dp, end = 4.dp, top = 10.dp),
-    ) {
+        }
+        .combinedClickable(
+            onClickLabel = stringResource(R.string.open_player),
+            onLongClickLabel = stringResource(R.string.track_menu),
+            onLongClick = onMenu,
+            onClick = onOpen,
+        )
+        .secondaryClick(onMenu)
+    Column(playing.padding(start = 10.dp, end = 4.dp, top = 10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             TrackSlides(swipe, Modifier.weight(1f).clipToBounds()) { shown ->
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -152,15 +150,16 @@ fun MiniPlayerContent(playback: Playback, track: Track, onOpen: () -> Unit, onMe
                     }
                 }
             }
-            PlayPause(playback)
+            PlayPause(playback, enabled = track != null)
         }
         Seekbar(
-            positionMs = { playback.positionMs },
-            durationMs = track.durationMs,
+            positionMs = { if (track == null) 0 else playback.positionMs },
+            durationMs = track?.durationMs ?: 0,
             onSeek = playback::seekTo,
             modifier = Modifier.fillMaxWidth().padding(end = 6.dp).height(28.dp),
             trackHeight = 4.dp,
             thumbHeight = 14.dp,
+            enabled = track != null,
         )
     }
 }
@@ -173,8 +172,8 @@ private fun TrackArt(track: Track?, contentDescription: String?, shape: Shape, m
 }
 
 @Composable
-private fun PlayPause(playback: Playback) {
-    IconButton(onClick = playback::toggle) {
+private fun PlayPause(playback: Playback, enabled: Boolean = true) {
+    IconButton(onClick = playback::toggle, enabled = enabled) {
         if (playback.isPlaying) Icon(Icons.Pause, contentDescription = stringResource(R.string.pause))
         else Icon(Icons.Play, contentDescription = stringResource(R.string.play))
     }

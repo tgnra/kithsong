@@ -399,6 +399,7 @@ static void relayout(void) {
 }
 
 void settings_view_open_testing(BOOL open) {
+  if (!KITHSONG_TESTING_TOOLS) return; /* not in the published build: never shown */
   g_set.test_open = open;
   SetWindowTextW(g_set.test_toggle, mc_wstr_mnemonic(open ? MC_STR_TESTING_HIDE : MC_STR_TESTING_SHOW));
   testing_view_show(g_set.shown, open);
@@ -406,6 +407,7 @@ void settings_view_open_testing(BOOL open) {
 }
 
 void settings_view_reveal_testing(void) {
+  if (!KITHSONG_TESTING_TOOLS) return;
   settings_view_open_testing(TRUE);
   /* It may be taller than the page, so its heading goes to the top, not just into view. */
   RECT r;
@@ -420,10 +422,13 @@ void settings_view_show(BOOL show) {
                 g_set.note,       g_set.sync_heading, g_set.name_label, g_set.name,  g_set.addr_label,
                 g_set.addr,       g_set.leave,        g_set.sync_note, g_set.lfm_heading, g_set.lfm_status,
                 g_set.lfm_button, g_set.lfm_service,  g_set.lfm_check, g_set.lfm_check_label, g_set.lfm_note,
-                g_set.test_heading, g_set.test_toggle,
                 g_set.reset_heading, g_set.reset, g_set.reset_note};
   for (size_t i = 0; i < sizeof all / sizeof all[0]; i++) ShowWindow(all[i], show ? SW_SHOW : SW_HIDE);
-  testing_view_show(show, g_set.test_open); /* its controls show only while it's open */
+  /* The Testing section: stress libraries and the profiler, not in the published build. */
+  BOOL testing = show && KITHSONG_TESTING_TOOLS;
+  ShowWindow(g_set.test_heading, testing ? SW_SHOW : SW_HIDE);
+  ShowWindow(g_set.test_toggle, testing ? SW_SHOW : SW_HIDE);
+  testing_view_show(testing, g_set.test_open); /* its controls show only while it's open */
   ShowWindow(g_set.page, show ? SW_SHOW : SW_HIDE);
   update_firewall();
   if (show) {
@@ -530,13 +535,15 @@ void settings_view_layout(int x, int y, int w, int h, UINT dpi) {
   top += nh + S(32);
 
   /* Testing */
-  hh = canvas_text_height(g_set.test_heading, g_set.heading_font, text_w, 0);
-  MoveWindow(g_set.test_heading, left, top, text_w, hh, TRUE);
-  top += hh + S(8);
-  MoveWindow(g_set.test_toggle, left, top, button_width(g_set.test_toggle, S(16)), btn_h, TRUE);
-  top += btn_h + S(12);
-  if (g_set.test_open) top = testing_view_layout(left, top, text_w, dpi) + S(20);
-  top += S(20);
+  if (KITHSONG_TESTING_TOOLS) {
+    hh = canvas_text_height(g_set.test_heading, g_set.heading_font, text_w, 0);
+    MoveWindow(g_set.test_heading, left, top, text_w, hh, TRUE);
+    top += hh + S(8);
+    MoveWindow(g_set.test_toggle, left, top, button_width(g_set.test_toggle, S(16)), btn_h, TRUE);
+    top += btn_h + S(12);
+    if (g_set.test_open) top = testing_view_layout(left, top, text_w, dpi) + S(20);
+    top += S(20);
+  }
 
   /* Reset */
   hh = canvas_text_height(g_set.reset_heading, g_set.heading_font, text_w, 0);

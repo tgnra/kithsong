@@ -118,7 +118,9 @@ class KithsongApp : Application(), SingletonImageLoader.Factory {
         // settings.json, as the desktops have, with the app's own preferences in it as well.
         settings = AppSettings(CoreSettings(filesDir.path), getSharedPreferences("app", MODE_PRIVATE))
         // First thing, for startup to be measured; the start itself comes from the system.
-        CoreTesting.setEnabled(settings.perfProfile)
+        // Neither the profiler nor a stress library in the published build, which hasn't the
+        // Testing section to turn them off.
+        CoreTesting.setEnabled(BuildConfig.TESTING_TOOLS && settings.perfProfile)
         CoreTesting.markAt("main_entered", startedUs)
         CoreTesting.mark("settings_loaded")
         // The click: App ends the view switch once the page is drawn.
@@ -127,7 +129,7 @@ class KithsongApp : Application(), SingletonImageLoader.Factory {
             if (CoreTesting.enabled()) CoreTesting.viewBegin(page.toString().substringBefore('('))
         }
         // A stress library, or the demo library (Testing.storeDemo), which opens the same way.
-        val other = settings.stressLibrary
+        val other = settings.stressLibrary.takeIf { BuildConfig.TESTING_TOOLS }
         demoLibrary = other != null && CoreTesting.isDemoComplete(other)
         stressDir = other?.takeIf { CoreTesting.isComplete(it) || demoLibrary }?.let(::File)
         val core = CoreLibrarySource(

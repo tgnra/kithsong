@@ -1703,7 +1703,19 @@ static void show_about(app *a) {
   adw_about_dialog_set_application_name(d, mc_str(MC_STR_APP_NAME));
   adw_about_dialog_set_application_icon(d, "ng.kithso.Kithsong");
   adw_about_dialog_set_version(d, mc_version());
-  adw_about_dialog_set_comments(d, mc_str(MC_STR_APP_SUMMARY));
+  /* Under the summary, the versions other builds have to agree with: the sync protocol's,
+   * and the library database's. */
+  GString *comments = g_string_new(mc_str(MC_STR_APP_SUMMARY));
+  char *protocol = mc_format_alloc(mc_str(MC_STR_ABOUT_SYNC_PROTOCOL), MC_D(MC_DISCOVERY_VERSION));
+  if (protocol) g_string_append_printf(comments, "\n\n%s", protocol);
+  mc_free(protocol);
+  if (a->lib) {
+    char *db = mc_format_alloc(mc_str(MC_STR_ABOUT_DB_VERSION), MC_D(mc_library_schema_version(a->lib)));
+    if (db) g_string_append_printf(comments, "\n%s", db);
+    mc_free(db);
+  }
+  adw_about_dialog_set_comments(d, comments->str);
+  g_string_free(comments, TRUE);
   adw_about_dialog_set_website(d, WEBSITE);
   adw_dialog_present(about, GTK_WIDGET(a->win));
 }
@@ -2351,7 +2363,8 @@ int main(int argc, char **argv) {
   if (loaded == MC_OK && from_source && !demo) mc_source_library_prepare(settings_dir, settings);
   a.first_run = loaded == MC_OK && !mc_settings_library_dir(settings);
   /* As early as it can be known; the start itself comes from the system. */
-  mc_perf_set_enabled(mc_settings_bool(settings, MC_PERF_SETTING, 0) || mc_perf_env_enabled());
+  /* The saved setting only where Settings can turn it off again (KITHSONG_TESTING_TOOLS). */
+  mc_perf_set_enabled((KITHSONG_TESTING_TOOLS && mc_settings_bool(settings, MC_PERF_SETTING, 0)) || mc_perf_env_enabled());
   mc_perf_mark_at("main_entered", main_us);
   mc_perf_mark("settings_loaded");
   a.settings_dir = settings_dir;

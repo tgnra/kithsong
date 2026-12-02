@@ -882,6 +882,15 @@ class CoreLibrarySource(
         refresh().join()
     }
 
+    override suspend fun schemaVersion(): Int? = withContext(core) {
+        try {
+            open()?.schemaVersion
+        } catch (e: KithCoreException) {
+            Log.e(TAG, "Couldn't open the library", e)
+            null
+        }
+    }
+
     override suspend fun stats(): LibraryStats = withContext(core) {
         try {
             open()?.stats() ?: LibraryStats()

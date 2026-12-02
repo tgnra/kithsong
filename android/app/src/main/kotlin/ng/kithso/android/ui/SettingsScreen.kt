@@ -14,6 +14,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import ng.kithso.core.LibraryStats
+import ng.kithso.android.BuildConfig
 import ng.kithso.android.data.LibrarySource
 import androidx.compose.runtime.collectAsState
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -82,7 +83,8 @@ import kotlinx.coroutines.withContext
  * it, with the art cache to clear. In a sync group, [binCount] is how many deletes the
  * recycle bin holds, under Storage; null leaves it out. On the phone, [customise] has the main
  * screen's options, which the other layouts haven't. In a wide page the library's numbers and
- * the storage go side by side.
+ * the storage go side by side. The wordmark and versions are in the page only with
+ * [aboutCard]: the phone and rail layouts show them in the dock instead ([AboutDock]).
  */
 @Composable
 fun SettingsScreen(
@@ -95,6 +97,7 @@ fun SettingsScreen(
     onRecycleBin: () -> Unit = {},
     onRunScrollTest: () -> Unit = {},
     customise: CustomiseOptions? = null,
+    aboutCard: Boolean = true,
 ) {
     val context = LocalContext.current
     val library by source.library.collectAsState()
@@ -160,9 +163,9 @@ fun SettingsScreen(
                     )
                 }
 
-                item(key = "testing") { TestingSettings(onRunScrollTest) }
+                if (BuildConfig.TESTING_TOOLS) item(key = "testing") { TestingSettings(onRunScrollTest) }
 
-                item(key = "about") { About(onLicenses) }
+                item(key = "about") { About(source, aboutCard, onLicenses) }
             }
         }
     }
@@ -215,43 +218,68 @@ private fun StorageRows(binCount: Int?, onRecycleBin: () -> Unit, cleared: Int, 
     )
 }
 
-/** The app's and the core's versions, on a card under the wordmark, and the licences. */
+/** The licences, under the app's version and the sync and database versions on a card when [card] is set. */
 @Composable
-private fun About(onLicenses: () -> Unit) {
-    val context = LocalContext.current
+private fun About(source: LibrarySource, card: Boolean, onLicenses: () -> Unit) {
     SettingsHeading(stringResource(R.string.settings_about))
-    val version = remember { context.packageManager.getPackageInfo(context.packageName, 0).versionName }
-    // A debug build says so, as it behaves differently: the core is slower, for one.
-    val debug = (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
-    val versionText = if (debug) R.string.version_debug else R.string.version
-    OverviewCard {
-        Column {
-            // The wordmark is the app's name, its version under it.
-            Column(Modifier.semantics(mergeDescendants = true) {}) {
-                Wordmark(height = 56.dp, description = stringResource(R.string.app_name))
-                Text(
-                    stringResource(versionText, version.orEmpty()),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(start = 4.dp, top = 8.dp),
-                )
-            }
-            Column(Modifier.padding(start = 4.dp, top = 16.dp).semantics(mergeDescendants = true) {}) {
-                Text(stringResource(R.string.core_name), style = MaterialTheme.typography.titleMedium)
-                Text(
-                    stringResource(R.string.version, NativeCore.version()),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-    }
+    if (card) OverviewCard { AboutVersions(source, wordmarkHeight = 56.dp) }
     ListItem(
         headlineContent = { Text(stringResource(R.string.licenses)) },
         supportingContent = { Text(stringResource(R.string.licenses_text)) },
         trailingContent = { Icon(Icons.ChevronRight, contentDescription = null) },
         modifier = Modifier.clickable(onClick = onLicenses),
     )
+}
+
+/** The app's version, "(debug)" for a debug build, as it behaves differently: the core is slower, for one. */
+@Composable
+private fun appVersion(): String {
+    val context = LocalContext.current
+    val version = remember { context.packageManager.getPackageInfo(context.packageName, 0).versionName }
+    val debug = (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+    return stringResource(if (debug) R.string.version_debug else R.string.version, version.orEmpty())
+}
+
+/**
+ * The wordmark, the app's version under it, and the versions other devices' builds have to
+ * agree with: the sync protocol's, and the library database's once [source] has read it.
+ */
+@Composable
+private fun AboutVersions(source: LibrarySource, wordmarkHeight: Dp, modifier: Modifier = Modifier) {
+    val library by source.library.collectAsState()
+    val schema by produceState<Int?>(null, library) { value = source.schemaVersion() }
+    Column(modifier) {
+        // The wordmark is the app's name, its version under it.
+        Column(Modifier.semantics(mergeDescendants = true) {}) {
+            Wordmark(height = wordmarkHeight, description = stringResource(R.string.app_name))
+            Text(
+                appVersion(),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = 4.dp, top = 8.dp),
+            )
+        }
+        Column(Modifier.padding(start = 4.dp, top = 16.dp).semantics(mergeDescendants = true) {}) {
+            Text(
+                stringResource(R.string.about_sync_protocol, NativeCore.syncProtocolVersion()),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            schema?.let {
+                Text(
+                    stringResource(R.string.about_db_version, it),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+/** The About card's content in the dock, in the mini player's place on the Settings page. */
+@Composable
+fun AboutDock(source: LibrarySource) {
+    AboutVersions(source, wordmarkHeight = 40.dp, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp))
 }
 
 /** From this width the library's numbers and the storage go side by side. */

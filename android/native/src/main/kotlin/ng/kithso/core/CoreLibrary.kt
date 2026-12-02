@@ -86,6 +86,9 @@ class CoreLibrary(dir: String) : AutoCloseable {
     /** Whether this is a stress test library (mc_library_is_stress), which neither syncs nor scrobbles. */
     val isStress: Boolean get() = nativeIsStress(handle)
 
+    /** mc_library_schema_version(): the version of the library database's layout. */
+    val schemaVersion: Int get() = nativeSchemaVersion(handle)
+
     /** Every album, in display order. */
     fun albums(): List<AlbumInfo> = nativeListAlbums(handle).asList()
 
@@ -181,6 +184,7 @@ class CoreLibrary(dir: String) : AutoCloseable {
 
         @JvmStatic external fun nativeOpen(dir: String): Long
         @JvmStatic external fun nativeClose(handle: Long)
+        @JvmStatic external fun nativeSchemaVersion(handle: Long): Int
         @JvmStatic external fun nativeBiggestAlbum(handle: Long): String?
         @JvmStatic external fun nativeIsStress(handle: Long): Boolean
         @JvmStatic external fun nativeCount(handle: Long, entity: Int): Long

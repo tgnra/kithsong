@@ -112,6 +112,8 @@ data class ImportProgress(
     val failed: Int = 0,
     /** MusicBrainz can't be reached: items wait for a decision without a lookup. */
     val offline: Boolean = false,
+    /** Why matching is taking longer than usual (MusicBrainz slow, busy, or failing): shown by the progress bar. */
+    val slow: CoreImport.Slow = CoreImport.Slow.None,
     /** Items waiting for a decision because MusicBrainz couldn't be reached, offline or not. */
     val unreachable: Int = 0,
     /** Tagging was skipped, so everything is imported with the tags it has. */
@@ -199,6 +201,8 @@ open class Importer(
         var found = 0
         var scanned = false
         var offline = false
+        /** Why its matching is taking longer than usual ([CoreImport.Event.Slow]). */
+        var slow = CoreImport.Slow.None
         var closed = false
         /** Completed once the session has nothing left to do without the user. */
         val idle = CompletableDeferred<Unit>()
@@ -729,6 +733,7 @@ open class Importer(
                 if (batch.scanned && batch.states.all { it.isFinished }) settle(batch)
             }
             CoreImport.Event.Offline -> batch.offline = e.arg != 0
+            CoreImport.Event.Slow -> batch.slow = CoreImport.Slow.entries.getOrElse(e.arg) { CoreImport.Slow.None }
         }
         publish()
         maybeFinish()
@@ -886,6 +891,8 @@ open class Importer(
             skipped = (counts[CoreImport.State.Skipped] ?: 0) - moved.size,
             failed = counts[CoreImport.State.Failed] ?: 0,
             offline = !skipTagging && batches.any { !it.closed && it.offline },
+            slow = if (skipTagging) CoreImport.Slow.None
+            else batches.firstOrNull { !it.closed && it.slow != CoreImport.Slow.None }?.slow ?: CoreImport.Slow.None,
             unreachable = if (skipTagging) 0 else unreachableCount(),
             taggingSkipped = skipTagging,
             entries = entries(),

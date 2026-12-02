@@ -284,6 +284,9 @@ interface LibrarySource {
 
     /** Numbers about the library; all of them 0 if it can't be read. */
     suspend fun stats(): LibraryStats
+
+    /** The version of the library database's layout, for About; null if there's no database. */
+    suspend fun schemaVersion(): Int? = null
 }
 
 /**

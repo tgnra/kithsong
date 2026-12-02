@@ -13,12 +13,23 @@
 extern const unsigned char mc_cacert_pem[];
 extern const size_t mc_cacert_pem_len;
 
-/* Shared by every request: open connections, so requests to one host one after another
- * reuse one rather than each making a new TLS handshake (some servers, MusicBrainz's among
- * them, drop a share of new connections when busy), TLS sessions, so a new connection can
- * resume one, and name lookups. NULL if it couldn't be made: then nothing is shared. */
+/* Shared by every request: TLS sessions, so a new connection can resume one, and name
+ * lookups. NULL if it couldn't be made: then nothing is shared. Open connections are not
+ * shared through it: curl doesn't support a connection cache used by threads at once, and
+ * doing so crashed (one thread closing a socket another had already closed, by then a
+ * descriptor of something else's). They're kept in idle handles instead, below. */
 static CURLSH *g_share;
 static mc_mutex g_share_locks[CURL_LOCK_DATA_LAST];
+
+/* Easy handles between requests, each with the connections it opened still open, so requests
+ * to one host one after another reuse one rather than each making a new TLS handshake (some
+ * servers, MusicBrainz's among them, drop a share of new connections when busy). A handle is
+ * only ever used by one request at a time. Last returned, first reused. */
+#define IDLE_MAX 4
+static mc_mutex g_idle_lock;
+static CURL *g_idle[IDLE_MAX];
+static int g_idle_count;
+static int g_idle_closed; /* after mc_http_global_cleanup(): handles are freed, not kept */
 
 static void share_lock(CURL *handle, curl_lock_data data, curl_lock_access access, void *user) {
   (void)handle, (void)access, (void)user;
@@ -32,18 +43,55 @@ static void share_unlock(CURL *handle, curl_lock_data data, void *user) {
 
 void mc_http_global_init(void) {
   for (int i = 0; i < CURL_LOCK_DATA_LAST; i++) mc_mutex_init(&g_share_locks[i]);
+  mc_mutex_init(&g_idle_lock);
+  g_idle_count = 0;
+  g_idle_closed = 0;
   g_share = curl_share_init();
   if (!g_share) return;
   curl_share_setopt(g_share, CURLSHOPT_LOCKFUNC, share_lock);
   curl_share_setopt(g_share, CURLSHOPT_UNLOCKFUNC, share_unlock);
-  curl_share_setopt(g_share, CURLSHOPT_SHARE, CURL_LOCK_DATA_CONNECT);
   curl_share_setopt(g_share, CURLSHOPT_SHARE, CURL_LOCK_DATA_SSL_SESSION);
   curl_share_setopt(g_share, CURLSHOPT_SHARE, CURL_LOCK_DATA_DNS);
 }
 
 void mc_http_global_cleanup(void) {
+  mc_mutex_lock(&g_idle_lock);
+  g_idle_closed = 1;
+  int n = g_idle_count;
+  CURL *idle[IDLE_MAX];
+  memcpy(idle, g_idle, sizeof idle);
+  g_idle_count = 0;
+  mc_mutex_unlock(&g_idle_lock);
+  for (int i = 0; i < n; i++) curl_easy_cleanup(idle[i]);
   /* Still in use (a request on a thread that outlived mc_shutdown): left as it is. */
   if (g_share && curl_share_cleanup(g_share) == CURLSHE_OK) g_share = NULL;
+}
+
+/* An idle handle with its options cleared (its open connections kept), or a new one. */
+static CURL *handle_take(void) {
+  CURL *curl = NULL;
+  mc_mutex_lock(&g_idle_lock);
+  if (g_idle_count > 0) curl = g_idle[--g_idle_count];
+  mc_mutex_unlock(&g_idle_lock);
+  if (curl) {
+    curl_easy_reset(curl);
+    return curl;
+  }
+  return curl_easy_init();
+}
+
+static void handle_give_back(CURL *curl) {
+  /* Nothing of this request's may outlive it: its error buffer and cancel are on its stack. */
+  curl_easy_setopt(curl, CURLOPT_ERRORBUFFER, NULL);
+  curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, NULL);
+  curl_easy_setopt(curl, CURLOPT_XFERINFODATA, NULL);
+  curl_easy_setopt(curl, CURLOPT_WRITEDATA, NULL);
+  curl_easy_setopt(curl, CURLOPT_POSTFIELDS, NULL);
+  mc_mutex_lock(&g_idle_lock);
+  int kept = !g_idle_closed && g_idle_count < IDLE_MAX;
+  if (kept) g_idle[g_idle_count++] = curl;
+  mc_mutex_unlock(&g_idle_lock);
+  if (!kept) curl_easy_cleanup(curl);
 }
 
 void mc_buffer_free(mc_buffer *buf) {
@@ -85,7 +133,7 @@ static mc_status perform(const char *url, const char *form, mc_buffer *body, lon
   body->len = 0;
   char err[CURL_ERROR_SIZE] = "";
 
-  CURL *curl = curl_easy_init();
+  CURL *curl = handle_take();
   if (!curl) return MC_ERR_NOMEM;
 
   struct curl_blob ca = {(void *)mc_cacert_pem, mc_cacert_pem_len, CURL_BLOB_NOCOPY};
@@ -119,7 +167,7 @@ static mc_status perform(const char *url, const char *form, mc_buffer *body, lon
 
   CURLcode rc = curl_easy_perform(curl);
   if (rc == CURLE_OK && http_status) curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, http_status);
-  curl_easy_cleanup(curl);
+  handle_give_back(curl);
 
   if (rc == CURLE_ABORTED_BY_CALLBACK) { /* cancelled */
     mc_buffer_free(body);

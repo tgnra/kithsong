@@ -82,6 +82,11 @@ void mc_musicbrainz_global_init(void);
 typedef struct mb_call {
   const mc_http_cancel *cancel;
   char why[160];
+  /* Told (NULL: not) why the lookups are slow, on the calling thread: an mc_import_slow as a
+   * request is slow to answer or is to be tried again, MC_IMPORT_SLOW_NONE once one is
+   * answered promptly. */
+  void (*slow)(void *user, int why);
+  void *slow_user;
 } mb_call;
 
 /* mc_musicbrainz_reachable() that cancel (NULL: never) can give up on, and that, when

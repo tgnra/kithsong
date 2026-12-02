@@ -72,6 +72,10 @@ JNI_FN_BARE(jstring, NativeCore, version) {
   return (*env)->NewStringUTF(env, mc_version());
 }
 
+JNI_FN_BARE(jint, NativeCore, syncProtocolVersion) {
+  return MC_DISCOVERY_VERSION;
+}
+
 JNI_FN_BARE(jint, NativeCore, init) {
   return mc_init();
 }
@@ -117,6 +121,10 @@ JNI_FN(jlong, CoreLibrary, nativeOpen, jstring dir) {
 
 JNI_FN(void, CoreLibrary, nativeClose, jlong handle) {
   mc_library_close(jni_lib_of(handle));
+}
+
+JNI_FN(jint, CoreLibrary, nativeSchemaVersion, jlong handle) {
+  return mc_library_schema_version(jni_lib_of(handle));
 }
 
 JNI_FN(jlong, CoreLibrary, nativeCount, jlong handle, jint entity) {
@@ -663,6 +671,10 @@ JNI_FN(jboolean, CoreImport, nativeItemUnreachable, jlong handle, jint item) {
 
 JNI_FN(jboolean, CoreImport, nativeOffline, jlong handle) {
   return JNI_BOOL(mc_import_offline(import_of(handle)));
+}
+
+JNI_FN(jint, CoreImport, nativeSlowReason, jlong handle) {
+  return (jint)mc_import_slow_reason(import_of(handle));
 }
 
 /* --- CorePlayer -------------------------------------------------------------------- */

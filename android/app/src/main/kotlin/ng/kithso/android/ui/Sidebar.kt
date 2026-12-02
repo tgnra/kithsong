@@ -199,6 +199,16 @@ internal fun Sidebar(
                 page == Page.Sync,
                 row,
                 icon = Icons.Sync,
+                // While syncing, a ring of how far it has come in the icon's place.
+                leading = syncProgress(status)?.let { progress ->
+                    {
+                        val offer = binDot || status.offer?.asked == true
+                        val description = stringResource(if (binDot) R.string.sync_bin_waiting else R.string.sync_offer_title_tablet)
+                        BadgedBox(badge = { if (offer) Badge() }) {
+                            SyncRing(progress, contentDescription = if (offer) description else null)
+                        }
+                    }
+                },
                 badge = binDot || status.offer?.asked == true,
                 badgeDescription = stringResource(if (binDot) R.string.sync_bin_waiting else R.string.sync_offer_title_tablet),
             ) { onPage(Page.Sync) }

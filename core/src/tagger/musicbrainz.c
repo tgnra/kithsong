@@ -72,6 +72,32 @@ static int call_cancelled(const mc_http_cancel *cancel) {
   return cancel && cancel->cancelled && cancel->cancelled(cancel->user);
 }
 
+/* A request still unanswered after this long is slow (MC_IMPORT_SLOW_RESPONSES); one answered
+ * within it puts the call's slow back to MC_IMPORT_SLOW_NONE. */
+#define SLOW_MS 5000u
+
+static void tell_slow(mb_call *call, int why) {
+  if (call && call->slow) call->slow(call->slow_user, why);
+}
+
+/* One request's cancel: the caller's, and, as curl asks it while it waits, the time it's
+ * taken, to tell the call once it's slow. */
+typedef struct watched {
+  const mc_http_cancel *cancel;
+  mb_call *call;
+  uint64_t started;
+  int told;
+} watched;
+
+static int watched_cancelled(void *user) {
+  watched *w = user;
+  if (!w->told && mc_mono_ms() - w->started >= SLOW_MS) {
+    w->told = 1;
+    tell_slow(w->call, MC_IMPORT_SLOW_RESPONSES);
+  }
+  return call_cancelled(w->cancel);
+}
+
 /* Waits ms, or less if cancel says so. Returns nonzero if cancelled. */
 static int wait_cancel(uint32_t ms, const mc_http_cancel *cancel) {
   for (uint32_t waited = 0; waited < ms; waited += 100) {
@@ -103,11 +129,19 @@ static mc_status mb_get_json(const char *path, yyjson_doc **out, mb_call *call) 
     }
     http = 0;
     uint64_t t0 = mc_mono_ms();
-    st = mc_http_get_cancel(url, &body, &http, cancel, why, why_len);
+    watched w = {cancel, call, t0, 0};
+    mc_http_cancel watch = {watched_cancelled, &w};
+    st = mc_http_get_cancel(url, &body, &http, call && call->slow ? &watch : cancel, why, why_len);
+    uint64_t took = mc_mono_ms() - t0;
     mb_trace("GET %s -> %s %ld (%llu ms)", url, st == MC_OK ? "HTTP" : "failed", http,
-             (unsigned long long)(mc_mono_ms() - t0));
+             (unsigned long long)took);
     int busy = st == MC_OK && (http == 502 || http == 503 || http == 504);
-    if (call_cancelled(cancel) || (st != MC_ERR_NET && !busy)) break;
+    if (call_cancelled(cancel)) break;
+    if (st != MC_ERR_NET && !busy) {
+      tell_slow(call, took >= SLOW_MS ? MC_IMPORT_SLOW_RESPONSES : MC_IMPORT_SLOW_NONE);
+      break;
+    }
+    tell_slow(call, busy ? MC_IMPORT_SLOW_BUSY : MC_IMPORT_SLOW_FAILING);
 
     if (busy) {
       mc_buffer_free(&body);

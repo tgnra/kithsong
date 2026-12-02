@@ -45,6 +45,15 @@ android {
     }
 
     buildTypes {
+        // A package of its own (ng.kithso.debug), so a debug build installs beside the release,
+        // with its own library and settings, rather than over it. Nothing names the package
+        // itself: the art provider's authority follows it ("${applicationId}.art").
+        // TESTING_TOOLS: Settings' Testing section (stress libraries, the profiler, the scroll
+        // test) is in every build but the one that's published.
+        debug {
+            applicationIdSuffix = ".debug"
+            buildConfigField("boolean", "TESTING_TOOLS", "true")
+        }
         release {
             // R8: shrinks, optimises and renames the code, then drops unused resources. The
             // JNI bridge's keep rules come with :native (native/consumer-rules.pro); the
@@ -54,6 +63,17 @@ android {
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             signingConfig = signingConfigs.findByName("release")
+            buildConfigField("boolean", "TESTING_TOOLS", "false")
+        }
+        // A release build to test on a phone: optimised as release is, but in the debug build's
+        // package and signed with the debug key, so it installs over a debug build (keeping its
+        // library) and beside the real app. ./gradlew installLocalRelease
+        create("localRelease") {
+            initWith(getByName("release"))
+            applicationIdSuffix = ".debug"
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += "release"
+            buildConfigField("boolean", "TESTING_TOOLS", "true")
         }
     }
 
@@ -63,6 +83,7 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
     // The store screenshot tests (src/test/.../screenshots) run only when asked for, with
     // -PkithsongScreenshots: Robolectric draws the Compose UI on the JVM, Roborazzi saves it, and

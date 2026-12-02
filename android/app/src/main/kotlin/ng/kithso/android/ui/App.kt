@@ -122,6 +122,8 @@ fun App(
     // don't go there), and the red dot on Sync while one could sync.
     val binCount by syncer.statusPart { s -> s.binCount.takeIf { s.binOffered || it > 0 } }
     val binDot by syncer.statusPart { it.binDot }
+    // How far a sync has come, for the ring in place of the Sync icon; null when none runs.
+    val syncProgress by syncer.statusPart { syncProgress(it) }
     // A lost archive this device was asked about replacing: the rail marks Sync for it, as the sidebar does.
     val offerDot by syncer.statusPart { it.offer?.asked == true }
     val transcodingOnBattery by syncer.statusPart { it.transcodingOnBattery }
@@ -162,14 +164,19 @@ fun App(
     // The tablet layout's queue button opens the player at its queue.
     var playerOnQueue by remember { mutableStateOf(false) }
 
-    // On the Sync page the sync pill takes the mini player's place, as one element that changes
-    // shape, in the rail layout too. The tablet layout has neither: its sidebar and its Sync page
-    // have the pill.
-    val pillShown = !tablet && inGroup && nav.top?.page == Page.Sync
-    // Lists end clear of the mini player or the pill, which sit above the navigation bar.
+    // The mini player is always there in the phone and rail layouts, blank with nothing to play.
+    // On the Sync page the sync pill takes its place, and on Settings the About card, as one
+    // element that changes shape. The tablet layout has none of them: its top bar is the
+    // player, and its sidebar and its Sync page have the pill.
+    val dockShows = when {
+        nav.top?.page == Page.Sync && inGroup -> DockShows.SyncPill
+        nav.top?.page == Page.Settings -> DockShows.About
+        else -> DockShows.Player
+    }
+    // Lists end clear of the dock, which sits above the navigation bar.
     var miniPlayerHeight by remember { mutableIntStateOf(0) }
     val navigationBar = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val bottomPadding = if (tablet || (track == null && !pillShown)) navigationBar
+    val bottomPadding = if (tablet) navigationBar
     else navigationBar + with(LocalDensity.current) { miniPlayerHeight.toDp() } + MiniPlayerMargin * 2
 
     // Opening a list starts finding its art's colours at once, for art that wasn't on screen in
@@ -427,6 +434,8 @@ fun App(
                 settings, source, pagePadding,
                 onLicenses = { nav = nav.push(Page.Licenses) },
                 onBack = dismiss,
+                // The phone and rail layouts show it in the dock instead.
+                aboutCard = tablet,
                 binCount = binCount,
                 onRecycleBin = { nav = nav.push(Page.RecycleBin) },
                 onRunScrollTest = {
@@ -503,10 +512,10 @@ fun App(
             }
         }
 
-    // The mini player, or on the Sync and device pages the sync pill: one surface whose content and size
-    // change, placed by the phone or rail layout. The tablet layout's top bar takes the mini
-    // player's place.
-    val dock: (@Composable (Modifier) -> Unit)? = if (tablet || (track == null && !pillShown)) null else { modifier ->
+    // The mini player, or on the Sync page the sync pill and on Settings the About card: one
+    // surface whose content and size change, placed by the phone or rail layout. The tablet
+    // layout's top bar takes the mini player's place, and it has no dock.
+    val dock: @Composable (Modifier) -> Unit = { modifier ->
         val surface: @Composable () -> Unit = {
             DockSurface(
                 modifier
@@ -520,20 +529,20 @@ fun App(
                     .coveredIf(top?.page == Page.Player),
             ) {
                 AnimatedContent(
-                    targetState = pillShown || track == null,
+                    targetState = dockShows,
                     transitionSpec = {
                         fadeIn(tween(220, delayMillis = 90)) togetherWith fadeOut(tween(90)) using SizeTransform(clip = false)
                     },
                     label = "dock",
-                ) { pill ->
-                    if (pill) {
-                        SyncPill(syncer)
-                    } else if (track != null) {
-                        MiniPlayerContent(
+                ) { shows ->
+                    when (shows) {
+                        DockShows.SyncPill -> SyncPill(syncer)
+                        DockShows.About -> AboutDock(source)
+                        DockShows.Player -> MiniPlayerContent(
                             playback,
                             track,
                             onOpen = { nav = nav.push(Page.Player) },
-                            onMenu = { actions.trackMenu(track, removable = false) },
+                            onMenu = { track?.let { actions.trackMenu(it, removable = false) } },
                         )
                     }
                 }
@@ -559,6 +568,7 @@ fun App(
                     importRunning = importProgress?.phase?.isOver == false,
                     binDot = binDot,
                     offerDot = offerDot,
+                    syncProgress = syncProgress,
                     banner = banner,
                     covered = top?.page == Page.Player || smartOpen,
                     bottomPadding = bottomPadding,
@@ -620,6 +630,7 @@ fun App(
                     onAlbumGroupMenu = actions::albumGroupMenu,
                     onNewList = if (actions.editor != null) actions::newList else null,
                     syncDot = binDot,
+                    syncProgress = syncProgress,
                     inGroup = inGroup,
                     // The Sync page, with this phone's sync settings, as after pairing.
                     onChooseWhatToSync = openSync,
@@ -642,8 +653,8 @@ fun App(
                     } }
                 }
             }
-            // The mini player, or on the Sync page the sync pill, at the bottom of the phone layout.
-            if (layout == WindowLayout.Phone) dock?.invoke(Modifier.align(Alignment.BottomCenter))
+            // The mini player, the sync pill or About, at the bottom of the phone layout.
+            if (layout == WindowLayout.Phone) dock(Modifier.align(Alignment.BottomCenter))
             if (track != null) ArtTheme(track.art) {
                 // The track's menu, for Go to album and artist and Delete from library; it isn't
                 // from a playlist here.
@@ -743,6 +754,9 @@ fun App(
 }
 
 private val MiniPlayerMargin = 8.dp
+
+/** What the phone and rail layouts' dock holds. */
+private enum class DockShows { Player, SyncPill, About }
 
 /** One part of [Syncer.status] as state, so a change elsewhere in it doesn't recompose what reads this. */
 @Composable

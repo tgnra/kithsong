@@ -384,6 +384,8 @@ fun MainScreen(
     onNewList: ((isAlbums: Boolean) -> Unit)? = null,
     // A red dot on the header's Sync: deletes wait in the recycle bin while a member is online.
     syncDot: Boolean = false,
+    // How far a sync has come, for the ring in the header's Sync's place; null when none runs.
+    syncProgress: Float? = null,
     // The sections' order, from the Customise page.
     sectionOrder: List<Section> = Section.entries,
     // Whether the artists only credited on others' tracks are folded away, from the Customise page.
@@ -551,7 +553,8 @@ fun MainScreen(
                     Header(
                         query = query,
                         onQueryChange = { query = it },
-                        onClear = { query = "" },
+                        // Clear closes the search, keyboard and all, as closing the keyboard does.
+                        onClear = closeSearch,
                         focusWanted = focusWanted,
                         onFocusTaken = { focusWanted = false },
                         focused = focused,
@@ -559,6 +562,7 @@ fun MainScreen(
                         onSync = onSync,
                         onSettings = onSettings,
                         syncDot = syncDot,
+                        syncProgress = syncProgress,
                     )
                     return@items
                 }
@@ -711,6 +715,7 @@ private fun Header(
     onSync: () -> Unit,
     onSettings: () -> Unit,
     syncDot: Boolean,
+    syncProgress: Float?,
 ) {
     Row(
         Modifier
@@ -728,7 +733,7 @@ private fun Header(
         )
         HeaderSearchField(
             query, onQueryChange, onClear, focusWanted, onFocusTaken, focused, onFocusChange, onSync, syncDot,
-            Modifier.weight(1f),
+            syncProgress, Modifier.weight(1f),
         )
         IconButton(onClick = onSettings) {
             Icon(Icons.Settings, contentDescription = stringResource(R.string.settings))
@@ -739,7 +744,8 @@ private fun Header(
 /**
  * The header's search field, in Material's search bar's shape and colour. The name stands in
  * for the placeholder until it's focused; screen readers hear Search. At its end, Sync ([onSync],
- * with a dot for [syncDot]), or Clear once something's typed.
+ * with a dot for [syncDot], and a ring of how far a sync has come, [syncProgress], in its icon's
+ * place while one runs), or Clear once something's typed.
  */
 @Composable
 private fun HeaderSearchField(
@@ -752,6 +758,7 @@ private fun HeaderSearchField(
     onFocusChange: (Boolean) -> Unit,
     onSync: () -> Unit,
     syncDot: Boolean,
+    syncProgress: Float?,
     modifier: Modifier = Modifier,
 ) {
     val focus = remember { FocusRequester() }
@@ -813,8 +820,8 @@ private fun HeaderSearchField(
             } else {
                 IconButton(onClick = onSync) {
                     BadgedBox(badge = { if (syncDot) Badge() }) {
-                        Icon(
-                            Icons.Sync,
+                        SyncIcon(
+                            syncProgress,
                             contentDescription = stringResource(if (syncDot) R.string.sync_bin_waiting else R.string.sync),
                         )
                     }

@@ -97,6 +97,8 @@ struct import_view {
   int group_count[NUM_GROUPS];
 
   GtkWidget *status, *progress;
+  GtkWidget *slow_label; /* under the progress bar: why matching is taking a while */
+  mc_import_slow slow;
   GtkWidget *banner; /* "You're offline", with Import Without Tagging */
   GtkWidget *retry_banner; /* "3 items couldn't be looked up", with Retry MusicBrainz */
   gboolean offline, skipped_tags;
@@ -302,6 +304,7 @@ static void close_session(import_view *v) {
   v->scanned_files = 0;
   v->offline = FALSE;
   v->skipped_tags = FALSE;
+  v->slow = MC_IMPORT_SLOW_NONE;
   update_banner(v);
 
   if (v->root) gtk_stack_set_visible_child_name(GTK_STACK(v->root), "start");
@@ -341,6 +344,19 @@ static void update_status(import_view *v) {
   else
     gtk_progress_bar_set_fraction(GTK_PROGRESS_BAR(v->progress),
                                   v->item_count ? (double)settled / v->item_count : 1.0);
+
+  /* Why it's taking a while: MusicBrainz slow to answer, busy, or failing (and retried). Not
+   * once matching's over, nor while offline, which the banner says. */
+  const char *slow = NULL;
+  switch (v->slow) {
+    case MC_IMPORT_SLOW_RESPONSES: slow = mc_str(MC_STR_IMPORT_SLOW_RESPONSES); break;
+    case MC_IMPORT_SLOW_BUSY: slow = mc_str(MC_STR_IMPORT_SLOW_BUSY); break;
+    case MC_IMPORT_SLOW_FAILING: slow = mc_str(MC_STR_IMPORT_SLOW_FAILING); break;
+    case MC_IMPORT_SLOW_NONE: break;
+  }
+  gboolean show = slow && v->states && !v->idle && !v->offline && !v->skipped_tags;
+  if (show) gtk_label_set_text(GTK_LABEL(v->slow_label), slow);
+  gtk_widget_set_visible(v->slow_label, show);
 }
 
 static void set_group(import_view *v, int idx, int group) {
@@ -472,6 +488,9 @@ static void on_event(import_view *v, mc_import_event ev, int arg) {
         v->rev->edit.active = FALSE; /* and so was a file removed or put back */
         review_load(v->rev);
       }
+      break;
+    case MC_IMPORT_EV_SLOW:
+      v->slow = (mc_import_slow)arg;
       break;
     case MC_IMPORT_EV_OFFLINE:
       v->offline = arg != 0;
@@ -1642,6 +1661,12 @@ GtkWidget *import_view_new(mc_library *lib, const import_view_callbacks *cb) {
   gtk_box_append(GTK_BOX(top), v->status);
   gtk_box_append(GTK_BOX(top), done);
   v->progress = gtk_progress_bar_new();
+  v->slow_label = gtk_label_new(NULL);
+  gtk_label_set_xalign(GTK_LABEL(v->slow_label), 0);
+  gtk_label_set_wrap(GTK_LABEL(v->slow_label), TRUE);
+  gtk_widget_add_css_class(v->slow_label, "caption");
+  gtk_widget_add_css_class(v->slow_label, "dim-label");
+  gtk_widget_set_visible(v->slow_label, FALSE);
 
   GtkWidget *head = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
   gtk_widget_set_margin_start(head, 12); /* lines up with the groups below */
@@ -1649,6 +1674,7 @@ GtkWidget *import_view_new(mc_library *lib, const import_view_callbacks *cb) {
   gtk_widget_set_margin_top(head, 12);
   gtk_box_append(GTK_BOX(head), top);
   gtk_box_append(GTK_BOX(head), v->progress);
+  gtk_box_append(GTK_BOX(head), v->slow_label);
   GtkWidget *clamp = adw_clamp_new();
   adw_clamp_set_maximum_size(ADW_CLAMP(clamp), 600); /* AdwPreferencesPage's width */
   adw_clamp_set_child(ADW_CLAMP(clamp), head);

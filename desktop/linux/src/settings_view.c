@@ -859,7 +859,8 @@ void settings_view_present(GtkWidget *parent, const char *settings_dir,
   adw_preferences_page_add(ADW_PREFERENCES_PAGE(page), ADW_PREFERENCES_GROUP(group));
   if (s->has_sync) adw_preferences_page_add(ADW_PREFERENCES_PAGE(page), ADW_PREFERENCES_GROUP(build_sync_group(s)));
   adw_preferences_page_add(ADW_PREFERENCES_PAGE(page), ADW_PREFERENCES_GROUP(build_scrobble_group(s)));
-  adw_preferences_page_add(ADW_PREFERENCES_PAGE(page), ADW_PREFERENCES_GROUP(testing_view_group(s->user)));
+  /* Stress libraries and the profiler: not in the published build (KITHSONG_TESTING_TOOLS). */
+  if (KITHSONG_TESTING_TOOLS) adw_preferences_page_add(ADW_PREFERENCES_PAGE(page), ADW_PREFERENCES_GROUP(testing_view_group(s->user)));
   if (s->reset) adw_preferences_page_add(ADW_PREFERENCES_PAGE(page), ADW_PREFERENCES_GROUP(build_reset_group(s)));
 
   s->dialog = GTK_WIDGET(adw_preferences_dialog_new());

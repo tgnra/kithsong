@@ -275,7 +275,10 @@ fun ProfileSection(device: SyncDevice, isSelf: Boolean, syncer: Syncer) {
         ListItem(
             headlineContent = { Text(stringResource(R.string.choose_what_to_sync)) },
             colors = itemColors(editable),
-            supportingContent = if (profile.syncAll) null else { { Text(selectionText(profile.items)) } },
+            // With everything synced, the picker is for leaving things off: it says what is.
+            supportingContent = {
+                Text(if (profile.syncAll) exclusionText(profile.removed) else selectionText(profile.items))
+            },
             modifier = Modifier.clickable(enabled = editable) { picking = true },
         )
 
@@ -658,6 +661,22 @@ private fun choiceDetail(choice: ProfileChoice): String? = when {
 /** "3 albums, 1 playlist selected", or that nothing is. */
 @Composable
 private fun selectionText(items: List<ProfileItem>): String {
+    val counts = countsText(items)
+    return if (counts == null) stringResource(R.string.nothing_selected)
+    else stringResource(R.string.count_selected, counts)
+}
+
+/** With Sync everything on: what's left off the device ("Everything except 3 albums"). */
+@Composable
+private fun exclusionText(removed: List<ProfileItem>): String {
+    val counts = countsText(removed)
+    return if (counts == null) stringResource(R.string.sync_all_untick)
+    else stringResource(R.string.sync_all_except, counts)
+}
+
+/** "3 albums, 1 playlist", or null for none. */
+@Composable
+private fun countsText(items: List<ProfileItem>): String? {
     val counts = ProfileItemKind.entries.mapNotNull { kind ->
         val n = items.count { it.kind == kind }
         if (n == 0) return@mapNotNull null
@@ -669,8 +688,7 @@ private fun selectionText(items: List<ProfileItem>): String {
         }
         pluralStringResource(plural, n, n)
     }
-    return if (counts.isEmpty()) stringResource(R.string.nothing_selected)
-    else stringResource(R.string.count_selected, counts.joinToString(stringResource(R.string.import_list_separator)))
+    return if (counts.isEmpty()) null else counts.joinToString(stringResource(R.string.import_list_separator))
 }
 
 /** "Original files" for 0 kbps, else "Opus 128 kbps". */

@@ -18,7 +18,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -35,6 +37,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
@@ -43,6 +46,7 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -165,6 +169,41 @@ fun pillState(status: SyncStatus): PillState {
         transcoding = status.transcoding,
         pace = pillPace(sessions),
     )
+}
+
+/**
+ * How far the sessions running have come, as the pill's bar shows it: 0 before any files are
+ * counted, null while none runs.
+ */
+fun syncProgress(status: SyncStatus): Float? = (pillState(status) as? PillState.Syncing)?.let { it.fraction ?: 0f }
+
+/**
+ * The sync icon, or while syncing ([progress] isn't null) a ring of how far it has come in its
+ * place, the icon's size, so what's around it doesn't move.
+ */
+@Composable
+fun SyncIcon(
+    progress: Float?,
+    contentDescription: String?,
+    modifier: Modifier = Modifier,
+    tint: Color = LocalContentColor.current,
+) {
+    if (progress == null) Icon(Icons.Sync, contentDescription, modifier, tint)
+    else SyncRing(progress, contentDescription, modifier)
+}
+
+/** How far a sync has come ([progress], 0 to 1), as a ring the size of an icon. */
+@Composable
+fun SyncRing(progress: Float, contentDescription: String?, modifier: Modifier = Modifier) {
+    val shown by animateFloatAsState(progress, tween(300), label = "sync progress")
+    Box(modifier.size(24.dp), contentAlignment = Alignment.Center) {
+        CircularProgressIndicator(
+            progress = { shown },
+            strokeWidth = 2.5.dp,
+            modifier = Modifier.size(20.dp)
+                .then(if (contentDescription != null) Modifier.semantics { this.contentDescription = contentDescription } else Modifier),
+        )
+    }
 }
 
 /**

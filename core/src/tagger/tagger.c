@@ -154,6 +154,7 @@ struct mc_import {
   int skip_tagging; /* import as-is from now on */
   int offline;      /* MusicBrainz was unreachable at the last check */
   char offline_why[160]; /* why, in English (mb_reachable_why), or "" */
+  mc_import_slow slow;   /* why matching is slow (MC_IMPORT_EV_SLOW) */
   uint64_t next_probe_ms; /* while offline: when to check again */
   request *head, *tail;
   /* Item state, error, chosen and candidates are guarded by lock once items are published,
@@ -193,6 +194,16 @@ struct mc_import {
 
 static void emit(mc_import *imp, mc_import_event ev, int arg) {
   if (imp->callback) imp->callback(imp->user, ev, arg);
+}
+
+/* mb_call.slow for the session's lookups: reports a change in why they're slow. */
+static void set_slow(void *user, int why) {
+  mc_import *imp = user;
+  mc_mutex_lock(&imp->lock);
+  int changed = imp->slow != (mc_import_slow)why;
+  imp->slow = (mc_import_slow)why;
+  mc_mutex_unlock(&imp->lock);
+  if (changed) emit(imp, MC_IMPORT_EV_SLOW, why);
 }
 
 static int cancelled(mc_import *imp) {
@@ -639,6 +650,8 @@ typedef struct cand_list {
 static cand_list cand_list_for(mc_import *imp) {
   cand_list l = {0};
   l.call.cancel = &imp->http_cancel;
+  l.call.slow = set_slow;
+  l.call.slow_user = imp;
   return l;
 }
 
@@ -1173,7 +1186,7 @@ static int release_track_of(const mb_release *rel, const mb_track *want) {
 static int lookup_lone_release(mc_import *imp, const candidate *c, mb_release *full) {
   memset(full, 0, sizeof *full);
   if (!c->from_recording || !c->rel.id || c->rel.track_count != 1 || cancelled(imp)) return -1;
-  mb_call call = {&imp->http_cancel, ""};
+  mb_call call = {&imp->http_cancel, "", set_slow, imp};
   if (mb_lookup_release(c->rel.id, full, &call) != MC_OK) return -1;
   int i = release_track_of(full, &c->rel.tracks[0]);
   if (i < 0) mb_release_clear(full);
@@ -2120,6 +2133,7 @@ static void set_offline(mc_import *imp, int offline, const char *why) {
     if (imp->items[i].state == MC_IMPORT_REVIEW && imp->items[i].unreachable)
       push_request_locked(imp, REQ_RETRY, i);
   mc_mutex_unlock(&imp->lock);
+  if (offline) set_slow(imp, MC_IMPORT_SLOW_NONE); /* being offline says it instead */
   if (changed) emit(imp, MC_IMPORT_EV_OFFLINE, offline);
 }
 
@@ -3189,6 +3203,7 @@ static void import_thread(void *arg) {
   /* Albums whose other discs never came wait for the user last. */
   if (!cancelled(imp)) {
     release_held(imp, 1);
+    set_slow(imp, MC_IMPORT_SLOW_NONE); /* nothing's being looked up any more */
     emit(imp, MC_IMPORT_EV_IDLE, 0);
     settle(imp, lib);
   }
@@ -3205,6 +3220,7 @@ static void import_thread(void *arg) {
     int idle = !imp->head && !imp->cancel;
     mc_mutex_unlock(&imp->lock);
     if (idle) {
+      set_slow(imp, MC_IMPORT_SLOW_NONE);
       emit(imp, MC_IMPORT_EV_IDLE, 0);
       settle(imp, lib);
     }
@@ -3721,4 +3737,12 @@ int mc_import_offline(mc_import *imp) {
   int offline = imp->offline;
   mc_mutex_unlock(&imp->lock);
   return offline;
+}
+
+mc_import_slow mc_import_slow_reason(mc_import *imp) {
+  if (!imp) return MC_IMPORT_SLOW_NONE;
+  mc_mutex_lock(&imp->lock);
+  mc_import_slow slow = imp->slow;
+  mc_mutex_unlock(&imp->lock);
+  return slow;
 }

@@ -195,8 +195,21 @@ typedef enum mc_import_event {
   MC_IMPORT_EV_SCANNED,      /* arg: number of items; items can be read from now on */
   MC_IMPORT_EV_ITEM_CHANGED, /* arg: item index; its state or candidates changed */
   MC_IMPORT_EV_IDLE,         /* every item is matched and no work is queued */
-  MC_IMPORT_EV_OFFLINE       /* arg: 1 when MusicBrainz can't be reached, 0 when it can again */
+  MC_IMPORT_EV_OFFLINE,      /* arg: 1 when MusicBrainz can't be reached, 0 when it can again */
+  MC_IMPORT_EV_SLOW          /* arg: an mc_import_slow, why matching is taking longer than
+                              * usual; MC_IMPORT_SLOW_NONE once it no longer is */
 } mc_import_event;
+
+/* Why matching is slower than usual (MC_IMPORT_EV_SLOW, mc_import_slow_reason()): for the UI
+ * to say near the progress bar. MusicBrainz can still be reached; when it can't, that's
+ * MC_IMPORT_EV_OFFLINE instead. */
+typedef enum mc_import_slow {
+  MC_IMPORT_SLOW_NONE,
+  MC_IMPORT_SLOW_RESPONSES, /* a request has been waiting several seconds for an answer */
+  MC_IMPORT_SLOW_BUSY,      /* MusicBrainz is turning requests away (busy, or rate limiting):
+                             * they're tried again after a pause */
+  MC_IMPORT_SLOW_FAILING    /* requests fail (a dropped connection, a timeout): tried again */
+} mc_import_slow;
 
 typedef void (*mc_import_fn)(void *user, mc_import_event event, int arg);
 
@@ -367,6 +380,9 @@ mc_status mc_import_retry_unreachable(mc_import *imp);
 
 /* Whether the session last found MusicBrainz unreachable (see MC_IMPORT_EV_OFFLINE). */
 int mc_import_offline(mc_import *imp);
+
+/* Why matching is taking longer than usual right now (see MC_IMPORT_EV_SLOW). */
+mc_import_slow mc_import_slow_reason(mc_import *imp);
 
 /* The demo import, for the import page's store screenshots: see kithcore/demo.h. Here for
  * the types it takes. MC_DEMO_IMPORT_REVIEW is its item that needs a decision. */

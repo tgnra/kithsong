@@ -1234,13 +1234,16 @@ static void format_address(wchar_t *out, size_t cap, const char *host, unsigned 
   free(w);
 }
 
-/* For the About box: the library database's version, then where other devices reach this
- * PC (every address), or why sync is off; one per line. */
+/* For the About box: the sync protocol's version and the library database's, then where
+ * other devices reach this PC (every address), or why sync is off; one per line. */
 static void about_details(wchar_t *out, size_t cap) {
   wchar_t line[160];
   out[0] = 0;
+  mc_wformat(line, 160, mc_str(MC_STR_ABOUT_SYNC_PROTOCOL), MC_D(MC_DISCOVERY_VERSION));
+  wcsncat_s(out, cap, line, _TRUNCATE);
+  wcsncat_s(out, cap, L"\n", _TRUNCATE);
   if (g_app.lib) {
-    mc_wformat(line, 160, mc_str(MC_STR_WINDOWS_ABOUT_DB_VERSION), MC_D(mc_library_schema_version(g_app.lib)));
+    mc_wformat(line, 160, mc_str(MC_STR_ABOUT_DB_VERSION), MC_D(mc_library_schema_version(g_app.lib)));
     wcsncat_s(out, cap, line, _TRUNCATE);
     wcsncat_s(out, cap, L"\n", _TRUNCATE);
   }
@@ -2874,7 +2877,8 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show) {
   }
   log_file_start(g_app.config_dir); /* core's lines: after the reset, before sync's threads */
   /* As early as it can be known; the start itself comes from the system. */
-  mc_perf_set_enabled(mc_settings_bool(g_app.settings, MC_PERF_SETTING, 0) || mc_perf_env_enabled());
+  /* The saved setting only where Settings can turn it off again (KITHSONG_TESTING_TOOLS). */
+  mc_perf_set_enabled((KITHSONG_TESTING_TOOLS && mc_settings_bool(g_app.settings, MC_PERF_SETTING, 0)) || mc_perf_env_enabled());
   mc_perf_mark_at("main_entered", main_us);
   mc_perf_mark("settings_loaded");
   /* From a checkout there's no asking: a library in the temp folder, unless a test wants the

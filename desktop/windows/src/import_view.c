@@ -26,6 +26,7 @@ enum {
   ID_IMP_BANNER,
   ID_IMP_SKIP_TAGGING,
   ID_IMP_RETRY,
+  ID_IMP_SLOW,
 };
 
 enum { GROUP_REVIEW = 1, GROUP_ACTIVE, GROUP_DONE, GROUP_SKIPPED, GROUP_FAILED };
@@ -40,6 +41,7 @@ enum { COL_STATUS, COL_ARTIST, COL_ALBUM, COL_FILES, COL_MATCH, COL_CONFIDENCE, 
 typedef struct view {
   HWND parent;
   HWND drop, browse, status, progress, list, done;
+  HWND slow; /* under the progress bar: why matching is taking a while (slow_text) */
   HWND banner, skip_tagging, retry; /* the offline banner, and its buttons (children of it) */
   HFONT font;
   UINT dpi;
@@ -55,6 +57,8 @@ typedef struct view {
   BOOL *unreachable; /* by item: in review because MusicBrainz couldn't be reached */
   int unreachable_count;
   BOOL offline;      /* MusicBrainz can't be reached: show the banner */
+  mc_import_slow slow_reason; /* why matching is slow (MC_IMPORT_EV_SLOW) */
+  BOOL slow_shown;   /* the line under the progress bar is laid out */
   BOOL skipped_tags; /* the banner's button was used; it stays hidden from then on */
   BOOL long_paths_told; /* the session's long-path hint was shown */
 
@@ -342,6 +346,8 @@ static void close_session(void) {
   g_view.item_count = 0;
   g_view.scanned_files = 0;
   g_view.offline = FALSE;
+  g_view.slow_reason = MC_IMPORT_SLOW_NONE;
+  g_view.slow_shown = FALSE;
   g_view.skipped_tags = FALSE;
   g_view.long_paths_told = FALSE;
   SendMessageW(g_view.list, LVM_DELETEALLITEMS, 0, 0);
@@ -352,6 +358,20 @@ static void close_session(void) {
 static const char *count_text(char *buf, size_t n, enum mc_str_id id, int count) {
   mc_format(buf, n, mc_str_plural(id, count), MC_D(count));
   return buf;
+}
+
+/* What the line under the progress bar says: why it's taking a while (MusicBrainz slow to
+ * answer, busy, or failing and retried), or NULL for no line. Not once matching's over, nor
+ * while offline, which the banner says. */
+static const char *slow_text(void) {
+  if (!g_view.imp || !g_view.states || g_view.idle || g_view.offline || g_view.skipped_tags) return NULL;
+  switch (g_view.slow_reason) {
+    case MC_IMPORT_SLOW_RESPONSES: return mc_str(MC_STR_IMPORT_SLOW_RESPONSES);
+    case MC_IMPORT_SLOW_BUSY: return mc_str(MC_STR_IMPORT_SLOW_BUSY);
+    case MC_IMPORT_SLOW_FAILING: return mc_str(MC_STR_IMPORT_SLOW_FAILING);
+    case MC_IMPORT_SLOW_NONE: break;
+  }
+  return NULL;
 }
 
 static void update_status(void) {
@@ -386,6 +406,13 @@ static void update_status(void) {
   SetWindowTextW(g_view.status, text);
   SendMessageW(g_view.progress, PBM_SETRANGE32, 0, g_view.item_count ? g_view.item_count : 1);
   SendMessageW(g_view.progress, PBM_SETPOS, (WPARAM)settled, 0);
+
+  const char *slow = slow_text();
+  if (slow) {
+    wstr_from_utf8(text, 512, slow);
+    SetWindowTextW(g_view.slow, text);
+  }
+  if (g_view.shown && !slow != !g_view.slow_shown) SendMessageW(g_view.parent, WM_APP_IMPORT_SESSION, TRUE, 0); /* relayout: line in or out */
 }
 
 static void refresh_row(int idx) {
@@ -1467,6 +1494,9 @@ void import_view_on_event(WPARAM wp, LPARAM lp) {
       update_status();
       tell_long_paths(); /* modal: after the status says the import is done */
       break;
+    case MC_IMPORT_EV_SLOW:
+      g_view.slow_reason = (mc_import_slow)arg;
+      break; /* update_status below shows it */
     case MC_IMPORT_EV_OFFLINE:
       if (g_view.offline != (arg != 0)) {
         g_view.offline = arg != 0;
@@ -1528,6 +1558,7 @@ void import_view_create(HWND parent, mc_library *lib) {
   g_view.browse = child(WC_BUTTONW, mc_wstr_mnemonic(MC_STR_IMPORT_CHOOSE_FOLDERS), BS_PUSHBUTTON, ID_IMP_BROWSE);
   g_view.status = child(WC_STATICW, NULL, SS_LEFT | SS_NOPREFIX | SS_ENDELLIPSIS, ID_IMP_STATUS);
   g_view.progress = child(PROGRESS_CLASSW, NULL, 0, ID_IMP_PROGRESS);
+  g_view.slow = child(WC_STATICW, NULL, SS_LEFT | SS_NOPREFIX | SS_ENDELLIPSIS, ID_IMP_SLOW);
   g_view.done = child(WC_BUTTONW, mc_wstr_mnemonic(MC_STR_DONE), BS_PUSHBUTTON, ID_IMP_DONE);
   g_view.banner = child(L"kithsong_banner", NULL, WS_CLIPCHILDREN, ID_IMP_BANNER);
   g_view.skip_tagging = CreateWindowExW(0, WC_BUTTONW, mc_wstr_mnemonic(MC_STR_IMPORT_SKIP_TAGGING),
@@ -1567,7 +1598,7 @@ void import_view_set_library(mc_library *lib) {
 
 void import_view_set_font(HFONT font) {
   g_view.font = font;
-  HWND controls[] = {g_view.browse, g_view.status, g_view.done, g_view.list, g_view.skip_tagging, g_view.retry};
+  HWND controls[] = {g_view.browse, g_view.status, g_view.slow, g_view.done, g_view.list, g_view.skip_tagging, g_view.retry};
   for (size_t i = 0; i < sizeof controls / sizeof controls[0]; i++)
     SendMessageW(controls[i], WM_SETFONT, (WPARAM)font, TRUE);
   InvalidateRect(g_view.drop, NULL, TRUE);
@@ -1576,7 +1607,7 @@ void import_view_set_font(HFONT font) {
 void import_view_show(BOOL show) {
   g_view.shown = show;
   if (!show) {
-    HWND all[] = {g_view.drop, g_view.browse, g_view.status, g_view.progress,
+    HWND all[] = {g_view.drop, g_view.browse, g_view.status, g_view.progress, g_view.slow,
                   g_view.done, g_view.list, g_view.banner};
     for (size_t i = 0; i < sizeof all / sizeof all[0]; i++) ShowWindow(all[i], SW_HIDE);
   }
@@ -1596,6 +1627,8 @@ void import_view_layout(int x, int y, int w, int h, UINT dpi) {
   ShowWindow(g_view.browse, session ? SW_HIDE : SW_SHOW);
   ShowWindow(g_view.status, session ? SW_SHOW : SW_HIDE);
   ShowWindow(g_view.progress, session ? SW_SHOW : SW_HIDE);
+  g_view.slow_shown = session && slow_text() != NULL;
+  ShowWindow(g_view.slow, g_view.slow_shown ? SW_SHOW : SW_HIDE);
   ShowWindow(g_view.done, session ? SW_SHOW : SW_HIDE);
   ShowWindow(g_view.list, session ? SW_SHOW : SW_HIDE);
   ShowWindow(g_view.banner, banner ? SW_SHOW : SW_HIDE);
@@ -1612,6 +1645,10 @@ void import_view_layout(int x, int y, int w, int h, UINT dpi) {
   MoveWindow(g_view.status, x + pad, y + pad + (btn_h - S(18)) / 2, w - 3 * pad - btn_w, S(18), TRUE);
   MoveWindow(g_view.progress, x + pad, y + pad + btn_h + S(8), w - 2 * pad, S(6), TRUE);
   int list_y = y + pad + btn_h + S(22);
+  if (g_view.slow_shown) {
+    MoveWindow(g_view.slow, x + pad, list_y - S(4), w - 2 * pad, S(18), TRUE);
+    list_y += S(20);
+  }
   if (banner) {
     /* Offline: a banner across the top of the list, its buttons at the right; Retry only
      * while there are items to retry. */

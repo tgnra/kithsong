@@ -10,6 +10,9 @@ object NativeCore {
 
     @JvmStatic external fun version(): String
 
+    /** The sync protocol's version (MC_DISCOVERY_VERSION): devices sync when theirs agree. */
+    @JvmStatic external fun syncProtocolVersion(): Int
+
     /** mc_init(): process-wide setup for the network stack. Call once, before anything else. */
     @JvmStatic external fun init(): Int
 

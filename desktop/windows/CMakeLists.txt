@@ -69,7 +69,8 @@ set_property(SOURCE "${CMAKE_CURRENT_BINARY_DIR}/version.rc" APPEND PROPERTY
 # yyjson for the smart list editor, which reads and writes rules (smart_editor.c).
 target_link_libraries(kithsong PRIVATE kithcore mc_yyjson comctl32 comdlg32 ole32 oleaut32 uuid iphlpapi shell32 windowscodecs dwmapi uxtheme runtimeobject shcore shlwapi uiautomationcore oleacc)
 target_compile_definitions(kithsong PRIVATE
-  UNICODE _UNICODE WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00 WINVER=0x0A00)
+  UNICODE _UNICODE WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00 WINVER=0x0A00
+  KITHSONG_TESTING_TOOLS=$<BOOL:${KITHSONG_TESTING_TOOLS}>)
 kithsong_warnings(kithsong)
 
 # Self-contained exe: no C++ runtime DLLs next to it.

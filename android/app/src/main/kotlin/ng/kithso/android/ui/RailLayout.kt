@@ -97,7 +97,7 @@ internal fun railHeight(fontScale: Float): Dp {
  * page. It shares the phone's back stack, as [TabletLayout] does, and the players, editors,
  * menus and dialogs over it are [App]'s.
  *
- * [dock] is the phone's mini player or sync pill, if it's showing, which goes at the bottom of
+ * [dock] is the phone's mini player, sync pill or About card, which goes at the bottom of
  * the content, clear of the rail; [bottomPadding] keeps pages' ends clear of it. There's no
  * drag and drop here: long presses open menus, as on the phone. [covered]: the player or an
  * editor is over this, which then has neither back nor TalkBack.
@@ -119,12 +119,13 @@ internal fun RailLayout(
     importRunning: Boolean,
     binDot: Boolean,
     offerDot: Boolean,
+    syncProgress: Float?,
     banner: (@Composable (Modifier) -> Unit)?,
     covered: Boolean,
     bottomPadding: Dp,
     onOpen: (CollectionRef) -> Unit,
     pageContent: PageContent,
-    dock: (@Composable (Modifier) -> Unit)?,
+    dock: @Composable (Modifier) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
@@ -132,7 +133,7 @@ internal fun RailLayout(
     val root = open.firstOrNull()?.takeIf { it.page.isSidebarPage() }
     val top = nav.top
     val focus = rememberTabletFocus(covered)
-    SideEffect { focus.end = if (dock != null) focus.dock else null }
+    SideEffect { focus.end = focus.dock }
     val clear = { stack: BackStack<Page> -> stack.removeAll { it != Page.Player } }
     val openFromBase: (CollectionRef) -> Unit = { ref ->
         updateNav { stack -> stack.removeAll { it is Page.Collection } }
@@ -147,6 +148,7 @@ internal fun RailLayout(
                     root?.page,
                     binDot,
                     offerDot,
+                    syncProgress,
                     importPickers,
                     importRunning,
                     onSection = { picked ->
@@ -166,7 +168,7 @@ internal fun RailLayout(
                 pageTop = WindowInsets.statusBars,
             )
         }
-        dock?.invoke(
+        dock(
             Modifier
                 .align(Alignment.BottomCenter)
                 .padding(start = RailWidth)
@@ -198,6 +200,7 @@ private fun Rail(
     page: Page?,
     binDot: Boolean,
     offerDot: Boolean,
+    syncProgress: Float?,
     importPickers: ImportPickers,
     importRunning: Boolean,
     onSection: (TabletSection) -> Unit,
@@ -227,6 +230,7 @@ private fun Rail(
             page == Page.Sync,
             badge = binDot || offerDot,
             badgeDescription = stringResource(if (binDot) R.string.sync_bin_waiting else R.string.sync_offer_title_tablet),
+            progress = syncProgress,
         ) { onPage(Page.Sync) }
         RailImport(importPickers, importRunning)
         RailItem(R.string.settings, Icons.Settings, page == Page.Settings) { onPage(Page.Settings) }
@@ -235,7 +239,8 @@ private fun Rail(
 
 /**
  * One of the rail's items, with [badge]'s dot on its icon, which [badgeDescription] says. With
- * [busy], a spinner takes the icon's place, which [busyDescription] says. A list's item to the
+ * [busy], a spinner takes the icon's place, which [busyDescription] says, and with [progress] a
+ * ring of how far a sync has come. A list's item to the
  * keyboard ([listItemKeys]).
  */
 @Composable
@@ -247,13 +252,18 @@ private fun RailItem(
     badgeDescription: String? = null,
     busy: Boolean = false,
     busyDescription: String? = null,
+    progress: Float? = null,
     onClick: () -> Unit,
 ) {
     NavigationRailItem(
         selected = selected,
         onClick = onClick,
         icon = {
-            if (busy) {
+            if (progress != null) {
+                BadgedBox(badge = { if (badge) Badge() }) {
+                    SyncRing(progress, contentDescription = if (badge) badgeDescription else null)
+                }
+            } else if (busy) {
                 CircularProgressIndicator(
                     Modifier.size(20.dp).semantics { busyDescription?.let { contentDescription = it } },
                     strokeWidth = 2.dp,

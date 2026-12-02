@@ -36,6 +36,7 @@ import ng.kithso.android.importer.ImportSource
 import ng.kithso.android.importer.Importer
 import ng.kithso.android.importer.detail
 import ng.kithso.android.importer.title
+import ng.kithso.core.CoreImport
 
 /** Opens the system's pickers for an import; see [rememberImportPickers]. */
 @Stable
@@ -144,6 +145,21 @@ fun ImportCard(progress: ImportProgress, importer: Importer, onReview: () -> Uni
                 ImportProgress.Phase.Matching ->
                     LinearProgressIndicator(progress = { progress.settled.toFloat() / progress.items.coerceAtLeast(1) }, modifier = bar)
                 else -> Unit
+            }
+            // Why it's taking a while: MusicBrainz slow to answer, busy, or failing (retried).
+            val slow = when (progress.slow) {
+                CoreImport.Slow.None -> null
+                CoreImport.Slow.Responses -> R.string.import_slow_responses
+                CoreImport.Slow.Busy -> R.string.import_slow_busy
+                CoreImport.Slow.Failing -> R.string.import_slow_failing
+            }
+            if (slow != null && progress.phase == ImportProgress.Phase.Matching && !progress.offline) {
+                Text(
+                    stringResource(slow),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 6.dp, end = 8.dp).semantics { liveRegion = LiveRegionMode.Polite },
+                )
             }
             if (progress.offline || progress.unreachable > 0) {
                 Text(

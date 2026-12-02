@@ -51,6 +51,16 @@ if(NOT KITHSONG_BUILD_NUMBER MATCHES "^[0-9]+$" OR KITHSONG_BUILD_NUMBER GREATER
   message(FATAL_ERROR "KITHSONG_BUILD_NUMBER must be a whole number from 0 to 65535, not '${KITHSONG_BUILD_NUMBER}'")
 endif()
 
+# Settings' Testing section on the desktops: stress test libraries, the profiler and the scroll
+# test. Left out of Release builds, the ones that are published; -DKITHSONG_TESTING_TOOLS=ON puts
+# it back in one (cached, so changing the build type of a configured folder leaves it as it was).
+if(CMAKE_BUILD_TYPE STREQUAL "Release")
+  set(_default_testing OFF)
+else()
+  set(_default_testing ON)
+endif()
+option(KITHSONG_TESTING_TOOLS "Settings' Testing section: stress libraries, the profiler" ${_default_testing})
+
 # Visual Studio's debugger reads only CodeView, from a .pdb, and clang writes DWARF for MinGW
 # targets. This writes both: the DWARF stays in each exe for GDB and LLDB, and lld writes a
 # .pdb beside it. Only the windows-*-vs presets turn it on: the .pdbs about double the size of a
