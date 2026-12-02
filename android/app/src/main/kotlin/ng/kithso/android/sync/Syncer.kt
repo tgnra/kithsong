@@ -278,8 +278,11 @@ open class Syncer(
     private val nothingToDoFlow = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
 
     /**
-     * A press of Sync now with every member found nothing to do: each member it asked answered,
-     * and none of the sessions failed or did anything (files, rows, covers). The pill shakes.
+     * A press of Sync now with every member found nothing to do: each member it tried has
+     * answered or turned out to be away, and none of the sessions failed or did anything
+     * (files, rows, covers). The pill shakes. It waits for them all, so a member shown as
+     * offline that turns out to be there (as just back from the background, before discovery
+     * has caught up) syncs rather than the pill shaking first.
      */
     open val nothingToDo: SharedFlow<Unit> = nothingToDoFlow
 
@@ -301,8 +304,10 @@ open class Syncer(
     // Members that refused a press of Sync as busy, tried once more since. Only touched on [thread].
     private val busyRetried = HashSet<String>()
 
-    // The press of Sync now with every member waiting to be answered: the members it asked that
-    // haven't, and whether any session so far failed or changed something. Only touched on [thread].
+    // The press of Sync now with every member waiting to be answered: the members it tried
+    // (every one, as the core tries those shown offline too) that haven't answered or turned
+    // out to be away, and whether any session so far failed or changed something. Only touched
+    // on [thread].
     private var pressWaiting = emptySet<String>()
     private var pressDidSomething = false
 
@@ -528,7 +533,7 @@ open class Syncer(
         update { copy(cancelled = false) }
         sync.syncNow(uid)
         if (uid == null) {
-            pressWaiting = state.value.members.filter { it.online }.map { it.uid }.toSet()
+            pressWaiting = state.value.members.map { it.uid }.toSet()
             pressDidSomething = false
         }
         refreshLists(sync)
@@ -931,6 +936,12 @@ open class Syncer(
                         "${event.filesSent} out, ${event.filesDeleted} deleted, ${event.filesMissing} missing, " +
                         "${event.filesCorrupt} corrupt, ${event.coversReceived} covers in",
                 )
+                // A member the press tried though it was shown offline: it was there after all.
+                // The core doesn't show such a session as asked for, so it's counted here.
+                if (!event.user && event.uid in pressWaiting) {
+                    val answered = event.connected || event.status == CoreSync.ERR_VERSION
+                    pressAnswered(event.uid, answered && (event.status != 0 || event.didSomething))
+                }
                 // An automatic attempt the member never properly answered: nothing was shown
                 // for it, so its failure isn't either.
                 if (!event.user && !event.connected) return
@@ -951,9 +962,7 @@ open class Syncer(
                 }
                 if (event.status != CoreSync.ERR_LOCKED) busyRetried -= event.uid
                 if (event.user && event.uid in pressWaiting) {
-                    pressWaiting = pressWaiting - event.uid
-                    pressDidSomething = pressDidSomething || event.status != 0 || event.didSomething
-                    if (pressWaiting.isEmpty() && !pressDidSomething) nothingToDoFlow.tryEmit(Unit)
+                    pressAnswered(event.uid, event.status != 0 || event.didSomething)
                 }
                 update {
                     copy(
@@ -979,10 +988,22 @@ open class Syncer(
         stopIfIdle()
     }
 
+    // On [thread]. Member [uid] has answered the press of Sync now, or turned out to be away;
+    // once all have, the pill shakes if none of them did anything.
+    private fun pressAnswered(uid: String, didSomething: Boolean) {
+        pressWaiting = pressWaiting - uid
+        pressDidSomething = pressDidSomething || didSomething
+        if (pressWaiting.isEmpty() && !pressDidSomething) nothingToDoFlow.tryEmit(Unit)
+    }
+
     // On [thread]. Tracks a session's progress; true if the session just started or ended,
     // so the lists should be read again. Most events are a file further on, so they don't.
     private fun onProgress(event: CoreSync.Event.Progress): Boolean {
         val before = state.value.sessions[event.uid]
+        // An attempt that reached no one ends here, with no SyncDone: the member is away.
+        if (event.phase == CoreSync.Phase.Done && !event.connected && event.uid in pressWaiting) {
+            pressAnswered(event.uid, didSomething = false)
+        }
         if (event.phase == CoreSync.Phase.Done) {
             update { copy(sessions = sessions - event.uid) }
             // Nothing to read again after an attempt that was never shown.

@@ -895,6 +895,13 @@ static unsigned do_command(mc_player *p) {
   if (!seek) kept |= log_end(p, p->cmd_end);
   events |= kept;
   close_source(p);
+  /* None of the old buffer is heard from here: the callback stops at the cut until flush().
+   * Opening the new item comes first and drops the lock, and a cold file (the app just back
+   * from being suspended) can take long enough for the old item to be heard playing on.
+   * Every way out of here flushes, or leaves the command posted for the next go, which does. */
+  ma_spinlock_lock(&p->spin);
+  p->cut = p->played;
+  ma_spinlock_unlock(&p->spin);
 
   if (p->cmd == CMD_STOP) {
     p->cmd = CMD_NONE;

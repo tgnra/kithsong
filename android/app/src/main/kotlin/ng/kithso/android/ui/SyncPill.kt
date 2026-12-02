@@ -113,10 +113,12 @@ sealed interface PillReason {
     /** Cancelled here or by the other device, and nothing has synced since. */
     data object Cancelled : PillReason
 
-    /** No other member can be seen: [name] is the only one's, null for several. */
-    data class Offline(val name: String?) : PillReason {
-        override val blocking get() = true
-    }
+    /**
+     * No other member can be seen: [name] is the only one's, null for several. Not blocking:
+     * what's seen may be out of date (just back from the background, say), and a press tries
+     * them all, so the pill shakes only once none answered ([Syncer.nothingToDo]).
+     */
+    data class Offline(val name: String?) : PillReason
 
     /** The last session with [name] failed with [status] (a CoreSync status). */
     data class Failed(val name: String, val status: Int) : PillReason
@@ -183,8 +185,9 @@ fun pillPace(sessions: Collection<SyncProgress>): String = sessions.singleOrNull
  * the sidebar's on a tablet.
  *
  * Sync now always answers a press: its icon turns once when the press goes ahead, and the
- * pill shakes when it can't get anywhere (sync off, not on Wi-Fi, no device online), with
- * why under the summary, or once the sessions it started found nothing to do ([nothingToDo]).
+ * pill shakes when it can't get anywhere (sync off, not on Wi-Fi), with why under the summary,
+ * or once every member it tried has answered or turned out to be away and none had anything to
+ * do ([nothingToDo]).
  */
 @Composable
 fun SyncPillContent(

@@ -101,8 +101,9 @@ class SyncPillTest {
     fun theOnlyMemberOfflineIsNamed() {
         val state = pillState(group.copy(members = listOf(member.copy(online = false)))) as PillState.Idle
         assertEquals(PillReason.Offline("Desk"), state.reason)
-        assertTrue(state.blocked)
-        assertTrue(state.canSync) // the press still goes to the core, which may reach it anyway
+        // The press goes to the core, which may reach it anyway: it shakes only if it doesn't.
+        assertFalse(state.blocked)
+        assertTrue(state.canSync)
     }
 
     @Test
