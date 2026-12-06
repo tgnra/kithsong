@@ -37,7 +37,6 @@ class CastRenderer(surface: Surface, private val width: Int, private val height:
     private val colors = fromColors.copyOf()
     private val toColors = fromColors.copyOf()
     private val glowData = FloatArray(GLOWS * 4)
-    private var frame = 0
 
     init {
         try {
@@ -92,9 +91,9 @@ class CastRenderer(surface: Surface, private val width: Int, private val height:
 
     /**
      * Draws a frame that's [seconds] after the last, at [us] in the stream. It may wait for the
-     * encoder. A [still] one is the same as the last, if [glows] are and no fade is under way.
+     * encoder. It's the same as the last if [glows] are and no fade is under way.
      */
-    fun draw(glows: List<Glow>, seconds: Float, us: Long, still: Boolean) {
+    fun draw(glows: List<Glow>, seconds: Float, us: Long) {
         fade = (fade + seconds / FADE_S).coerceAtMost(1f)
         val eased = fade * fade * (3 - 2 * fade)
         for (i in colors.indices) colors[i] = fromColors[i] + (toColors[i] - fromColors[i]) * eased
@@ -112,7 +111,6 @@ class CastRenderer(surface: Surface, private val width: Int, private val height:
         GLES20.glUniform4fv(uniform("glows"), GLOWS, glowData, 0)
         GLES20.glUniform3fv(uniform("colors"), GLOWS, colors, 0)
         GLES20.glUniform1f(uniform("fade"), eased)
-        GLES20.glUniform1f(uniform("grain"), ((if (still) frame else frame++) % 64).toFloat())
         for (i in 0..1) {
             GLES20.glActiveTexture(GLES20.GL_TEXTURE0 + i)
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, textures[if (i == 0) 1 - front else front])
@@ -189,8 +187,10 @@ class CastRenderer(surface: Surface, private val width: Int, private val height:
         """
 
         // As ArtBackdrop draws: each glow over the last, from its strength at the centre straight
-        // down to nothing. A grain of about a step of colour, new each frame, keeps the encoder
-        // from turning so soft a gradient into bands.
+        // down to nothing. A grain of about a step of colour keeps the encoder from turning so
+        // soft a gradient into bands. It's the same in every frame, so from one frame to the next
+        // it cancels out, and the encoder spends next to nothing on it: grain new each frame
+        // can't be predicted, and took most of the bits.
         const val FRAGMENT = """
             #ifdef GL_FRAGMENT_PRECISION_HIGH
             precision highp float;
@@ -205,7 +205,6 @@ class CastRenderer(surface: Surface, private val width: Int, private val height:
             uniform sampler2D before;
             uniform sampler2D card;
             uniform float fade;
-            uniform float grain;
 
             float noise(vec2 p) {
                 return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
@@ -218,7 +217,7 @@ class CastRenderer(surface: Surface, private val width: Int, private val height:
                     float a = clamp(1.0 - distance(p, glows[i].xy) / glows[i].z, 0.0, 1.0) * glows[i].w;
                     c = mix(c, colors[i], a);
                 }
-                c += (noise(p + grain * 5.588238) + noise(p + 47.0 + grain * 3.1) - 1.0) / 255.0;
+                c += (noise(p) + noise(p + 47.0) - 1.0) / 255.0;
                 vec4 over = mix(texture2D(before, at), texture2D(card, at), fade);
                 gl_FragColor = vec4(c * (1.0 - over.a) + over.rgb, 1.0);
             }

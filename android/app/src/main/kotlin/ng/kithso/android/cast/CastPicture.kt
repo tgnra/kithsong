@@ -1,7 +1,6 @@
 package ng.kithso.android.cast
 
 import android.content.Context
-import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapShader
 import android.graphics.Canvas
@@ -33,7 +32,7 @@ class CastPicture(val card: Bitmap, val colors: IntArray)
 
 /**
  * The picture for [track], or for none, at [width] by [height] (16:9): its art, with its title,
- * artist and album beside it, and the Kithsong wordmark at the top right, all on clear. It's in the
+ * artist and album beside it, and the Kithsong logo at the top right, all on clear. It's in the
  * dark theme's colours, whatever the phone's, as it's on a TV.
  */
 suspend fun castPicture(context: Context, track: Track?, width: Int, height: Int): CastPicture {
@@ -52,7 +51,7 @@ private fun drawCard(context: Context, track: Track?, art: Bitmap?, width: Int, 
     val canvas = Canvas(card)
     canvas.scale(scale, scale)
     val w = width / scale
-    drawWordmark(context, canvas, w)
+    drawLogo(context, canvas, w)
     if (track == null) return card
     val top = (1080f - ART) / 2
     if (art != null) {
@@ -87,15 +86,11 @@ private fun drawCard(context: Context, track: Track?, art: Bitmap?, width: Int, 
     return card
 }
 
-// The dark theme's, whose name is light.
-private fun drawWordmark(context: Context, canvas: Canvas, w: Float) {
-    val config = Configuration(context.resources.configuration).apply {
-        uiMode = uiMode and Configuration.UI_MODE_NIGHT_MASK.inv() or Configuration.UI_MODE_NIGHT_YES
-    }
-    val mark = ContextCompat.getDrawable(context.createConfigurationContext(config), R.drawable.ic_wordmark) ?: return
-    val markWidth = WORDMARK * 352 / 100
-    val x = (w - MARGIN - markWidth).roundToInt()
-    mark.setBounds(x, WORDMARK_TOP, x + markWidth, WORDMARK_TOP + WORDMARK)
+// The wordmark's tile alone, which is the same in either theme.
+private fun drawLogo(context: Context, canvas: Canvas, w: Float) {
+    val mark = ContextCompat.getDrawable(context, R.drawable.ic_logo) ?: return
+    val x = (w - MARGIN - LOGO).roundToInt()
+    mark.setBounds(x, LOGO_TOP, x + LOGO, LOGO_TOP + LOGO)
     mark.draw(canvas)
 }
 
@@ -120,8 +115,8 @@ private const val CORNER = 28f
 private const val GAP = 88f
 private const val MARGIN = 96f
 private const val LINE_GAP = 18f
-private const val WORDMARK = 84
-private const val WORDMARK_TOP = 56
+private const val LOGO = 84
+private const val LOGO_TOP = 56
 
 private const val TEXT = 0xfff4eff4.toInt()
 private const val TEXT_QUIET = 0xffcac4d0.toInt()

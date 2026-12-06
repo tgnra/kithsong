@@ -301,7 +301,7 @@ class HlsStream private constructor(
             if ((segmentStart || resuming) && number > 0) {
                 video?.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) })
             }
-            renderer.draw(motion.glows, (number - lastDrawn) / FPS.toFloat(), us, still = level.frozen)
+            renderer.draw(motion.glows, (number - lastDrawn) / FPS.toFloat(), us)
             lastDrawn = number
             drain()
         }
@@ -416,7 +416,8 @@ class HlsStream private constructor(
 
     companion object {
         private const val TAG = "kithsong"
-        private const val FPS = 30
+        // The glows move slowly, and a beat's swell takes a few frames even at this.
+        private const val FPS = 15
         private const val SEGMENT_S = 2
         private const val SEGMENT_US = SEGMENT_S * 1_000_000L
         /** The picture's size, which a [CastPicture] is best made at. */
@@ -424,13 +425,13 @@ class HlsStream private constructor(
         const val HEIGHT = 720
         // What StreamRate picks from.
         private val LEVELS = listOf(
-            Level(1_200_000, 256_000),
             Level(600_000, 256_000),
+            Level(300_000, 256_000),
             Level(140_000, 128_000, frozen = true),
         )
         private const val FROZEN_FIRST_ASK = 300_000
         // Frames from one drawn to the next while it's frozen. Even unchanged, each takes a packet.
-        private const val FROZEN_EVERY = 6L
+        private const val FROZEN_EVERY = 3L
         private const val AAC_CODEC = "mp4a.40.2"
         private const val AAC_FRAMES = 1024
         private const val CHUNK_FRAMES = 4096
