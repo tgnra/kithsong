@@ -125,6 +125,10 @@ void app_open_album_group(app *a, const char *uid);
  * settings_view_choose_library() does. */
 gboolean app_open_library(app *a, const char *dir);
 
+/* Shows the Import page and starts importing paths there (import_view_start()): FALSE, after
+ * saying why, if it couldn't start. */
+gboolean app_import_paths(app *a, const char *const *paths, int count);
+
 /* Stress test libraries (kithcore/stress.h). Opens the one in dir and saves that, remembering
  * the library to go back to; and goes back to it. With no way back saved, Settings opens. */
 void app_open_stress(app *a, const char *dir);

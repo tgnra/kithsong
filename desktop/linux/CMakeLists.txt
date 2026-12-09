@@ -26,6 +26,7 @@ add_executable(kithsong
   src/device_dialog.c
   src/sync_view.c
   src/issue_dialog.c
+  src/tidy_prompt.c
   src/pair_dialog.c
   src/sync_bridge.c
   src/add_to_playlist.c

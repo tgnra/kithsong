@@ -5,6 +5,7 @@ import android.os.SystemClock
 import android.util.Log
 import ng.kithso.core.AlbumInfo
 import ng.kithso.core.ArtistInfo
+import ng.kithso.core.CoreArtistPhotos
 import ng.kithso.core.CoreImport
 import ng.kithso.core.CoreLibrary
 import ng.kithso.core.CorePlayer
@@ -70,6 +71,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -108,6 +110,11 @@ import kotlin.random.Random
  *
  * Edits ([PlaylistEditor], [SmartListEditor], [LibraryDeleter]) run on [core], each followed by
  * a [refresh].
+ *
+ * Artists' photos from Wikimedia Commons (kithcore's artist_photo.h) are kept in [photoDir]
+ * and shown in place of their album covers; while [fetchPhotos], the core fetches them in the
+ * background ([CoreArtistPhotos]), started by the first read and kicked by each one after, and
+ * each that comes puts the artists' pictures right ([refreshArtists]). Null [photoDir]: none.
  */
 class CoreLibrarySource(
     private val dir: File,
@@ -115,6 +122,8 @@ class CoreLibrarySource(
     coverDraftDir: File,
     private val prefs: SharedPreferences,
     private val scope: CoroutineScope,
+    private val photoDir: File? = null,
+    private val fetchPhotos: Boolean = false,
     private val unknownArtist: () -> String,
 ) : LibrarySource, PlaylistEditor, SmartListEditor, LibraryDeleter, RecentsEditor {
     private val core = Dispatchers.IO.limitedParallelism(1)
@@ -143,6 +152,9 @@ class CoreLibrarySource(
     @Volatile private var homeStale = true
     private val homeSeed = Random.nextInt()
     private var homePicks: HomePicks? = null // only touched on [core]
+
+    private var photos: CoreArtistPhotos? = null // only touched on [core]
+    @Volatile private var photosChanged: Job? = null // the [refreshArtists] waiting to run
 
     // The smart list editor's counts and previews, likewise ([SmartListEditor]).
     private val counting = Dispatchers.IO.limitedParallelism(1)
@@ -197,7 +209,55 @@ class CoreLibrarySource(
         }
         lookUpArt(contents.playlists.keys + contents.albumGroups.keys, ++artLookups)
         refreshHome()
+        startPhotos()
     }
+
+    // On [core]. Starts fetching artists' photos once the library's open, and after that
+    // tells the fetcher the library has changed.
+    private fun startPhotos() {
+        val dir = photoDir?.takeIf { fetchPhotos } ?: return
+        photos?.let {
+            it.kick()
+            return
+        }
+        val lib = lib ?: return
+        photos = try {
+            CoreArtistPhotos(lib, dir.path) { photoChanged() }
+        } catch (e: KithCoreException) {
+            Log.e(TAG, "Couldn't start fetching artists' photos", e)
+            null
+        }
+    }
+
+    // On the fetcher's thread: a photo came or went. Photos come a few seconds apart while
+    // there are many to fetch, so the artists are read again once at most every few seconds.
+    @Synchronized
+    private fun photoChanged() {
+        if (photosChanged?.isActive == true) return
+        photosChanged = scope.launch {
+            delay(PHOTO_REFRESH_MS)
+            refreshArtists()
+        }
+    }
+
+    // The artists' pictures again, from their photos or covers, without reading the rest.
+    private suspend fun refreshArtists() = withContext(core) {
+        val lib = open() ?: return@withContext
+        val covers = Covers()
+        val artists = try {
+            lib.artistsHere().map { info -> artistOf(info, covers) }.associateBy { it.uid }
+        } catch (e: KithCoreException) {
+            Log.e(TAG, "Couldn't read the artists", e)
+            return@withContext
+        }
+        if (artists == contents.artists) return@withContext
+        contents = contents.copy(artists = artists)
+        state.value = contents.library(recents())
+        homePicks?.let { homeState.value = home(it) }
+    }
+
+    private fun artistOf(info: ArtistInfo, covers: Covers) =
+        Artist(info.uid, info.name, info.albumCount, covers.artist(info), info.trackCount, info.sortName, info.creditOnly)
 
     /**
      * Reads the Home page's rows again, in the background, if something is collecting them, and
@@ -336,7 +396,9 @@ class CoreLibrarySource(
                     val albums = lib.artistAlbums(artist.uid).mapNotNull { contents.albums[it.uid] }
                     val singles = lib.artistSingles(artist.uid).here().map { covers.track(it) }
                     val tracks = lib.artistTracks(artist.uid).here().map { covers.track(it) }
-                    TrackList(artist.name, artist.art, tracks, albumCount = albums.size, albums = albums, singles = singles)
+                    val credit = photoDir?.let { CoreArtistPhotos.photo(lib, it.path, artist.uid) }
+                        ?.let { PhotoCredit(it.credit, it.sourceUrl) }
+                    TrackList(artist.name, artist.art, tracks, albumCount = albums.size, albums = albums, singles = singles, photoCredit = credit)
                 }
                 CollectionRef.Kind.Playlist -> contents.playlists[ref.uid]?.let { playlist ->
                     val tracks = if (ref.uid in contents.smart) {
@@ -919,11 +981,9 @@ class CoreLibrarySource(
             Album(info.uid, info.title, info.artist ?: unknownArtist(), info.year, covers.album(info), info.mix)
         }
 
-        // The core's artists with an album or track here, each with the picture the core picks
-        // for them (one of their albums' covers).
-        val artists = artistInfos.map { info ->
-            Artist(info.uid, info.name, info.albumCount, covers.artist(info), info.trackCount, info.sortName, info.creditOnly)
-        }
+        // The core's artists with an album or track here, each with their photo, or the
+        // picture the core picks for them (one of their albums' covers).
+        val artists = artistInfos.map { info -> artistOf(info, covers) }
 
         // Smart playlists sit among the others, and smart album groups among the manual ones.
         // Not those empty only here, which also keeps them out of Recents. Each shows the
@@ -1070,9 +1130,14 @@ class CoreLibrarySource(
             )
         }
 
-        /** An artist's picture: the cover in [ArtistInfo.coverDir], keyed by the artist. */
-        fun artist(info: ArtistInfo): ArtRef =
-            ref(info.uid, info.name, info.coverDir?.let { dir -> found.getOrPut(dir) { coverIn(dir) } })
+        /**
+         * An artist's picture, keyed by the artist: their photo ([photoDir]), else the cover in
+         * [ArtistInfo.coverDir]. On [core], which the library handle is.
+         */
+        fun artist(info: ArtistInfo): ArtRef {
+            val photo = photoDir?.let { dir -> lib?.let { CoreArtistPhotos.path(it, dir.path, info.uid) } }?.let(::File)
+            return ref(info.uid, info.name, photo ?: info.coverDir?.let { dir -> found.getOrPut(dir) { coverIn(dir) } })
+        }
 
         /** A found track's art: its album's, keyed by the album's title as a track's is. */
         fun found(album: Album): ArtRef = album.art.copy(uid = album.title, label = album.title)
@@ -1093,6 +1158,7 @@ class CoreLibrarySource(
         const val KEY_PLAYLIST_ART = "playlist_art"
         const val MAX_RECENTS = 40 // as many as a tablet's sidebar could fit
         const val SEARCH_LIMIT = 20 // of each kind, as the desktops show
+        const val PHOTO_REFRESH_MS = 3000L // the artists are read again at most this often as photos come
 
         fun artRef(uid: String, label: String, file: File?) = ArtRef(uid, label, file?.path, file?.lastModified() ?: 0)
 

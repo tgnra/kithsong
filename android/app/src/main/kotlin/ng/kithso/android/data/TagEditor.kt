@@ -7,11 +7,16 @@ import ng.kithso.core.AlbumTags
 import ng.kithso.core.ArtistTags
 import ng.kithso.core.CoreEdit
 import ng.kithso.core.CoreLibrary
+import ng.kithso.core.EditChoice
 import ng.kithso.core.EditWatch
+import ng.kithso.core.NativeCore
 import ng.kithso.core.KithCoreException
 import ng.kithso.core.ReleaseInfo
+import ng.kithso.core.TrackFields
 import ng.kithso.core.TrackTags
 import ng.kithso.core.albumArt
+import ng.kithso.core.albumChoices
+import ng.kithso.core.artistChoices
 import ng.kithso.core.albumFlags
 import ng.kithso.core.albumTags
 import ng.kithso.core.artistSameName
@@ -24,10 +29,14 @@ import ng.kithso.core.setAlbumArt
 import ng.kithso.core.setAlbumFlags
 import ng.kithso.core.setAlbumTags
 import ng.kithso.core.setArtistTags
+import ng.kithso.core.setTrackArt
 import ng.kithso.core.setTrackMix
 import ng.kithso.core.setTrackTags
+import ng.kithso.core.setTracksTags
+import ng.kithso.core.trackArt
 import ng.kithso.core.trackMix
 import ng.kithso.core.trackTags
+import ng.kithso.core.tracksTags
 import ng.kithso.core.watchingEdits
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -38,10 +47,22 @@ import java.io.File
 import java.io.IOException
 import java.io.InputStream
 
-/** What the tag editor opens on: an album, artist or track. */
+/**
+ * What the tag editor opens on: an album, artist or track, or several tracks ([Kind.Tracks]),
+ * whose uids [uid] holds joined by commas, as [TagTarget.tracks] makes it.
+ */
 @Immutable
 data class TagTarget(val kind: Kind, val uid: String) {
-    enum class Kind { Album, Artist, Track }
+    enum class Kind { Album, Artist, Track, Tracks }
+
+    /** The tracks of a [Kind.Tracks] target; the one uid of any other. */
+    val uids: List<String> get() = if (kind == Kind.Tracks) uid.split(',') else listOf(uid)
+
+    companion object {
+        /** The editor for [uids]: one track's own, or several tracks at once. */
+        fun tracks(uids: List<String>): TagTarget =
+            if (uids.size == 1) TagTarget(Kind.Track, uids[0]) else TagTarget(Kind.Tracks, uids.joinToString(","))
+    }
 }
 
 /** What the tag editor edits, as the core has it: an album's flags and cover go with its tags, and a single's mix with its. */
@@ -64,9 +85,80 @@ sealed interface TagValues {
     /** [mergeWith]: save by making this artist and that one one, rather than by [tags]. */
     data class Artist(val tags: ArtistTags, val mergeWith: String? = null) : TagValues
 
-    /** [canSetMix]: it's a single, whose flag is its own. On a longer album [mix] means nothing here. */
-    data class Track(val tags: TrackTags, val canSetMix: Boolean = false, val mix: Boolean = false) : TagValues
+    /**
+     * [canSetMix]: it's a single, whose flag is its own. On a longer album [mix] means nothing here.
+     *
+     * A single ([single]: alone on its album or on none, and no mix) is edited with its release, so
+     * it has a cover: [art], [canSetArt], [newArt] and [resetArt] as an album's, the cover being
+     * its album's (or one for an album it's given, if it has none), and [artChosen] whether it's
+     * one the user chose. A track on an album treated as singles has that album edited with it
+     * instead, in [album], whose cover all its singles share: art isn't the track's own there.
+     */
+    data class Track(
+        val tags: TrackTags,
+        val canSetMix: Boolean = false,
+        val mix: Boolean = false,
+        val single: Boolean = false,
+        val art: ArtRef? = null,
+        val canSetArt: Boolean = false,
+        val artChosen: Boolean = false,
+        val newArt: ArtRef? = null,
+        val resetArt: Boolean = false,
+        val album: Album? = null,
+    ) : TagValues
+
+    /**
+     * Several tracks in one form: [tags] what they all have, with the fields in [mixed]
+     * ([TrackFields] bits), where they differ, left empty ("keep each track's"). Title and track
+     * number aren't edited so. [count] is how many there are.
+     */
+    data class Tracks(val tags: TrackTags, val mixed: Int, val count: Int) : TagValues
 }
+
+/**
+ * The [TrackFields] a save of several tracks sets, from [was] to [now]: those changed, an empty
+ * one where they differ meaning keep each track's (so it isn't one, unless something was typed).
+ * Album and Album artist go together as the album, and only for an album named or picked: an
+ * album artist typed alone, with no album where they differ, leaves each on its own.
+ */
+internal fun tracksFields(was: TagValues.Tracks, now: TagValues.Tracks): Int {
+    val a = was.tags
+    val b = now.tags
+    var fields = 0
+    if (b.artist != a.artist || b.artistUid != a.artistUid) fields = fields or TrackFields.ARTIST
+    if (b.discNo != a.discNo) fields = fields or TrackFields.DISC
+    if (b.year != a.year) fields = fields or TrackFields.YEAR
+    if (b.genre != a.genre) fields = fields or TrackFields.GENRE
+    val albumNamed = b.album.isNotEmpty() || b.albumUid.isNotEmpty() || was.mixed and TrackFields.ALBUM == 0
+    if (albumNamed && (b.album != a.album || b.albumArtist != a.albumArtist || b.albumUid != a.albumUid ||
+            b.albumArtistUid != a.albumArtistUid)) {
+        fields = fields or TrackFields.ALBUM
+    }
+    return fields
+}
+
+/** [tags] with the fields of [mixed] emptied, as a form of several tracks starts them. */
+internal fun blankMixed(tags: TrackTags, mixed: Int): TrackTags {
+    fun has(bit: Int) = mixed and bit != 0
+    return tags.copy(
+        title = "",
+        trackNo = 0,
+        artist = if (has(TrackFields.ARTIST)) "" else tags.artist,
+        artistUid = if (has(TrackFields.ARTIST)) "" else tags.artistUid,
+        discNo = if (has(TrackFields.DISC)) 0 else tags.discNo,
+        year = if (has(TrackFields.YEAR)) 0 else tags.year,
+        genre = if (has(TrackFields.GENRE)) "" else tags.genre,
+        album = if (has(TrackFields.ALBUM)) "" else tags.album,
+        albumArtist = if (has(TrackFields.ALBUM)) "" else tags.albumArtist,
+        albumUid = if (has(TrackFields.ALBUM)) "" else tags.albumUid,
+        albumArtistUid = if (has(TrackFields.ALBUM)) "" else tags.albumArtistUid,
+        albumTracks = 0,
+    )
+}
+
+/** An album or artist for a box that picks one as the user types, with an album's [art], if it has a cover here. */
+@Immutable
+data class TagChoice(val choice: EditChoice, val art: ArtRef? = null)
 
 /** A [value], or the core's [Failed.status], for [ng.kithso.core.CoreEdit] to tell apart and put in words. */
 sealed interface TagResult<out T> {
@@ -130,6 +222,9 @@ interface TagEditor {
     /** What album [albumUid]'s tags would be on release [mbAlbumId]; nothing changes until a save. */
     suspend fun releaseTags(albumUid: String, mbAlbumId: String): TagResult<AlbumTags>
 
+    /** The library's albums ([albums]) or artists whose names hold [query], best first; empty if it can't say. */
+    suspend fun choices(albums: Boolean, query: String): List<TagChoice>
+
     /** [queue] as the library has its tracks now: an edit can move their files and retitle them. */
     suspend fun freshTracks(queue: List<Track>): List<Track>
 }
@@ -156,6 +251,8 @@ class CoreTagEditor(
     private var saveLib: CoreLibrary? = null // only touched on [saving]
     private val searching = Dispatchers.IO.limitedParallelism(1)
     private var searchLib: CoreLibrary? = null // only touched on [searching]
+    private val choosing = Dispatchers.IO.limitedParallelism(1)
+    private var chooseLib: CoreLibrary? = null // only touched on [choosing]
 
     override suspend fun read(target: TagTarget): TagResult<TagValues> = withContext(saving) {
         attempt("read $target") {
@@ -163,8 +260,30 @@ class CoreTagEditor(
             when (target.kind) {
                 TagTarget.Kind.Album -> readAlbum(lib, target.uid)
                 TagTarget.Kind.Artist -> TagValues.Artist(lib.artistTags(target.uid))
-                TagTarget.Kind.Track -> lib.trackMix(target.uid).let { TagValues.Track(lib.trackTags(target.uid), it.canSet, it.mix) }
+                TagTarget.Kind.Track -> readTrack(lib, target.uid)
+                TagTarget.Kind.Tracks -> {
+                    val (tags, mixed) = lib.tracksTags(target.uids)
+                    TagValues.Tracks(blankMixed(tags, mixed), mixed, target.uids.size)
+                }
             }
+        }
+    }
+
+    /** A track, with its release if it's a single, or its album if that's treated as singles. */
+    private fun readTrack(lib: CoreLibrary, uid: String): TagValues.Track {
+        val tags = lib.trackTags(uid)
+        val mix = lib.trackMix(uid)
+        val flags = tags.albumUid.takeIf(String::isNotEmpty)?.let(lib::albumFlags)
+        val track = TagValues.Track(tags, mix.canSet, mix.mix)
+        if (flags?.singles == true && tags.albumTracks > 1) return track.copy(album = readAlbum(lib, tags.albumUid))
+        if (tags.albumTracks > 1 || mix.mix) return track
+        return try {
+            val art = lib.trackArt(uid)?.let { ArtRef(tags.albumUid.ifEmpty { uid }, tags.album, it, File(it).lastModified()) }
+            track.copy(single = true, art = art, canSetArt = true, artChosen = flags?.artChosen == true)
+        } catch (e: KithCoreException) {
+            // No file here: no folder for a cover.
+            if (e.status != CoreEdit.ERR_NOT_FOUND) throw e
+            track.copy(single = true)
         }
     }
 
@@ -189,36 +308,40 @@ class CoreTagEditor(
             val lib = saveLib ?: CoreLibrary(dir.path).also { saveLib = it }
             lib.watchingEdits(watch) {
                 when {
-                    was is TagValues.Album && now is TagValues.Album -> {
-                        if (now.tags != was.tags) {
-                            lib.setAlbumTags(target.uid, now.tags)
-                            saved = was.copy(tags = now.tags)
-                        }
-                        if (now.flags != was.flags) {
-                            lib.setAlbumFlags(target.uid, now.flags)
-                            saved = (saved as TagValues.Album).copy(flags = now.flags)
-                        }
-                        val art = now.newArt?.file
-                        if (art != null && now.newArt != was.newArt) {
-                            lib.setAlbumArt(target.uid, File(art).readBytes())
-                            saved = now
-                        } else if (now.resetArt && !was.resetArt) {
-                            lib.resetAlbumArt(target.uid)
-                            saved = now
-                        }
-                    }
+                    was is TagValues.Album && now is TagValues.Album -> saveAlbum(lib, target.uid, was, now) { saved = it }
                     was is TagValues.Artist && now is TagValues.Artist -> {
                         if (now.mergeWith != null) lib.mergeArtists(target.uid, now.mergeWith)
                         else lib.setArtistTags(target.uid, now.tags)
                         saved = now
                     }
+                    was is TagValues.Tracks && now is TagValues.Tracks -> {
+                        val fields = tracksFields(was, now)
+                        if (fields != 0) lib.setTracksTags(target.uids, now.tags, fields)
+                        saved = now
+                    }
                     was is TagValues.Track && now is TagValues.Track -> {
+                        // An album treated as singles first, as the album editor saves it: its tags,
+                        // flags and cover, then the single's own tags.
+                        val album = now.album
+                        if (album != null && was.album != null) {
+                            saveAlbum(lib, was.tags.albumUid, was.album, album) { saved = (saved as TagValues.Track).copy(album = it) }
+                        }
                         if (now.tags != was.tags) {
                             lib.setTrackTags(target.uid, now.tags)
-                            saved = was.copy(tags = now.tags)
+                            saved = (saved as TagValues.Track).copy(tags = now.tags)
                         }
                         if (now.mix != was.mix) {
                             lib.setTrackMix(target.uid, now.mix)
+                            saved = (saved as TagValues.Track).copy(mix = now.mix)
+                        }
+                        // A single's cover last, on the album the tags left it on.
+                        val art = now.newArt?.file
+                        if (art != null && now.newArt != was.newArt) {
+                            lib.setTrackArt(target.uid, File(art).readBytes())
+                            saved = now
+                        } else if (now.resetArt && !was.resetArt) {
+                            val onAlbum = lib.trackTags(target.uid).albumUid
+                            if (onAlbum.isNotEmpty()) lib.resetAlbumArt(onAlbum)
                             saved = now
                         }
                     }
@@ -235,6 +358,55 @@ class CoreTagEditor(
         if (saved != was) changed()
         TagSave(saved, status)
     }.await()
+
+    /**
+     * Album [uid]'s tags, flags and cover, each if it changed from [was] to [now], last as the tags
+     * can move its folder; [progress] is told what's saved after each, as a failure can come next.
+     */
+    private fun saveAlbum(
+        lib: CoreLibrary,
+        uid: String,
+        was: TagValues.Album,
+        now: TagValues.Album,
+        progress: (TagValues.Album) -> Unit,
+    ): TagValues.Album {
+        var saved = was
+        if (now.tags != was.tags) {
+            lib.setAlbumTags(uid, now.tags)
+            saved = saved.copy(tags = now.tags)
+            progress(saved)
+        }
+        if (now.flags != was.flags) {
+            lib.setAlbumFlags(uid, now.flags)
+            saved = saved.copy(flags = now.flags)
+            progress(saved)
+        }
+        val art = now.newArt?.file
+        if (art != null && now.newArt != was.newArt) {
+            lib.setAlbumArt(uid, File(art).readBytes())
+            saved = now
+            progress(saved)
+        } else if (now.resetArt && !was.resetArt) {
+            lib.resetAlbumArt(uid)
+            saved = now
+            progress(saved)
+        }
+        return saved
+    }
+
+    override suspend fun choices(albums: Boolean, query: String): List<TagChoice> = withContext(choosing) {
+        try {
+            val lib = chooseLib ?: CoreLibrary(dir.path).also { chooseLib = it }
+            val found = if (albums) lib.albumChoices(query, CHOICES) else lib.artistChoices(query, CHOICES)
+            found.map { c ->
+                val art = c.coverDir?.let(NativeCore::coverFile)?.let(::File)?.let { ArtRef(c.uid, c.name, it.path, it.lastModified()) }
+                TagChoice(c, art)
+            }
+        } catch (e: KithCoreException) {
+            Log.e(TAG, "Couldn't look for what's called $query", e)
+            emptyList()
+        }
+    }
 
     override suspend fun takeCover(albumUid: String, open: () -> InputStream?): ArtRef? = withContext(Dispatchers.IO) {
         try {
@@ -293,5 +465,6 @@ class CoreTagEditor(
 
     private companion object {
         const val TAG = "kithsong"
+        const val CHOICES = 8 // offered under a box at once
     }
 }

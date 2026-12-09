@@ -165,7 +165,13 @@ data class TrackList(
     val singles: List<Track> = emptyList(),
     val canReshuffle: Boolean = false,
     val mix: Boolean = false,
+    /** An artist's photo's credit, which its licence asks to be shown with it; null for none. */
+    val photoCredit: PhotoCredit? = null,
 )
+
+/** Who took an artist's photo and its licence ([text], in the app's language), and its page ([url]). */
+@Immutable
+data class PhotoCredit(val text: String, val url: String)
 
 /**
  * A track search found; [albumUid] is its album, played from the track on. A single has none

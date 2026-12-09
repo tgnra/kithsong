@@ -152,6 +152,24 @@ typedef struct mb_fake {
 
 void mb_set_fake(const mb_fake *fake);
 
+/* An artist's links to Wikimedia, from their MusicBrainz page's URL relationships, for
+ * their photo (kithcore/artist_photo.h). Either may be empty (""). */
+typedef struct mb_artist_links {
+  char wikidata[32];      /* the Wikidata item ("wikidata" relationship): "Q44190" */
+  char commons_file[256]; /* a Wikimedia Commons file named as the artist's picture ("image"
+                           * relationship), without "File:", percent-decoded: "A_b.jpg" */
+} mb_artist_links;
+
+/* The links of the artist with MusicBrainz id mbid, as mb_lookup_release() looks up (rate
+ * limit, retries, call). MC_ERR_NOT_FOUND if MusicBrainz has no such artist. */
+mc_status mb_lookup_artist_links(const char *mbid, mb_artist_links *out, mb_call *call);
+/* For tests: what mb_lookup_artist_links() makes of a response body. */
+mc_status mb_artist_links_parse(const char *json, size_t len, mb_artist_links *out);
+/* For tests: answers mb_lookup_artist_links() instead of musicbrainz.org, until set back to
+ * NULL. Separate from mb_set_fake(), whose table the importer's tests fill in. */
+typedef mc_status (*mb_artist_links_fn)(const char *mbid, mb_artist_links *out);
+void mb_set_artist_links_fake(mb_artist_links_fn fn);
+
 /* For tests: what mb_lookup_release and mb_search_recordings make of a response body. */
 mc_status mb_release_parse(const char *json, size_t len, mb_release *out);
 mc_status mb_recordings_parse(const char *json, size_t len, mb_release *out, int max, int *n);

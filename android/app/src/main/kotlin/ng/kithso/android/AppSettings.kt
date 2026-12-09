@@ -56,6 +56,13 @@ class AppSettings(private val core: CoreSettings, old: SharedPreferences) {
             save()
         }
 
+    /**
+     * Whether this phone fetches artists' photos from Wikimedia Commons (kithcore's
+     * mc_settings_artist_photos(), the same key as the desktops'). On if never set.
+     */
+    val artistPhotos: Boolean
+        get() = core.bool(KEY_ARTIST_PHOTOS, true)
+
     /** Whether this phone scrobbles its plays; the account itself is the sync group's. */
     var scrobble: Boolean
         get() = core.scrobble
@@ -138,6 +145,7 @@ class AppSettings(private val core: CoreSettings, old: SharedPreferences) {
         const val KEY_SECTION_ORDER = "android_section_order"
         const val KEY_SMALL_ALBUM_TILES = "android_small_album_tiles"
         const val KEY_FOLD_CREDITED_ARTISTS = "android_fold_credited_artists"
+        const val KEY_ARTIST_PHOTOS = "artist_photos"
         // What they were in [old].
         const val OLD_ASKED_FOR_NOTIFICATIONS = "asked_for_notifications"
         const val OLD_DEVICE_NAME = "device_name"

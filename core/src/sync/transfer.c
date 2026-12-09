@@ -2733,15 +2733,20 @@ static void sweep_orphans(mc_session *s, int archive) {
             s->files_corrupt);
     return;
   }
-  mc_orphans_args a = {s->conn->lib, s->sync->config_dir, MC_ORPHANS_ARCHIVE_ONLY_REPORTS && archive, 1,
-                       session_stopping, s->sync};
+  /* Only Android's archive only reports: desktops move rather than delete (orphans.h). */
+  mc_orphans_args a = {s->conn->lib, s->sync->config_dir,
+                       mc_orphans_permanent && MC_ORPHANS_ARCHIVE_ONLY_REPORTS && archive, 1,
+                       session_stopping, s->sync, NULL, 0};
   mc_orphans_result r;
   memset(&r, 0, sizeof r);
   mc_status st = mc_orphans_sweep(&a, &r);
   s->files_unknown += r.orphans;
-  s->files_deleted += r.removed;
-  /* The card shows what an archive only reported. MC_ERR_INVALID_ARG: it judged, and refused. */
-  if (st == MC_OK || st == MC_ERR_INVALID_ARG) note_unknown(s->conn->sdb, archive ? r.orphans : 0);
+  if (mc_orphans_permanent) s->files_deleted += r.removed;
+  /* The card shows what an archive's sweep left where it was, music to offer aside: all it
+   * would have moved when it refused (MC_ERR_INVALID_ARG: it judged, and refused), else what
+   * it couldn't, or on Android everything it only reported. */
+  int left = st == MC_ERR_INVALID_ARG || a.report_only ? r.orphans - r.music : r.failed;
+  if (st == MC_OK || st == MC_ERR_INVALID_ARG) note_unknown(s->conn->sdb, archive ? left : 0);
 }
 
 /* Runs sql, an UPDATE of a file's row, with ?1 uid and ?2 text if it isn't NULL, else number. */

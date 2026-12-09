@@ -8,13 +8,29 @@ package ng.kithso.core
 // KithCoreException; the ERR_ statuses below are the ones worth telling apart. "" is no text
 // and 0 an unknown number, on the way in and out.
 
-/** mc_album_tags. [mbAlbumId] is the release; "" unlinks the album. */
-data class AlbumTags(val title: String, val artist: String, val year: Int, val originalYear: Int, val mbAlbumId: String)
+/**
+ * mc_album_tags. [mbAlbumId] is the release; "" unlinks the album. [artistUid] is the artist picked
+ * for the credit ([artistChoices]), used only while [artist] is that artist's name.
+ */
+data class AlbumTags(
+    val title: String,
+    val artist: String,
+    val year: Int,
+    val originalYear: Int,
+    val mbAlbumId: String,
+    val artistUid: String = "",
+)
 
 /** mc_artist_tags. [name] can't be empty. */
 data class ArtistTags(val name: String, val sortName: String)
 
-/** mc_track_tags. [artist] is the credit as shown, "" for the album's. */
+/**
+ * mc_track_tags. [artist] is the credit as shown, "" for the album's, and [artistUid] the artist
+ * picked for it. The album: [albumUid], if not "", is the one picked (or the track's own), and
+ * [album] and [albumArtist] are then ignored; otherwise [album] is a title, found or made by
+ * [albumArtist] ([albumArtistUid] as [artistUid]), and "" takes the track off its album.
+ * [albumTracks] is only read: how many tracks its album has, 0 for none, 1 for a single.
+ */
 data class TrackTags(
     val title: String,
     val artist: String,
@@ -22,6 +38,28 @@ data class TrackTags(
     val discNo: Int,
     val year: Int,
     val genre: String,
+    val artistUid: String = "",
+    val album: String = "",
+    val albumArtist: String = "",
+    val albumUid: String = "",
+    val albumArtistUid: String = "",
+    val albumTracks: Int = 0,
+)
+
+/**
+ * mc_edit_choice: an album or artist the library has, for a box that picks one as the user types.
+ * [artist], [year], [isSingle] and [coverDir] (the folder of its cover here) are an album's;
+ * [albumCount] an artist's; [trackCount] either's.
+ */
+data class EditChoice(
+    val uid: String,
+    val name: String,
+    val artist: String?,
+    val year: Int,
+    val trackCount: Int,
+    val albumCount: Int,
+    val isSingle: Boolean,
+    val coverDir: String?,
 )
 
 /** mc_album_flags: what an album's tags can't say. [artChosen] is only read: a cover the user chose. */
@@ -99,6 +137,7 @@ fun CoreLibrary.albumTags(uid: String): AlbumTags = EditNatives.nativeAlbumTags(
 /** Saves [tags]: see mc_album_tags for what a change to each does to the tracks and files. */
 fun CoreLibrary.setAlbumTags(uid: String, tags: AlbumTags) = EditNatives.nativeSetAlbumTags(
     handle, uid, tags.title.encodeToByteArray(), tags.artist.encodeToByteArray(), tags.year, tags.originalYear, tags.mbAlbumId,
+    tags.artistUid,
 )
 
 fun CoreLibrary.artistTags(uid: String): ArtistTags = EditNatives.nativeArtistTags(handle, uid)
@@ -108,10 +147,55 @@ fun CoreLibrary.setArtistTags(uid: String, tags: ArtistTags) =
 
 fun CoreLibrary.trackTags(uid: String): TrackTags = EditNatives.nativeTrackTags(handle, uid)
 
+/** Saves [tags], putting the track on another album if they say so: see mc_track_tags. */
 fun CoreLibrary.setTrackTags(uid: String, tags: TrackTags) = EditNatives.nativeSetTrackTags(
     handle, uid, tags.title.encodeToByteArray(), tags.artist.encodeToByteArray(), tags.trackNo, tags.discNo, tags.year,
-    tags.genre.encodeToByteArray(),
+    tags.genre.encodeToByteArray(), tags.artistUid, tags.album.encodeToByteArray(), tags.albumArtist.encodeToByteArray(),
+    tags.albumUid, tags.albumArtistUid,
 )
+
+/** Several tracks' tags for one form, and the [TrackFields] bits where they differ: see mc_tracks_tags_get(). */
+fun CoreLibrary.tracksTags(uids: List<String>): Pair<TrackTags, Int> {
+    val mixed = IntArray(1)
+    val tags = EditNatives.nativeTracksTags(handle, uids.toTypedArray(), mixed)
+    return tags to mixed[0]
+}
+
+/**
+ * Sets the [fields] ([TrackFields] bits) of [tags] on every one of [uids], each keeping the rest,
+ * and onto one album first with [TrackFields.ALBUM]: see mc_tracks_tags_set(). Title and track
+ * number aren't set this way.
+ */
+fun CoreLibrary.setTracksTags(uids: List<String>, tags: TrackTags, fields: Int) = EditNatives.nativeSetTracksTags(
+    handle, uids.toTypedArray(), tags.artist.encodeToByteArray(), tags.discNo, tags.year, tags.genre.encodeToByteArray(),
+    tags.artistUid, tags.album.encodeToByteArray(), tags.albumArtist.encodeToByteArray(), tags.albumUid,
+    tags.albumArtistUid, fields,
+)
+
+/** mc_tracks_tags_get()'s and _set()'s MC_TRACK_* bits. */
+object TrackFields {
+    const val TITLE = 1 shl 0
+    const val ARTIST = 1 shl 1
+    const val NUMBER = 1 shl 2
+    const val DISC = 1 shl 3
+    const val YEAR = 1 shl 4
+    const val GENRE = 1 shl 5
+    const val ALBUM = 1 shl 6
+}
+
+/** The library's albums whose title (or title and artist) holds [query], best first: see mc_album_choices(). */
+fun CoreLibrary.albumChoices(query: String, limit: Int): List<EditChoice> =
+    EditNatives.nativeAlbumChoices(handle, query.encodeToByteArray(), limit).toList()
+
+/** The library's artists whose name holds [query], best first: see mc_artist_choices(). */
+fun CoreLibrary.artistChoices(query: String, limit: Int): List<EditChoice> =
+    EditNatives.nativeArtistChoices(handle, query.encodeToByteArray(), limit).toList()
+
+/** The file of single [uid]'s cover here, null for none. Throws [CoreEdit.ERR_NOT_FOUND] if the track has no file here. */
+fun CoreLibrary.trackArt(uid: String): String? = EditNatives.nativeTrackArt(handle, uid)
+
+/** Makes [image] single [uid]'s cover, its album's; one with no album is given one first. After [setTrackTags]. */
+fun CoreLibrary.setTrackArt(uid: String, image: ByteArray) = EditNatives.nativeSetTrackArt(handle, uid, image)
 
 fun CoreLibrary.albumFlags(uid: String): AlbumFlags =
     EditNatives.nativeAlbumFlags(handle, uid).let { AlbumFlags(it[0] != 0, it[1] != 0, it[2] != 0, it[3] != 0) }
@@ -158,13 +242,24 @@ internal object EditNatives {
     @JvmStatic external fun nativeAlbumTags(handle: Long, uid: String): AlbumTags
     @JvmStatic external fun nativeSetAlbumTags(
         handle: Long, uid: String, title: ByteArray, artist: ByteArray, year: Int, originalYear: Int, mbAlbumId: String,
+        artistUid: String,
     )
     @JvmStatic external fun nativeArtistTags(handle: Long, uid: String): ArtistTags
     @JvmStatic external fun nativeSetArtistTags(handle: Long, uid: String, name: ByteArray, sortName: ByteArray)
     @JvmStatic external fun nativeTrackTags(handle: Long, uid: String): TrackTags
     @JvmStatic external fun nativeSetTrackTags(
         handle: Long, uid: String, title: ByteArray, artist: ByteArray, trackNo: Int, discNo: Int, year: Int, genre: ByteArray,
+        artistUid: String, album: ByteArray, albumArtist: ByteArray, albumUid: String, albumArtistUid: String,
     )
+    @JvmStatic external fun nativeTracksTags(handle: Long, uids: Array<String>, mixed: IntArray): TrackTags
+    @JvmStatic external fun nativeSetTracksTags(
+        handle: Long, uids: Array<String>, artist: ByteArray, discNo: Int, year: Int, genre: ByteArray, artistUid: String,
+        album: ByteArray, albumArtist: ByteArray, albumUid: String, albumArtistUid: String, fields: Int,
+    )
+    @JvmStatic external fun nativeAlbumChoices(handle: Long, query: ByteArray, limit: Int): Array<EditChoice>
+    @JvmStatic external fun nativeArtistChoices(handle: Long, query: ByteArray, limit: Int): Array<EditChoice>
+    @JvmStatic external fun nativeTrackArt(handle: Long, uid: String): String?
+    @JvmStatic external fun nativeSetTrackArt(handle: Long, uid: String, image: ByteArray)
     @JvmStatic external fun nativeAlbumFlags(handle: Long, uid: String): IntArray
     @JvmStatic external fun nativeSetAlbumFlags(handle: Long, uid: String, noScrobble: Boolean, mix: Boolean, singles: Boolean)
     @JvmStatic external fun nativeResetAlbumArt(handle: Long, uid: String)

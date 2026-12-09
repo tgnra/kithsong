@@ -159,12 +159,6 @@ static mc_status fake_trash(const char *path) {
   return st;
 }
 
-static int in_bin(int n, const char *name) {
-  char path[1300];
-  snprintf(path, sizeof path, "%s%c%d-%s", g_bin, MC_PATH_SEP, n, name);
-  return mc_file_exists(path);
-}
-
 /* A link to the folder target: a symlink, or on Windows a junction (needs no privilege). */
 static int make_dir_link(const char *link, const char *target) {
 #ifdef _WIN32
@@ -1287,8 +1281,9 @@ int main(int argc, char **argv) {
     CHECK(mc_file_exists(dir));
   }
 
-  /* Orphans, of any type: to the trash on B, only reported on the archive. New ones are left
-   * alone. test_orphans.c has the rest of what a sweep does and doesn't take. */
+  /* Orphans, of any type: into Other Files, on B and on the archive alike, where they were in
+   * the library folder. New ones are left alone. test_orphans.c has the rest of what a sweep
+   * does and doesn't take. */
   {
     char dir[1100], old_b[1200], new_b[1200], old_a[1200], text[1200], part[1200];
     snprintf(dir, sizeof dir, "%s/Junk", b.libdir);
@@ -1311,12 +1306,16 @@ int main(int argc, char **argv) {
     CHECK(sync_now(&a, &b, &ra, &rb) == MC_OK);
     CHECK(!mc_file_exists(old_b) && mc_file_exists(new_b) && !mc_file_exists(text));
     CHECK(!mc_file_exists(part));
-    CHECK(rb.files_unknown == 3);
-    CHECK(g_binned == binned + 3);
-    for (const char *const *n = (const char *const[]){"old.mp3", "notes.txt", "half.opus.part", NULL}; *n; n++)
-      CHECK(in_bin(binned, *n) || in_bin(binned + 1, *n) || in_bin(binned + 2, *n));
-    CHECK(mc_file_exists(old_a) && ra.files_unknown == 1 && ra.files_deleted == 0);
-    mc_remove(old_a);
+    CHECK(rb.files_unknown == 3 && rb.files_deleted == 0);
+    CHECK(g_binned == binned); /* nothing to the trash */
+    for (const char *const *n = (const char *const[]){"old.mp3", "notes.txt", "half.opus.part", NULL}; *n; n++) {
+      char aside[1300];
+      snprintf(aside, sizeof aside, "%s/Other Files/Junk/%s", b.libdir, *n);
+      CHECK(mc_file_exists(aside));
+    }
+    CHECK(!mc_file_exists(old_a) && ra.files_unknown == 1 && ra.files_deleted == 0);
+    snprintf(old_a, sizeof old_a, "%s/Other Files/Junk/old.mp3", a.libdir);
+    CHECK(mc_file_exists(old_a));
   }
 
   /* Reconcile deletes only inside the library folder. Rows of Other (unwanted on B) whose

@@ -54,6 +54,10 @@ typedef struct mc_album_tags {
    * fetched if the album has none. "" unlinks the album, leaving its tags as they are but for
    * the release's ids (its tracks keep their recordings'). */
   char *mb_albumid;
+  /* The artist picked for the credit from mc_artist_choices(), for a name two artists share:
+   * used when artist, whatever its case, is that artist's name, and otherwise ignored, so ""
+   * goes by the text. _get() gives the album's first artist. */
+  char artist_uid[MC_UID_STRLEN];
 } mc_album_tags;
 
 mc_status mc_album_tags_get(mc_library *lib, const char *album_uid, mc_album_tags *out);
@@ -91,11 +95,97 @@ typedef struct mc_track_tags {
   int disc_no;
   int year;
   char *genre;
+  /* The artist picked from mc_artist_choices(), as mc_album_tags.artist_uid. */
+  char artist_uid[MC_UID_STRLEN];
+  /* The album the track is on. album_uid, if set, is the album: one picked from
+   * mc_album_choices(), or the track's own as _get() gives it, and album and album_artist are
+   * then ignored. Otherwise album NULL leaves the track where it is, "" takes it off its album,
+   * and a title puts it on the album of that title (whatever its case) by album_artist (the
+   * track's artist if ""; album_artist_uid as artist_uid), which is made if the library has
+   * none. Made, it's the track's own album renamed if the track is all that album has, so a
+   * single's cover and flags stay, though its MusicBrainz release goes (its tracks' release
+   * ids too), the album no longer being that release; otherwise a new album, of the track's
+   * year. So a form that lets the user type a name clears album_uid when they do.
+   *
+   * A track that moves to another album is brought in line with it: credited as its old album
+   * was (or with no credit of its own), it's credited as the new one is, and its release ids
+   * go; a credit of its own ("A feat. B") stays. One taken off its album keeps the credit it
+   * showed, needing one of its own. An album it leaves with no tracks goes, as a delete would
+   * take it, and its files move to the new album's folder. A track alone on its album gives
+   * its album a new year too. */
+  char *album;
+  char *album_artist;
+  char album_uid[MC_UID_STRLEN];
+  char album_artist_uid[MC_UID_STRLEN];
+  /* _get(): how many tracks its album has in the library, 0 for none: 1 is a single, whose
+   * album is its release, for a form to edit with the track (and mc_album_flags.singles says
+   * whether a longer one is treated as singles). Ignored by _set(). */
+  int album_tracks;
 } mc_track_tags;
 
 mc_status mc_track_tags_get(mc_library *lib, const char *track_uid, mc_track_tags *out);
 mc_status mc_track_tags_set(mc_library *lib, const char *track_uid, const mc_track_tags *tags);
 void mc_track_tags_clear(mc_track_tags *tags);
+
+/* Puts count tracks on one album, as mc_track_tags_set() does one with album_uid, album,
+ * album_artist and album_artist_uid set so, and changes nothing else about them. Made, the
+ * album is their one album renamed if they're all it has, else a new one. MC_ERR_NOT_FOUND if
+ * a track or album_uid is gone. */
+mc_status mc_tracks_album_set(mc_library *lib, const char *const *track_uids, int count, const char *album_uid,
+                              const char *album, const char *album_artist, const char *album_artist_uid);
+
+/* Editing several tracks at once: which of mc_track_tags' fields a batch has the same for all
+ * of them (_get()'s mixed says those that differ), or changes (_set()'s fields). ARTIST is artist
+ * and artist_uid; ALBUM is album, album_artist, album_uid and album_artist_uid. */
+enum {
+  MC_TRACK_TITLE = 1 << 0,
+  MC_TRACK_ARTIST = 1 << 1,
+  MC_TRACK_NUMBER = 1 << 2,
+  MC_TRACK_DISC = 1 << 3,
+  MC_TRACK_YEAR = 1 << 4,
+  MC_TRACK_GENRE = 1 << 5,
+  MC_TRACK_ALBUM = 1 << 6,
+  MC_TRACK_ALL = (1 << 7) - 1,
+};
+
+/* The tags of count (at least 1) tracks, for one form: the first's, with *mixed the fields
+ * (MC_TRACK_*) where another differs, which a form shows as such ("keep each"). Release with
+ * mc_track_tags_clear(). */
+mc_status mc_tracks_tags_get(mc_library *lib, const char *const *track_uids, int count, mc_track_tags *out,
+                             unsigned *mixed);
+/* Sets the fields of tags that fields names on every one of count tracks, as mc_track_tags_set()
+ * would for each, and leaves the rest as each track has them. With ALBUM they go onto one album,
+ * as mc_tracks_album_set() puts them, before the rest. One edit, all or nothing, with a _set()'s
+ * statuses; MC_ERR_NOT_FOUND if a track or album_uid is gone. */
+mc_status mc_tracks_tags_set(mc_library *lib, const char *const *track_uids, int count, const mc_track_tags *tags,
+                             unsigned fields);
+
+/* What the library has for a field that picks an album or an artist, as the user types:
+ * names that hold query, case, accents and punctuation aside (mc_name_key()), the whole name
+ * first, then those it starts, then the rest, by name. Albums are matched on their title, or
+ * failing that on title and artist together ("abbey beatles"), and singles are among them.
+ * Straight from the rows, so what was saved a moment ago is there. At most limit (all if
+ * <= 0); an empty query, or one of only punctuation, finds nothing. Free with
+ * mc_edit_choices_free(). */
+typedef struct mc_edit_choice {
+  char uid[MC_UID_STRLEN];
+  char *name;      /* the album's title, the artist's name */
+  char *artist;    /* the album's artist as credited, NULL if none; NULL for an artist */
+  int year;        /* the album's, 0 if unknown */
+  int track_count; /* the album's tracks; the tracks credited to the artist */
+  int album_count; /* the albums credited to the artist; 0 for an album */
+  int is_single;   /* an album of one track, or treated as singles (library.h) */
+  char *cover_dir; /* the folder holding the album's cover here (mc_album_info.folder), or NULL */
+} mc_edit_choice;
+
+typedef struct mc_edit_choices {
+  mc_edit_choice *items;
+  int count;
+} mc_edit_choices;
+
+mc_status mc_album_choices(mc_library *lib, const char *query, int limit, mc_edit_choices **out);
+mc_status mc_artist_choices(mc_library *lib, const char *query, int limit, mc_edit_choices **out);
+void mc_edit_choices_free(mc_edit_choices *choices);
 
 /* Watching an edit or a release search, which can take minutes: an artist with many albums copies
  * every file first, and MusicBrainz may be busy. Set on the handle before calling, and cleared
@@ -188,6 +278,15 @@ mc_status mc_album_art_check_file(const char *path);
  * mc_album_tags_set() if both are being saved, as that can move the album's folder. */
 mc_status mc_album_art_set(mc_library *lib, const char *album_uid, const void *image, size_t len);
 mc_status mc_album_art_set_file(mc_library *lib, const char *album_uid, const char *path);
+
+/* The cover of a track's release, for a single: its album's, as above. A single with no album
+ * has none, and can still have one: get() gives MC_OK and NULL if the track has a file here,
+ * and set() first files it on an album of its title, artist and year, which is then its
+ * release (and a single still, being its one track), with the statuses and file changes of a
+ * _set(). Made no mix, such an album stays, its cover being the user's. */
+mc_status mc_track_art_get(mc_library *lib, const char *track_uid, char **path);
+mc_status mc_track_art_set(mc_library *lib, const char *track_uid, const void *image, size_t len);
+mc_status mc_track_art_set_file(mc_library *lib, const char *track_uid, const char *path);
 
 /* Undoes the choice: the album goes back to the cover an import would give it, the picture in its
  * files or one downloaded, whichever is bigger, and import and downloads may change it again. If

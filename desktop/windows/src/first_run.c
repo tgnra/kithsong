@@ -13,6 +13,7 @@
 
 #include "canvas.h"
 #include "kithcore/library.h"
+#include "kithcore/library_tidy.h"
 #include "kithcore/library_move.h"
 #include "kithcore/source_run.h"
 #include "pick_folder.h"
@@ -65,6 +66,13 @@ static struct {
   BOOL tracking;   /* TrackMouseEvent is on */
   BOOL done;
   char *result;
+  mc_music_scan *scan; /* with result, when it has files in it: what the user agreed to */
+  /* Start looking through a folder with files in it, on a thread of its own. */
+  HANDLE scan_thread;
+  volatile LONG scan_cancel, scan_finished;
+  HWND busy;           /* the "Looking through" dialog while it's up */
+  mc_music_scan *scanned;
+  mc_status scan_status;
   int w, h, line_h;
   RECT rc[NUM_PARTS]; /* empty while the part isn't shown */
   RECT logo_rc, heading_rc, text_rc;
@@ -308,17 +316,11 @@ static void select_card(int part) {
   ui_update();
 }
 
-/* Choose a Folder...: the folder picker, then the folder's card, selected. */
+/* Choose a Folder...: the folder picker, then the folder's card, selected. A folder with
+ * things in it will do: Start says what happens to them. */
 static void choose(void) {
   char *dir = pick_folder(g_fr.wnd, mc_wstr(MC_STR_LIBRARY_FOLDER_CHOOSE), g_fr.chosen ? g_fr.chosen : g_fr.music);
   if (!dir) return;
-  if (!mc_folder_fits_library(dir)) { /* they can choose again */
-    wchar_t text[MAX_PATH + 256];
-    mc_wformat(text, MAX_PATH + 256, mc_str(MC_STR_FIRST_RUN_NOT_EMPTY), MC_S(dir));
-    message_dialog(g_fr.wnd, mc_wstr(MC_STR_LIBRARY_FOLDER), text, MB_ICONINFORMATION);
-    free(dir);
-    return;
-  }
   char *lib = dir;
   wchar_t *lib_w = wstr_dup_from_utf8(lib);
   if (g_fr.suggested_w && lib_w && !lstrcmpiW(lib_w, g_fr.suggested_w)) { /* the suggestion after all */
@@ -335,10 +337,132 @@ static void choose(void) {
   select_card(PART_CHOSEN);
 }
 
+/* --- A folder with files in it --- */
+
+#define WM_APP_SCANNED (WM_APP + 1) /* to the first run's own window: the look through is over */
+enum { LISTED = 5 };                /* names shown of each kind */
+
+static int scan_progress(void *user, int seen) {
+  (void)user;
+  (void)seen;
+  return InterlockedCompareExchange(&g_fr.scan_cancel, 0, 0) != 0;
+}
+
+static DWORD WINAPI scan_main(void *arg) {
+  const char *dir = arg;
+  g_fr.scan_status = mc_folder_scan(dir, scan_progress, NULL, &g_fr.scanned);
+  InterlockedExchange(&g_fr.scan_finished, 1);
+  PostMessageW(g_fr.wnd, WM_APP_SCANNED, 0, 0);
+  return 0;
+}
+
+/* Appends up to LISTED of paths' names, relative to dir, one a line, and "and N more". */
+static void add_list(wchar_t *text, size_t cap, const char *dir, char *const *paths, int count) {
+  size_t skip = strlen(dir);
+  for (int i = 0; i < count && i < LISTED; i++) {
+    const char *rel = paths[i];
+    if (!strncmp(rel, dir, skip) && (rel[skip] == '\\' || rel[skip] == '/')) rel += skip + 1;
+    wchar_t name[MAX_PATH];
+    wstr_from_utf8(name, MAX_PATH, rel);
+    size_t n = wcslen(text);
+    _snwprintf(text + n, cap - n, L"\n%ls", name);
+    text[cap - 1] = L'\0';
+  }
+  if (count > LISTED) {
+    wchar_t more[128];
+    mc_wformat(more, 128, mc_str_plural(MC_STR_FIRST_RUN_AND_MORE, count - LISTED), MC_D(count - LISTED));
+    size_t n = wcslen(text);
+    _snwprintf(text + n, cap - n, L"\n%ls", more);
+    text[cap - 1] = L'\0';
+  }
+}
+
+/* Whether the user agrees to what's to happen to the files in dir. */
+static BOOL confirm_files(const char *dir, const mc_music_scan *s) {
+  enum { CAP = 4096 };
+  wchar_t *text = calloc(CAP, sizeof *text);
+  if (!text) return FALSE;
+  if (s->music_count) {
+    mc_wformat(text, CAP, mc_str_plural(MC_STR_FIRST_RUN_WILL_IMPORT, s->music_count), MC_D(s->music_count));
+    add_list(text, CAP, dir, s->music, s->music_count);
+  }
+  if (s->other_count) {
+    wchar_t head[512];
+    mc_wformat(head, 512, mc_str_plural(MC_STR_FIRST_RUN_WILL_MOVE, s->other_count), MC_D(s->other_count));
+    size_t n = wcslen(text);
+    _snwprintf(text + n, CAP - n, L"%ls%ls", n ? L"\n\n" : L"", head);
+    text[CAP - 1] = L'\0';
+    add_list(text, CAP, dir, s->others, s->other_count);
+  }
+  prompt_dialog p = {0};
+  p.caption = mc_wstr(MC_STR_WELCOME_TITLE);
+  p.icon = MB_ICONQUESTION;
+  p.heading = mc_wstr(MC_STR_FIRST_RUN_CONFIRM_TITLE);
+  p.text = text;
+  p.ok = mc_wstr_mnemonic(MC_STR_FIRST_RUN_USE_FOLDER);
+  p.cancel = mc_wstr_mnemonic(MC_STR_CANCEL);
+  BOOL yes = prompt_dialog_show(g_fr.wnd, &p) == IDOK;
+  free(text);
+  return yes;
+}
+
+/* Looks through dir on a thread, with a dialog saying so that can cancel it. The scan, or NULL
+ * if it was cancelled or failed (after saying why). */
+static mc_music_scan *look_through(const char *dir) {
+  g_fr.scan_cancel = g_fr.scan_finished = 0;
+  g_fr.scanned = NULL;
+  g_fr.scan_status = MC_OK;
+  g_fr.scan_thread = CreateThread(NULL, 0, scan_main, (void *)dir, 0, NULL);
+  if (!g_fr.scan_thread) return NULL;
+  wchar_t text[MAX_PATH + 256];
+  mc_wformat(text, MAX_PATH + 256, mc_str(MC_STR_FIRST_RUN_SCANNING), MC_S(dir));
+  if (!InterlockedCompareExchange(&g_fr.scan_finished, 0, 0)) {
+    prompt_dialog p = {0};
+    p.caption = mc_wstr(MC_STR_WELCOME_TITLE);
+    p.icon = MB_ICONINFORMATION;
+    p.text = text;
+    p.ok = mc_wstr_mnemonic(MC_STR_CANCEL);
+    p.shown = &g_fr.busy;
+    prompt_dialog_show(g_fr.wnd, &p); /* closed by WM_APP_SCANNED, or by the user */
+  }
+  if (!InterlockedCompareExchange(&g_fr.scan_finished, 0, 0)) InterlockedExchange(&g_fr.scan_cancel, 1);
+  WaitForSingleObject(g_fr.scan_thread, INFINITE);
+  CloseHandle(g_fr.scan_thread);
+  g_fr.scan_thread = NULL;
+  mc_music_scan *s = g_fr.scanned;
+  g_fr.scanned = NULL;
+  if (g_fr.scan_cancel || g_fr.scan_status != MC_OK) {
+    if (!g_fr.scan_cancel) {
+      wchar_t why[MAX_PATH + 256];
+      mc_wformat(why, MAX_PATH + 256, mc_str(MC_STR_FIRST_RUN_SCAN_FAILED), MC_S(dir), MC_S(mc_status_str(g_fr.scan_status)));
+      message_dialog(g_fr.wnd, mc_wstr(MC_STR_LIBRARY_FOLDER), why, MB_ICONWARNING);
+    }
+    mc_music_scan_free(s);
+    return NULL;
+  }
+  return s;
+}
+
 static void start(void) {
   const char *dir = g_fr.selected == PART_SUGGESTED ? g_fr.suggested : g_fr.selected == PART_CHOSEN ? g_fr.chosen : NULL;
   if (!dir || !confirm_onedrive(g_fr.wnd, dir)) return;
+  /* Empty, missing, or a library already: nothing to ask, and nothing's made until the
+   * library opens. Otherwise what's in it is looked through, and the user asked. */
+  mc_music_scan *scan = NULL;
+  if (!mc_folder_fits_library(dir)) {
+    if (!(scan = look_through(dir))) return;
+    if ((scan->music_count || scan->other_count) && !confirm_files(dir, scan)) {
+      mc_music_scan_free(scan);
+      return;
+    }
+    if (!scan->music_count && !scan->other_count) {
+      mc_music_scan_free(scan);
+      scan = NULL;
+    }
+  }
   g_fr.result = copy_text(dir);
+  g_fr.scan = g_fr.result ? scan : NULL;
+  if (!g_fr.result) mc_music_scan_free(scan);
   g_fr.done = g_fr.result != NULL;
 }
 
@@ -718,6 +842,10 @@ static LRESULT CALLBACK wnd_proc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
         InvalidateRect(wnd, NULL, FALSE);
       }
       break;
+    case WM_APP_SCANNED:
+      if (g_fr.busy) PostMessageW(g_fr.busy, WM_CLOSE, 0, 0);
+      else if (g_fr.scan_thread) PostMessageW(wnd, WM_APP_SCANNED, 0, 0); /* its dialog is on its way */
+      return 0;
     case WM_DESTROY:
       uia_destroy(&g_fr.ui);
       return 0;
@@ -736,7 +864,8 @@ static void free_state(void) {
   free(g_fr.chosen_w);
 }
 
-char *first_run_choose(HWND owner) {
+char *first_run_choose(HWND owner, mc_music_scan **scan) {
+  *scan = NULL;
   memset(&g_fr, 0, sizeof g_fr);
   g_fr.owner = owner;
   g_fr.selected = g_fr.hot = g_fr.pressed = PART_NONE;
@@ -806,6 +935,8 @@ char *first_run_choose(HWND owner) {
   if (quit) PostQuitMessage((int)msg.wParam);
 
   char *result = g_fr.result;
+  *scan = result ? g_fr.scan : NULL;
+  if (!result) mc_music_scan_free(g_fr.scan);
   free_state();
   memset(&g_fr, 0, sizeof g_fr);
   return result;

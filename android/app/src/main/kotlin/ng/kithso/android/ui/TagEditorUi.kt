@@ -45,6 +45,8 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -74,6 +76,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalFocusManager
@@ -86,13 +91,16 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.PopupProperties
 import ng.kithso.android.R
 import ng.kithso.android.data.ArtRef
+import ng.kithso.android.data.TagChoice
 import ng.kithso.android.data.TagEditor
 import ng.kithso.android.data.TagResult
 import ng.kithso.android.data.TagTarget
@@ -103,15 +111,54 @@ import ng.kithso.core.AlbumFlags
 import ng.kithso.core.AlbumTags
 import ng.kithso.core.ArtistTags
 import ng.kithso.core.CoreEdit
+import ng.kithso.core.EditChoice
 import ng.kithso.core.EditWatch
 import ng.kithso.core.ReleaseInfo
+import ng.kithso.core.TrackFields as TagBits
 import ng.kithso.core.TrackTags
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
 import kotlin.math.roundToInt
 
-/** The form's text boxes, by what they hold. */
-internal enum class TagField { Title, Name, Artist, SortName, TrackNo, DiscNo, Year, OriginalYear, Genre, Release }
+/**
+ * The form's text boxes, by what they hold. A track's form has its album's too, [Album] and
+ * [AlbumArtist], and the Singles ones for the album treated as singles it's on, edited with it.
+ * The Uid ones aren't boxes: they're the album or artist picked from what a box offered, "" once
+ * the box is typed in, kept with the text so a rotation keeps them too.
+ */
+internal enum class TagField {
+    Title, Name, Artist, SortName, TrackNo, DiscNo, Year, OriginalYear, Genre, Release,
+    Album, AlbumArtist, SinglesTitle, SinglesArtist, SinglesYear, SinglesOriginalYear,
+    ArtistUid, AlbumUid, AlbumArtistUid, SinglesArtistUid,
+}
+
+/** Which of a form's fields hold an album's tags: its own, or those of a single's album treated as singles. */
+internal data class AlbumKeys(
+    val title: TagField,
+    val artist: TagField,
+    val year: TagField,
+    val originalYear: TagField,
+    val artistUid: TagField,
+) {
+    companion object {
+        val Own = AlbumKeys(TagField.Title, TagField.Artist, TagField.Year, TagField.OriginalYear, TagField.ArtistUid)
+        val Singles = AlbumKeys(
+            TagField.SinglesTitle, TagField.SinglesArtist, TagField.SinglesYear, TagField.SinglesOriginalYear,
+            TagField.SinglesArtistUid,
+        )
+    }
+}
+
+/** A cover the form shows and can change: [art] what's there, [canSet] whether there's somewhere for another, [chosen] the user's. */
+internal data class TagCover(val art: ArtRef?, val canSet: Boolean, val chosen: Boolean)
+
+/** The cover [this] has in the form: an album's, the shared one of a single's album treated as singles, a single's; null for none. */
+internal fun TagValues?.cover(): TagCover? = when (this) {
+    is TagValues.Album -> TagCover(art, canSetArt, flags.artChosen)
+    is TagValues.Track -> album?.cover() ?: if (single) TagCover(art, canSetArt, artChosen && tags.albumUid.isNotEmpty()) else null
+    else -> null
+}
 
 private const val TAG = "kithsong"
 private const val YEAR_DIGITS = 4
@@ -195,41 +242,95 @@ internal class TagForm(val target: TagTarget, private val restored: List<String>
                 this[TagField.DiscNo] = numberText(values.tags.discNo)
                 this[TagField.Year] = numberText(values.tags.year)
                 this[TagField.Genre] = values.tags.genre
+                this[TagField.ArtistUid] = values.tags.artistUid
+                this[TagField.Album] = values.tags.album
+                this[TagField.AlbumArtist] = values.tags.albumArtist
+                this[TagField.AlbumUid] = values.tags.albumUid
+                this[TagField.AlbumArtistUid] = values.tags.albumArtistUid
                 mix = values.mix
+                // Its album treated as singles, edited with it: a single's own mix isn't, then.
+                values.album?.let { album ->
+                    fill(album.tags, AlbumKeys.Singles)
+                    noScrobble = album.flags.noScrobble
+                    mix = album.flags.mix
+                    singles = album.flags.singles
+                }
+            }
+            is TagValues.Tracks -> {
+                this[TagField.Artist] = values.tags.artist
+                this[TagField.DiscNo] = numberText(values.tags.discNo)
+                this[TagField.Year] = numberText(values.tags.year)
+                this[TagField.Genre] = values.tags.genre
+                this[TagField.ArtistUid] = values.tags.artistUid
+                this[TagField.Album] = values.tags.album
+                this[TagField.AlbumArtist] = values.tags.albumArtist
+                this[TagField.AlbumUid] = values.tags.albumUid
+                this[TagField.AlbumArtistUid] = values.tags.albumArtistUid
             }
         }
     }
 
+    /** Which fields hold the album's tags that a release fills in: the album's, or a single's album's. */
+    val albumKeys: AlbumKeys get() = if ((saved as? TagValues.Track)?.album != null) AlbumKeys.Singles else AlbumKeys.Own
+
     /** Fills in an album's tags: as read in, or a release's, for Save to keep. */
-    fun fill(tags: AlbumTags) {
-        this[TagField.Title] = tags.title
-        this[TagField.Artist] = tags.artist
-        this[TagField.Year] = numberText(tags.year)
-        this[TagField.OriginalYear] = numberText(tags.originalYear)
+    fun fill(tags: AlbumTags, keys: AlbumKeys = albumKeys) {
+        this[keys.title] = tags.title
+        this[keys.artist] = tags.artist
+        this[keys.year] = numberText(tags.year)
+        this[keys.originalYear] = numberText(tags.originalYear)
         this[TagField.Release] = tags.mbAlbumId
+        this[keys.artistUid] = tags.artistUid
     }
+
+    /** The album's tags as the form has them, in [keys]. */
+    private fun albumTags(keys: AlbumKeys) = AlbumTags(
+        this[keys.title], this[keys.artist], number(keys.year), number(keys.originalYear), this[TagField.Release],
+        this[keys.artistUid],
+    )
 
     /** What the form says, as the library would have it: 007 is 7, and nothing is 0, unknown. */
     fun values(): TagValues? = when (val was = saved) {
         null -> null
         is TagValues.Album -> was.copy(
-            tags = AlbumTags(
-                this[TagField.Title], this[TagField.Artist], number(TagField.Year), number(TagField.OriginalYear),
-                this[TagField.Release],
-            ),
+            tags = albumTags(AlbumKeys.Own),
             flags = was.flags.copy(noScrobble = noScrobble, mix = mix, singles = singles),
             newArt = newArt,
             resetArt = resetArt,
         )
         is TagValues.Artist -> TagValues.Artist(ArtistTags(this[TagField.Name], this[TagField.SortName]))
-        is TagValues.Track -> was.copy(
-            tags = TrackTags(
-                this[TagField.Title], this[TagField.Artist], number(TagField.TrackNo), number(TagField.DiscNo),
-                number(TagField.Year), this[TagField.Genre],
+        is TagValues.Track -> {
+            val album = was.album
+            was.copy(
+                tags = TrackTags(
+                    this[TagField.Title], this[TagField.Artist], number(TagField.TrackNo), number(TagField.DiscNo),
+                    number(TagField.Year), this[TagField.Genre], this[TagField.ArtistUid], this[TagField.Album],
+                    this[TagField.AlbumArtist], this[TagField.AlbumUid], this[TagField.AlbumArtistUid], was.tags.albumTracks,
+                ),
+                // On an album treated as singles the flags and the cover are the album's.
+                mix = if (album != null) was.mix else mix,
+                newArt = if (was.single) newArt else null,
+                resetArt = was.single && resetArt,
+                album = album?.copy(
+                    tags = albumTags(AlbumKeys.Singles),
+                    flags = album.flags.copy(noScrobble = noScrobble, mix = mix, singles = singles),
+                    newArt = newArt,
+                    resetArt = resetArt,
+                ),
+            )
+        }
+        is TagValues.Tracks -> was.copy(
+            tags = was.tags.copy(
+                artist = this[TagField.Artist], artistUid = this[TagField.ArtistUid], discNo = number(TagField.DiscNo),
+                year = number(TagField.Year), genre = this[TagField.Genre], album = this[TagField.Album],
+                albumArtist = this[TagField.AlbumArtist], albumUid = this[TagField.AlbumUid],
+                albumArtistUid = this[TagField.AlbumArtistUid],
             ),
-            mix = mix,
         )
     }
+
+    /** Whether field [bit] ([TrackFields]) is one several tracks differ in, so empty keeps each one's. */
+    fun mixed(bit: Int): Boolean = ((saved as? TagValues.Tracks)?.mixed ?: 0) and bit != 0
 
     /** Whether leaving now would lose something. */
     val changed: Boolean get() = saved != null && values() != saved
@@ -332,9 +433,9 @@ internal fun TagEditorScreen(editor: TagEditor, playback: Playback, target: TagT
             DismissibleScreen(DismissDirection.Right, onDismissed = { searching = false }) { dismiss ->
                 ReleaseSearchPage(
                     editor,
-                    target.uid,
-                    form[TagField.Artist],
-                    form[TagField.Title],
+                    (form.saved as? TagValues.Track)?.tags?.albumUid ?: target.uid,
+                    form[form.albumKeys.artist],
+                    form[form.albumKeys.title],
                     onBack = { dismiss() },
                     onUse = { tags ->
                         form.fill(tags)
@@ -470,13 +571,19 @@ private fun TagPage(
             },
         )
     }
-    val title = when (form.target.kind) {
-        TagTarget.Kind.Album -> R.string.edit_album_title
-        TagTarget.Kind.Artist -> R.string.edit_artist_title
-        TagTarget.Kind.Track -> R.string.edit_track_title
+    val track = form.saved as? TagValues.Track
+    val title = when {
+        form.target.kind == TagTarget.Kind.Tracks -> {
+            val n = form.target.uids.size
+            pluralStringResource(R.plurals.edit_tracks_title, n, n)
+        }
+        form.target.kind == TagTarget.Kind.Album -> stringResource(R.string.edit_album_title)
+        form.target.kind == TagTarget.Kind.Artist -> stringResource(R.string.edit_artist_title)
+        track != null && (track.single || track.album != null) -> stringResource(R.string.edit_single_title)
+        else -> stringResource(R.string.edit_track_title)
     }
     TagFrame(
-        stringResource(title),
+        title,
         start = {
             TextButton(onClick = onLeave, enabled = !form.stopping) { Text(stringResource(R.string.cancel)) }
         },
@@ -508,29 +615,43 @@ private fun TagPage(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 when (form.target.kind) {
-                    TagTarget.Kind.Album -> AlbumFields(editor, form, save, onSearch)
+                    TagTarget.Kind.Album -> AlbumFields(editor, form, AlbumKeys.Own, save, onSearch)
                     TagTarget.Kind.Artist -> ArtistFields(form, save)
-                    TagTarget.Kind.Track -> TrackFields(form, save)
+                    TagTarget.Kind.Track -> if (track?.album != null) {
+                        // An album treated as singles and the single on it, together.
+                        SectionHeading(stringResource(R.string.edit_section_singles_album))
+                        AlbumFields(editor, form, AlbumKeys.Singles, save, onSearch)
+                        SectionHeading(stringResource(R.string.edit_section_single))
+                        TrackFields(editor, form, save)
+                    } else {
+                        TrackFields(editor, form, save)
+                    }
+                    TagTarget.Kind.Tracks -> TracksFields(editor, form, save)
                 }
             }
         }
     }
 }
 
+/** A heading over a part of the form, where a single and its album are edited together. */
 @Composable
-private fun AlbumFields(editor: TagEditor, form: TagForm, onDone: () -> Unit, onSearch: () -> Unit) {
-    // The cover and its button, and beside them the boxes they're as tall as, as on Windows.
-    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        AlbumCover(editor, form)
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            TagTextField(form, TagField.Title, stringResource(R.string.title))
-            TagTextField(form, TagField.Artist, stringResource(R.string.edit_album_artist))
-        }
-    }
+private fun SectionHeading(text: String) {
+    Text(
+        text,
+        style = MaterialTheme.typography.titleMedium,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.padding(top = 8.dp).semantics { heading() },
+    )
+}
+
+/** What's said under a cover: why it can't change, or what Save will do with it. */
+@Composable
+private fun CoverNote(form: TagForm, shared: Boolean) {
     val note = when {
-        (form.saved as? TagValues.Album)?.canSetArt == false -> R.string.edit_art_no_files
+        form.saved.cover()?.canSet == false -> R.string.edit_art_no_files
         form.newArt != null -> R.string.edit_art_new
         form.resetArt -> R.string.edit_art_automatic_note
+        shared -> R.string.edit_art_shared
         else -> null
     }
     note?.let {
@@ -541,11 +662,28 @@ private fun AlbumFields(editor: TagEditor, form: TagForm, onDone: () -> Unit, on
             modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
         )
     }
+}
+
+/** An album's fields, in [keys]: its own, or those of the album treated as singles that a single is on. */
+@Composable
+private fun AlbumFields(editor: TagEditor, form: TagForm, keys: AlbumKeys, onDone: () -> Unit, onSearch: () -> Unit) {
+    // The cover and its button, and beside them the boxes they're as tall as, as on Windows.
     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        TagTextField(form, TagField.Year, stringResource(R.string.col_year), Modifier.weight(1f), digits = YEAR_DIGITS)
+        AlbumCover(editor, form)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            TagTextField(form, keys.title, stringResource(R.string.title))
+            ChoiceField(
+                editor, form, keys.artist, stringResource(R.string.edit_album_artist), albums = false,
+                clears = listOf(keys.artistUid),
+            ) { form[keys.artistUid] = it.uid }
+        }
+    }
+    CoverNote(form, shared = keys == AlbumKeys.Singles)
+    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        TagTextField(form, keys.year, stringResource(R.string.col_year), Modifier.weight(1f), digits = YEAR_DIGITS)
         TagTextField(
-            form, TagField.OriginalYear, stringResource(R.string.edit_original_year), Modifier.weight(1f),
-            digits = YEAR_DIGITS, onDone = onDone,
+            form, keys.originalYear, stringResource(R.string.edit_original_year), Modifier.weight(1f),
+            digits = YEAR_DIGITS, onDone = if (keys == AlbumKeys.Own) onDone else null,
         )
     }
     // Never typed in, only searched for.
@@ -613,9 +751,9 @@ private fun AlbumCover(editor: TagEditor, form: TagForm) {
             Log.e(TAG, "No picker for a cover", e)
         }
     }
-    val album = form.saved as? TagValues.Album
-    val enabled = form.editable && album?.canSetArt == true
-    val art = form.newArt ?: album?.art
+    val cover = form.saved.cover()
+    val enabled = form.editable && cover?.canSet == true
+    val art = form.newArt ?: cover?.art
     val name = stringResource(
         when {
             form.newArt != null -> R.string.edit_art_new_name
@@ -649,7 +787,7 @@ private fun AlbumCover(editor: TagEditor, form: TagForm) {
         OutlinedButton(onClick = pick, enabled = enabled, modifier = Modifier.fillMaxWidth()) {
             Text(stringResource(R.string.edit_art_change), maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        if (album?.flags?.artChosen == true) {
+        if (cover?.chosen == true) {
             OutlinedButton(
                 onClick = {
                     form.newArt?.let(editor::dropCover)
@@ -671,10 +809,46 @@ private fun ArtistFields(form: TagForm, onDone: () -> Unit) {
     TagTextField(form, TagField.SortName, stringResource(R.string.edit_sort_name), onDone = onDone)
 }
 
+/**
+ * A track's fields. A single's cover goes beside its title and artist, as an album's does; on an
+ * album treated as singles the cover is the album's, above. Artist, Album and Album artist offer
+ * what the library has as they're typed in, and picking one binds the track to it.
+ */
 @Composable
-private fun TrackFields(form: TagForm, onDone: () -> Unit) {
-    TagTextField(form, TagField.Title, stringResource(R.string.title))
-    TagTextField(form, TagField.Artist, stringResource(R.string.artist), cue = stringResource(R.string.edit_track_artist_cue))
+private fun TrackFields(editor: TagEditor, form: TagForm, onDone: () -> Unit) {
+    val track = form.saved as? TagValues.Track
+    val artist: @Composable () -> Unit = {
+        ChoiceField(
+            editor, form, TagField.Artist, stringResource(R.string.artist), albums = false,
+            cue = stringResource(R.string.edit_track_artist_cue), clears = listOf(TagField.ArtistUid),
+        ) { form[TagField.ArtistUid] = it.uid }
+    }
+    if (track?.single == true) {
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            AlbumCover(editor, form)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                TagTextField(form, TagField.Title, stringResource(R.string.title))
+                artist()
+            }
+        }
+        CoverNote(form, shared = false)
+    } else {
+        TagTextField(form, TagField.Title, stringResource(R.string.title))
+        artist()
+    }
+    ChoiceField(
+        editor, form, TagField.Album, stringResource(R.string.edit_album), albums = true,
+        clears = listOf(TagField.AlbumUid),
+    ) { choice ->
+        form[TagField.Album] = choice.name
+        form[TagField.AlbumArtist] = choice.artist.orEmpty()
+        form[TagField.AlbumUid] = choice.uid
+        form[TagField.AlbumArtistUid] = ""
+    }
+    ChoiceField(
+        editor, form, TagField.AlbumArtist, stringResource(R.string.edit_album_artist), albums = false,
+        clears = listOf(TagField.AlbumUid, TagField.AlbumArtistUid),
+    ) { form[TagField.AlbumArtistUid] = it.uid }
     // Two to a row: three leave a phone no room for the labels.
     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         TagTextField(form, TagField.TrackNo, stringResource(R.string.edit_track_number), Modifier.weight(1f), digits = NUMBER_DIGITS)
@@ -690,6 +864,177 @@ private fun TrackFields(form: TagForm, onDone: () -> Unit) {
                 form.mix = it
             }
         }
+    }
+}
+
+/**
+ * Several tracks' fields: those they share, the others empty, saying each keeps its own unless
+ * something is typed. Title and track number are each track's alone, so not here. Picking or
+ * naming an album puts them all on it.
+ */
+@Composable
+private fun TracksFields(editor: TagEditor, form: TagForm, onDone: () -> Unit) {
+    val keep = stringResource(R.string.edit_mixed)
+    fun cue(bit: Int, otherwise: String? = null) = if (form.mixed(bit)) keep else otherwise
+    ChoiceField(
+        editor, form, TagField.Artist, stringResource(R.string.artist), albums = false,
+        cue = cue(TagBits.ARTIST, stringResource(R.string.edit_track_artist_cue)), clears = listOf(TagField.ArtistUid),
+    ) { form[TagField.ArtistUid] = it.uid }
+    ChoiceField(
+        editor, form, TagField.Album, stringResource(R.string.edit_album), albums = true,
+        cue = cue(TagBits.ALBUM), clears = listOf(TagField.AlbumUid),
+    ) { choice ->
+        form[TagField.Album] = choice.name
+        form[TagField.AlbumArtist] = choice.artist.orEmpty()
+        form[TagField.AlbumUid] = choice.uid
+        form[TagField.AlbumArtistUid] = ""
+    }
+    ChoiceField(
+        editor, form, TagField.AlbumArtist, stringResource(R.string.edit_album_artist), albums = false,
+        cue = cue(TagBits.ALBUM), clears = listOf(TagField.AlbumUid, TagField.AlbumArtistUid),
+    ) { form[TagField.AlbumArtistUid] = it.uid }
+    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        TagTextField(
+            form, TagField.DiscNo, stringResource(R.string.edit_disc_number), Modifier.weight(1f), digits = NUMBER_DIGITS,
+            cue = cue(TagBits.DISC),
+        )
+        TagTextField(
+            form, TagField.Year, stringResource(R.string.col_year), Modifier.weight(1f), digits = YEAR_DIGITS,
+            cue = cue(TagBits.YEAR),
+        )
+    }
+    TagTextField(form, TagField.Genre, stringResource(R.string.edit_genre), cue = cue(TagBits.GENRE), onDone = onDone)
+}
+
+/**
+ * A text box of [form]'s that offers, as it's typed in, the library's albums ([albums]) or artists
+ * whose names hold what's typed, in a list under it that leaves the keyboard where it is. Typing
+ * empties the [clears] fields, the uids of what was picked before; picking one fills the box with
+ * its name and calls [onPick]. A name the library doesn't have is said to be new: Save makes it.
+ */
+@Composable
+private fun ChoiceField(
+    editor: TagEditor,
+    form: TagForm,
+    field: TagField,
+    label: String,
+    albums: Boolean,
+    cue: String? = null,
+    clears: List<TagField> = emptyList(),
+    onPick: (EditChoice) -> Unit,
+) {
+    var focused by remember { mutableStateOf(false) }
+    var typed by remember { mutableStateOf(false) } // since it was last picked from or focused
+    var open by remember { mutableStateOf(false) }
+    var found by remember { mutableStateOf<List<TagChoice>>(emptyList()) }
+    var width by remember { mutableIntStateOf(0) }
+    val text = form[field]
+    LaunchedEffect(text, typed) {
+        if (!typed || text.isBlank()) {
+            found = emptyList()
+            open = false
+            return@LaunchedEffect
+        }
+        delay(CHOICE_DELAY_MS) // what's typed fast is looked up once
+        found = editor.choices(albums, text)
+        open = focused
+    }
+    Box {
+        OutlinedTextField(
+            value = text,
+            onValueChange = { value ->
+                form[field] = value
+                clears.forEach { form[it] = "" }
+                typed = true
+            },
+            enabled = form.editable,
+            singleLine = true,
+            label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            supportingText = if (cue != null && text.isEmpty()) ({ Text(cue) }) else null,
+            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words, imeAction = ImeAction.Next),
+            modifier = Modifier
+                .fillMaxWidth()
+                .onGloballyPositioned { width = it.size.width }
+                .onFocusChanged {
+                    focused = it.isFocused
+                    if (!it.isFocused) {
+                        open = false
+                        typed = false
+                    }
+                },
+        )
+        val listName = stringResource(R.string.edit_choices)
+        val isNew = text.isNotBlank() && found.none { it.choice.name.equals(text.trim(), ignoreCase = true) }
+        DropdownMenu(
+            expanded = open && focused && (found.isNotEmpty() || isNew),
+            onDismissRequest = { open = false },
+            // Not focusable, so the keyboard stays up and typing goes on in the box.
+            properties = PopupProperties(focusable = false),
+            modifier = Modifier
+                .width(with(LocalDensity.current) { width.toDp() })
+                .semantics { contentDescription = listName },
+        ) {
+            val separator = stringResource(R.string.separator_dot)
+            found.forEach { item ->
+                val c = item.choice
+                val details = if (albums) {
+                    listOfNotNull(
+                        c.artist?.takeIf(String::isNotEmpty),
+                        c.year.takeIf { it != 0 }?.toString(),
+                        if (c.isSingle) stringResource(R.string.edit_choice_single)
+                        else pluralStringResource(R.plurals.tracks, c.trackCount, c.trackCount),
+                    )
+                } else {
+                    listOf(pluralStringResource(R.plurals.tracks, c.trackCount, c.trackCount))
+                }.joinToString(separator)
+                DropdownMenuItem(
+                    text = {
+                        Column {
+                            Text(c.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                details,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    },
+                    leadingIcon = if (albums) ({ ChoiceArt(item) }) else null,
+                    onClick = {
+                        form[field] = c.name
+                        onPick(c)
+                        typed = false
+                        open = false
+                    },
+                )
+            }
+            if (isNew) {
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            stringResource(if (albums) R.string.edit_choice_new_album else R.string.edit_choice_new_artist, text.trim()),
+                            fontStyle = FontStyle.Italic,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
+                    onClick = { open = false },
+                )
+            }
+        }
+    }
+}
+
+/** An album's cover in the list of choices, so albums of one name are told apart; a blank square for one with none. */
+@Composable
+private fun ChoiceArt(item: TagChoice) {
+    val shape = RoundedCornerShape(4.dp)
+    val art = item.art
+    if (art != null) {
+        AlbumArt(art, contentDescription = null, shape = shape, modifier = Modifier.size(ChoiceArtSize).clip(shape))
+    } else {
+        Box(Modifier.size(ChoiceArtSize).clip(shape).background(MaterialTheme.colorScheme.surfaceVariant))
     }
 }
 
@@ -907,3 +1252,9 @@ private val MaxFormWidth = 640.dp
 
 /** An album's cover in the form: two boxes high, less the button under it. */
 private val CoverSize = 112.dp
+
+/** An album's cover beside its name in the list under the Album box. */
+private val ChoiceArtSize = 40.dp
+
+/** How long typing pauses before what's typed is looked up. */
+private const val CHOICE_DELAY_MS = 150L

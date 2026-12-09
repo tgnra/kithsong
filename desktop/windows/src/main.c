@@ -76,6 +76,7 @@
 #include "smart_editor.h"
 #include "stats_dialog.h"
 #include "sync_bridge.h"
+#include "tidy_prompt.h"
 #include "theme.h"
 #include "track_list.h"
 #include "track_menu.h"
@@ -177,6 +178,7 @@ typedef struct app {
 static app g_app;
 
 static BOOL change_library(BOOL new_empty);
+static BOOL import_found(const char *const *paths, int count);
 static void move_library(void);
 static void schedule_refresh(void);
 static void pair_nearby_uid(const char *clicked);
@@ -823,6 +825,7 @@ static void create_controls(void) {
   g_app.now_playing = now_playing_create(g_app.wnd, ID_NOW_PLAYING);
   g_app.search = search_view_create(g_app.wnd, ID_SEARCH);
   g_app.artists = artist_view_create(g_app.wnd, ID_ARTISTS);
+  artist_view_set_config_dir(g_app.config_dir);
   g_app.home = home_view_create(g_app.wnd, ID_HOME);
   home_view_set_playlist_art_dir(g_app.art_dir);
   refresh_library();
@@ -1065,8 +1068,12 @@ static void on_track_request(int code) {
   BOOL changed = FALSE;
   switch (code) {
     case TLN_ADD_TO_PLAYLIST:
-      changed = add_to_playlist(g_app.wnd, g_app.lib, req->track_uid, req->here,
-                                req->playlist_uid[0] ? req->playlist_uid : NULL);
+      if (req->track_count > 1)
+        changed = add_to_playlist_tracks(g_app.wnd, g_app.lib, req->track_uids, req->track_count, req->here,
+                                         req->playlist_uid[0] ? req->playlist_uid : NULL);
+      else
+        changed = add_to_playlist(g_app.wnd, g_app.lib, req->track_uid, req->here,
+                                  req->playlist_uid[0] ? req->playlist_uid : NULL);
       break;
     case TLN_REMOVE:
       changed = mc_playlist_remove(g_app.lib, req->entry_uid) == MC_OK;
@@ -1093,6 +1100,10 @@ static void on_track_request(int code) {
         changed = smart_edit_dialog(g_app.wnd, g_app.lib, uid);
       break;
     case TLN_DELETE_TRACK:
+      if (req->track_count > 1) {
+        changed = delete_dialog_tracks(g_app.wnd, g_app.lib, req->track_uids, req->track_count);
+        break;
+      }
       for (int i = 0, n = track_list_count(); i < n; i++) {
         track_list_item it = track_list_item_at(i);
         if (strcmp(it.uid, req->track_uid)) continue;
@@ -1107,6 +1118,9 @@ static void on_track_request(int code) {
       changed = edit_dialog_track(g_app.wnd, g_app.lib, track);
       break;
     }
+    case TLN_EDIT_TRACKS: /* the dialog copies them */
+      changed = edit_dialog_tracks(g_app.wnd, g_app.lib, req->track_uids, req->track_count);
+      break;
     case TLN_RESHUFFLE: /* a smart playlist's new order */
       if (!name || strcmp(uid, req->playlist_uid)) break;
       changed = mc_smart_reshuffle(g_app.lib, uid) == MC_OK;
@@ -1397,10 +1411,14 @@ static void library_opened(void) {
   mc_perf_note("library_stress", stress ? "yes" : "no");
 }
 
+/* --demo-library: its folder is the demo's, not one to tidy. */
+static BOOL g_demo_library;
+
 static void start_sync(void) {
   restore_deleted(); /* the library just opened */
   library_opened();
   sync_bridge_start(g_app.wnd, g_app.lib, g_app.config_dir, mc_settings_device_name(g_app.settings));
+  if (!g_demo_library) tidy_prompt_start(g_app.wnd, g_app.lib, g_app.config_dir);
   playback_set_library(g_app.lib, g_app.config_dir);
   /* After a library switch on the Sync page, it shows again on the new sync. */
   if (g_app.page == PAGE_SYNC) open_sync_page();
@@ -1412,6 +1430,7 @@ static void start_sync(void) {
 static void stop_sync(void) {
   pair_dialog_close_all();
   device_view_open(NULL, NULL);
+  tidy_prompt_stop();
   sync_bridge_stop();
   playback_set_library(NULL, NULL);
   if (waiting_banner_update(NULL)) layout();
@@ -1958,6 +1977,9 @@ static LRESULT CALLBACK wnd_proc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
       }
 #endif
       break;
+    case WM_APP_TIDY:
+      tidy_prompt_receive(lp, import_found);
+      return 0;
     case WM_APP_SYNC:
       on_sync_event(wp, lp);
       return 0;
@@ -2271,6 +2293,51 @@ static char *config_dir(const app_args *args, BOOL from_source, wchar_t *shown, 
   return utf8_from_wide(dir);
 }
 
+/* The tidy prompt's Import: the music found in the library folder, on the Import page. */
+static BOOL import_found(const char *const *paths, int count) {
+  show_page(PAGE_IMPORT);
+  return import_view_start(paths, count);
+}
+
+typedef struct moving_aside {
+  char *dir;
+  mc_music_scan *scan;
+} moving_aside;
+
+static DWORD WINAPI move_aside_main(void *arg) {
+  moving_aside *m = arg;
+  int moved = 0;
+  mc_status st = mc_other_files_move(m->dir, (const char *const *)m->scan->others, m->scan->other_count, &moved);
+  if (st != MC_OK)
+    fprintf(stderr, "kithsong: moved %d of %d files to " MC_OTHER_FILES_DIR " (%s)\n", moved, m->scan->other_count,
+            mc_status_str(st));
+  free(m->dir);
+  mc_music_scan_free(m->scan);
+  free(m);
+  return 0;
+}
+
+/* A first run's folder that had files in it (first_run.h), now that the library is made there:
+ * its music imported where it is, which holds the folder against sweeps meanwhile, then the
+ * rest moved into Other Files on a thread. Takes scan. */
+static void adopt_folder(mc_music_scan *scan) {
+  moving_aside *m = g_app.lib && scan->other_count ? calloc(1, sizeof *m) : NULL;
+  if (g_app.lib && scan->music_count) import_found((const char *const *)scan->music, scan->music_count);
+  const char *dir = g_app.lib ? mc_library_dir(g_app.lib) : NULL;
+  if (m && (m->dir = malloc(strlen(dir) + 1))) {
+    strcpy(m->dir, dir);
+    m->scan = scan;
+    HANDLE thread = CreateThread(NULL, 0, move_aside_main, m, 0, NULL);
+    if (thread) {
+      CloseHandle(thread);
+      return;
+    }
+    free(m->dir);
+  }
+  free(m);
+  mc_music_scan_free(scan);
+}
+
 static void import_paths(const wchar_t *const *wide, int count) {
   char **paths = count ? calloc((size_t)count, sizeof *paths) : NULL;
   int n = 0;
@@ -2463,7 +2530,8 @@ static mc_library *open_library(const char *dir) {
  * FALSE if the user closed it instead. */
 static BOOL open_first_library(void) {
   album_grid_set_first_run(TRUE);
-  char *dir = first_run_choose(g_app.wnd);
+  mc_music_scan *scan = NULL;
+  char *dir = first_run_choose(g_app.wnd, &scan);
   album_grid_set_first_run(FALSE);
   if (!dir) return FALSE;
   mc_settings_set_library_dir(g_app.settings, dir);
@@ -2474,6 +2542,7 @@ static BOOL open_first_library(void) {
   import_view_set_library(g_app.lib);
   settings_view_set_library_dir(mc_settings_library_dir(g_app.settings));
   refresh_library();
+  if (scan) adopt_folder(scan);
   return TRUE;
 }
 
@@ -2883,6 +2952,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show) {
   mc_perf_mark("settings_loaded");
   /* From a checkout there's no asking: a library in the temp folder, unless a test wants the
    * first run itself. If that fails, the first run asks, with no Music folder to offer. */
+  g_demo_library = args.demo_library;
   if (args.demo_library && !use_demo_library(args.page)) {
     mc_settings_free(g_app.settings);
     free(g_app.config_dir);

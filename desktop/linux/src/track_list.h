@@ -3,7 +3,9 @@
  * same art's (art_accent.h). On albums with more than one disc the numbers read "2-5"; in a
  * playlist they count its places. A smart playlist's tracks can't be moved or removed.
  *
- * A GtkListView, so long albums stay cheap. Only one list exists at a time.
+ * A GtkListView, so long albums stay cheap. Only one list exists at a time. Ctrl-click and
+ * Shift-click select several tracks, and the menu opened on them acts on them all where it can:
+ * Queue, Edit... and Remove from Playlist; the rest is for one track at a time.
  */
 #ifndef KITHSONG_TRACK_LIST_H
 #define KITHSONG_TRACK_LIST_H
@@ -43,6 +45,9 @@ typedef struct track_list_callbacks {
   void (*go_to_album)(void *user, const char *album_uid, const char *track_uid);
   void (*go_to_artist)(void *user, const char *artist_uid);
   void *user;
+  /* The track menu's Edit... on several selected tracks (edit_dialog_present_tracks()). After
+   * user, so lists of the others needn't name it. */
+  void (*edit_tracks)(void *user, const char *const *track_uids, int count);
 } track_list_callbacks;
 
 GtkWidget *track_list_new(const track_list_callbacks *cb);

@@ -784,11 +784,20 @@ int main(int argc, char **argv) {
   CHECK(dr.tracks_deleted == 1 && track_rows(&a, &t6) == 0);
   CHECK(problems_are(&a, 1, 0, 0));
 
-  /* Unknown files an archive only reports go on the card, and off it once they've gone. */
+  /* On a desktop an archive's sweep moves unknown files into Other Files, so they never reach
+   * the card. */
   snprintf(p, sizeof p, "%s/stray.txt", a.libdir);
   CHECK(write_bytes(p, "stray"));
   make_old(p);
   CHECK(sync_now(&a, &c, &ra, &rx) == MC_OK);
+  CHECK(ra.files_unknown == 1 && !mc_file_exists(p));
+  CHECK(problems_are(&a, 1, 0, 0));
+  /* Android's archive only reports them: they go on the card, and off it once they've gone. */
+  CHECK(write_bytes(p, "stray"));
+  make_old(p);
+  mc_orphans_permanent = 1;
+  CHECK(sync_now(&a, &c, &ra, &rx) == MC_OK);
+  mc_orphans_permanent = 0;
   CHECK(ra.files_unknown == 1 && mc_file_exists(p));
   CHECK(problems_are(&a, 1, 1, 0));
   CHECK(mc_remove(p) == MC_OK);

@@ -21,4 +21,4 @@ Discover devices automatically over the local network and pair them with a 6 dig
 
 ![The Android version of the app showing an album](images/android-light.jpg)
 
-Take your music with you. Windows laptop, Linux workstation, Android phone. Have your original library on your workstation and sync a subset to your phone, or transcoded files to your laptop. Sync just a playlist or two to your phone for when you go running.
+Take your music with you. Windows laptop, Linux workstation, Android phone. Have your original library on your workstation and sync a subset to your phone, or transcoded files to your laptop. Sync just a playlist or two to your phone if you're low on storage.

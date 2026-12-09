@@ -78,7 +78,7 @@ static struct {
 
   mc_library *lib; /* the shown album's or playlist's */
   GListStore *store;
-  GtkSingleSelection *selection;
+  GtkMultiSelection *selection; /* Ctrl-click toggles a track, Shift-click a run of them */
   GtkWidget *view, *scroller;
   GtkWidget *cover, *title, *artist, *summary;
   GCancellable *cover_loading;
@@ -88,6 +88,8 @@ static struct {
   GMenuModel *album_menu, *playlist_menu; /* what it shows */
   GSimpleAction *move_up, *move_down, *go_to_album, *go_to_artist;
   GSimpleAction *queue;           /* the track menu's Queue */
+  GSimpleAction *add_to_playlist, *delete_track; /* for one track only */
+  int menu_count;                 /* the tracks the menu acts on: the selection, if it was opened on it */
   char menu_uid[MC_UID_STRLEN];   /* the track it was opened on */
   char menu_entry[MC_UID_STRLEN]; /* and its playlist entry, or "" */
   char menu_album[MC_UID_STRLEN]; /* and its album and artist, or "" */
@@ -145,6 +147,20 @@ static gboolean album_to_go_to(const char *album_uid) {
   return track_menu_album_has_page(s.lib, album_uid);
 }
 
+/* The selected tracks, in order (borrowed); the caller frees the array. */
+static GPtrArray *selected_tracks(void) {
+  GPtrArray *out = g_ptr_array_new();
+  GtkBitset *set = gtk_selection_model_get_selection(GTK_SELECTION_MODEL(s.selection));
+  GtkBitsetIter iter;
+  guint pos;
+  for (gboolean ok = gtk_bitset_iter_init_first(&iter, set, &pos); ok; ok = gtk_bitset_iter_next(&iter, &pos)) {
+    TrackItem *t = track_at(pos);
+    if (t) g_ptr_array_add(out, t);
+  }
+  gtk_bitset_unref(set);
+  return out;
+}
+
 /* Makes the track menu (and the keys) act on the track at pos: in a playlist its items
  * include Move Up, Move Down and Remove from Playlist. Go to album and Go to artist show
  * where there's a page to go to. FALSE if there's no track there. */
@@ -164,6 +180,26 @@ static gboolean menu_for(guint pos) {
   gtk_popover_menu_set_menu_model(GTK_POPOVER_MENU(s.menu), playlist ? s.playlist_menu : s.album_menu);
   g_simple_action_set_enabled(s.move_up, playlist && s.menu_pos > 0);
   g_simple_action_set_enabled(s.move_down, playlist && s.menu_pos + 1 < g_list_model_get_n_items(G_LIST_MODEL(s.store)));
+  /* Opened on several selected tracks: Queue, Edit and Remove from Playlist take them all, and
+   * what's for one track at a time is greyed out. */
+  s.menu_count = 1;
+  if (gtk_selection_model_is_selected(GTK_SELECTION_MODEL(s.selection), pos)) {
+    GPtrArray *sel = selected_tracks();
+    s.menu_count = MAX(1, (int)sel->len);
+    gboolean any_here = FALSE;
+    for (guint i = 0; i < sel->len; i++) any_here |= ((TrackItem *)g_ptr_array_index(sel, i))->path != NULL;
+    if (s.menu_count > 1) track_menu_enable_queue(s.queue, any_here);
+    g_ptr_array_free(sel, TRUE);
+  }
+  gboolean one = s.menu_count == 1;
+  g_simple_action_set_enabled(s.add_to_playlist, one);
+  g_simple_action_set_enabled(s.delete_track, one);
+  if (!one) {
+    g_simple_action_set_enabled(s.go_to_album, FALSE);
+    g_simple_action_set_enabled(s.go_to_artist, FALSE);
+    g_simple_action_set_enabled(s.move_up, FALSE);
+    g_simple_action_set_enabled(s.move_down, FALSE);
+  }
   return TRUE;
 }
 
@@ -180,7 +216,9 @@ static void on_row_menu(GtkGestureClick *click, int n_press, double x, double y,
   if (!r->track || !r->item) return;
   gtk_gesture_set_state(GTK_GESTURE(click), GTK_EVENT_SEQUENCE_CLAIMED);
   guint pos = gtk_list_item_get_position(r->item);
-  gtk_single_selection_set_selected(s.selection, pos);
+  /* On a selected track the menu is for all of them; elsewhere for that track alone. */
+  if (!gtk_selection_model_is_selected(GTK_SELECTION_MODEL(s.selection), pos))
+    gtk_selection_model_select_item(GTK_SELECTION_MODEL(s.selection), pos, TRUE);
   menu_for(pos);
   GtkWidget *widget = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(click));
   graphene_point_t at;
@@ -512,9 +550,42 @@ static void on_remove(GSimpleAction *action, GVariant *param, gpointer user) {
   (void)action;
   (void)param;
   (void)user;
+  if (!s.cb.remove) return;
+  if (s.menu_count > 1) { /* every selected entry, copied first as each removal shows the list again */
+    GPtrArray *sel = selected_tracks();
+    GPtrArray *entries = g_ptr_array_new_with_free_func(g_free);
+    for (guint i = 0; i < sel->len; i++) {
+      TrackItem *t = g_ptr_array_index(sel, i);
+      if (t->entry_uid[0]) g_ptr_array_add(entries, g_strdup(t->entry_uid));
+    }
+    g_ptr_array_free(sel, TRUE);
+    for (guint i = 0; i < entries->len; i++) s.cb.remove(s.cb.user, g_ptr_array_index(entries, i));
+    g_ptr_array_free(entries, TRUE);
+    return;
+  }
   char entry[MC_UID_STRLEN];
   memcpy(entry, s.menu_entry, sizeof entry);
-  if (s.cb.remove && entry[0]) s.cb.remove(s.cb.user, entry);
+  if (entry[0]) s.cb.remove(s.cb.user, entry);
+}
+
+/* Queue: the track, or every selected one with a file here, in order. */
+static void on_queue(GSimpleAction *action, GVariant *param, gpointer user) {
+  (void)action;
+  (void)param;
+  (void)user;
+  if (s.menu_count <= 1) {
+    if (s.menu_uid[0]) playback_add(MC_UP_NEXT_TRACK, s.menu_uid, NULL);
+    return;
+  }
+  GPtrArray *sel = selected_tracks();
+  GPtrArray *uids = g_ptr_array_new_with_free_func(g_free);
+  for (guint i = 0; i < sel->len; i++) {
+    TrackItem *t = g_ptr_array_index(sel, i);
+    if (t->path) g_ptr_array_add(uids, g_strdup(t->uid));
+  }
+  g_ptr_array_free(sel, TRUE);
+  for (guint i = 0; i < uids->len; i++) playback_add(MC_UP_NEXT_TRACK, g_ptr_array_index(uids, i), NULL);
+  g_ptr_array_free(uids, TRUE);
 }
 
 /* The header menu's Queue: the playlist shown. */
@@ -576,13 +647,26 @@ static void on_edit_track(GSimpleAction *action, GVariant *param, gpointer user)
   (void)action;
   (void)param;
   (void)user;
+  if (s.menu_count > 1 && s.cb.edit_tracks) {
+    GPtrArray *sel = selected_tracks();
+    GPtrArray *uids = g_ptr_array_new_with_free_func(g_free);
+    for (guint i = 0; i < sel->len; i++) g_ptr_array_add(uids, g_strdup(((TrackItem *)g_ptr_array_index(sel, i))->uid));
+    g_ptr_array_free(sel, TRUE);
+    s.cb.edit_tracks(s.cb.user, (const char *const *)uids->pdata, (int)uids->len);
+    g_ptr_array_free(uids, TRUE);
+    return;
+  }
   if (s.cb.edit_track && s.menu_uid[0]) s.cb.edit_track(s.cb.user, s.menu_uid);
 }
 
 /* --- Keys: Delete, Alt+Up/Down, F2 and the Menu key, as on Windows (Enter is the view's) --- */
 
+/* The first selected track, which the keys act on. */
 static guint selected(void) {
-  return gtk_single_selection_get_selected(s.selection);
+  GtkBitset *set = gtk_selection_model_get_selection(GTK_SELECTION_MODEL(s.selection));
+  guint pos = gtk_bitset_is_empty(set) ? GTK_INVALID_LIST_POSITION : gtk_bitset_get_minimum(set);
+  gtk_bitset_unref(set);
+  return pos;
 }
 
 /* After Delete or Alt+Up/Down has reloaded the list: the focus back on the selected track,
@@ -723,12 +807,12 @@ static void on_menu_closed(GtkPopover *menu, gpointer list) {
  * header menu's "playlist." actions. */
 static void build_menu(GtkWidget *pane) {
   GSimpleActionGroup *actions = g_simple_action_group_new();
-  s.queue = track_menu_add_queue_action(actions, s.menu_uid);
-  add_action(actions, "add-to-playlist", on_add_to_playlist);
+  s.queue = add_action(actions, "queue", on_queue);
+  s.add_to_playlist = add_action(actions, "add-to-playlist", on_add_to_playlist);
   s.move_up = add_action(actions, "move-up", on_move);
   s.move_down = add_action(actions, "move-down", on_move);
   add_action(actions, "remove", on_remove);
-  add_action(actions, "delete", on_delete_track);
+  s.delete_track = add_action(actions, "delete", on_delete_track);
   add_action(actions, "edit", on_edit_track);
   s.go_to_album = add_action(actions, "go-to-album", on_go_to);
   s.go_to_artist = add_action(actions, "go-to-artist", on_go_to);
@@ -756,9 +840,7 @@ GtkWidget *track_list_new(const track_list_callbacks *cb) {
   s.cb = *cb;
   s.rows = g_ptr_array_new();
   s.store = g_list_store_new(TRACK_TYPE_ITEM);
-  s.selection = gtk_single_selection_new(G_LIST_MODEL(s.store));
-  gtk_single_selection_set_autoselect(s.selection, FALSE);
-  gtk_single_selection_set_can_unselect(s.selection, TRUE);
+  s.selection = gtk_multi_selection_new(G_LIST_MODEL(s.store));
 
   GtkListItemFactory *factory = gtk_signal_list_item_factory_new();
   g_signal_connect(factory, "setup", G_CALLBACK(row_setup), NULL);
@@ -829,7 +911,8 @@ void track_list_show(mc_library *lib, AlbumItem *album) {
   gboolean same = album && s.album && !strcmp(album->uid, s.album->uid);
   /* The selected track; in a playlist, its entry, as a track can be in it twice. */
   char keep[MC_UID_STRLEN] = "";
-  TrackItem *sel = gtk_single_selection_get_selected_item(s.selection);
+  guint first = selected();
+  TrackItem *sel = first != GTK_INVALID_LIST_POSITION ? track_at(first) : NULL;
   gboolean entries = album && album->is_playlist && !album->is_smart; /* else by track */
   if (same && sel) memcpy(keep, entries ? sel->entry_uid : sel->uid, sizeof keep);
   /* A playlist's picture changes with its tracks, and an album's cover may have arrived. */
@@ -878,7 +961,10 @@ void track_list_show(mc_library *lib, AlbumItem *album) {
   }
   mc_track_list_free(list);
   g_list_store_splice(s.store, 0, g_list_model_get_n_items(G_LIST_MODEL(s.store)), (gpointer *)items, (guint)n);
-  gtk_single_selection_set_selected(s.selection, selected);
+  if (selected != GTK_INVALID_LIST_POSITION)
+    gtk_selection_model_select_item(GTK_SELECTION_MODEL(s.selection), selected, TRUE);
+  else
+    gtk_selection_model_unselect_all(GTK_SELECTION_MODEL(s.selection));
   for (int i = 0; i < n; i++) g_object_unref(items[i]);
   g_free(items);
 

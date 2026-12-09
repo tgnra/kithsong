@@ -7,6 +7,7 @@
 #include <jni.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "kithcore/edit.h"
 #include "kithcore/kithcore.h"
@@ -34,11 +35,12 @@ static jstring tag_string(JNIEnv *env, const char *s) {
 /* An AlbumTags of t, or NULL with an exception pending. */
 static jobject album_tags_object(JNIEnv *env, const mc_album_tags *t) {
   jclass cls;
-  jmethodID ctor = jni_ctor(env, JNI_CLASS("AlbumTags"), "(" J_STRING J_STRING "II" J_STRING ")V", &cls);
+  jmethodID ctor = jni_ctor(env, JNI_CLASS("AlbumTags"), "(" J_STRING J_STRING "II" J_STRING J_STRING ")V", &cls);
   if (!ctor) return NULL;
   jstring title = tag_string(env, t->title), artist = tag_string(env, t->artist), mb = tag_string(env, t->mb_albumid);
-  if (!title || !artist || !mb) return NULL;
-  return (*env)->NewObject(env, cls, ctor, title, artist, (jint)t->year, (jint)t->original_year, mb);
+  jstring artist_uid = tag_string(env, t->artist_uid);
+  if (!title || !artist || !mb || !artist_uid) return NULL;
+  return (*env)->NewObject(env, cls, ctor, title, artist, (jint)t->year, (jint)t->original_year, mb, artist_uid);
 }
 
 JNI_FN(jobject, EditNatives, nativeAlbumTags, jlong handle, jstring uid) {
@@ -50,13 +52,21 @@ JNI_FN(jobject, EditNatives, nativeAlbumTags, jlong handle, jstring uid) {
   return out;
 }
 
+/* uid into a uid field: "" for null or one too long to be a uid. */
+static void copy_uid(char out[MC_UID_STRLEN], const char *uid) {
+  out[0] = '\0';
+  if (uid && strlen(uid) < MC_UID_STRLEN) strcpy(out, uid);
+}
+
 JNI_FN(void, EditNatives, nativeSetAlbumTags, jlong handle, jstring uid, jbyteArray title, jbyteArray artist,
-       jint year, jint original_year, jstring mb_albumid) {
+       jint year, jint original_year, jstring mb_albumid, jstring artist_uid) {
   JNI_STR(cuid, uid);
   JNI_STR(cmb, mb_albumid);
+  JNI_STR(cartist_uid, artist_uid);
   char *ctitle = text_of(env, title), *cartist = ctitle ? text_of(env, artist) : NULL;
   if (cartist) {
-    mc_album_tags t = {ctitle, cartist, year, original_year, (char *)cmb};
+    mc_album_tags t = {ctitle, cartist, year, original_year, (char *)cmb, ""};
+    copy_uid(t.artist_uid, cartist_uid);
     jni_check(env, mc_album_tags_set(jni_lib_of(handle), cuid, &t));
   }
   free(ctitle);
@@ -87,32 +97,180 @@ JNI_FN(void, EditNatives, nativeSetArtistTags, jlong handle, jstring uid, jbyteA
   free(csort);
 }
 
+/* A TrackTags of t, or NULL with an exception pending. */
+static jobject track_tags_object(JNIEnv *env, const mc_track_tags *t) {
+  jclass tags;
+  jmethodID ctor = jni_ctor(env, JNI_CLASS("TrackTags"),
+                            "(" J_STRING J_STRING "III" J_STRING J_STRING J_STRING J_STRING J_STRING J_STRING "I)V", &tags);
+  jstring title = ctor ? tag_string(env, t->title) : NULL, artist = title ? tag_string(env, t->artist) : NULL;
+  jstring genre = artist ? tag_string(env, t->genre) : NULL;
+  jstring artist_uid = genre ? tag_string(env, t->artist_uid) : NULL;
+  jstring album = artist_uid ? tag_string(env, t->album) : NULL;
+  jstring album_artist = album ? tag_string(env, t->album_artist) : NULL;
+  jstring album_uid = album_artist ? tag_string(env, t->album_uid) : NULL;
+  jstring album_artist_uid = album_uid ? tag_string(env, t->album_artist_uid) : NULL;
+  if (!album_artist_uid) return NULL;
+  return (*env)->NewObject(env, tags, ctor, title, artist, (jint)t->track_no, (jint)t->disc_no, (jint)t->year, genre,
+                           artist_uid, album, album_artist, album_uid, album_artist_uid, (jint)t->album_tracks);
+}
+
 JNI_FN(jobject, EditNatives, nativeTrackTags, jlong handle, jstring uid) {
   JNI_STR(cuid, uid, NULL);
   mc_track_tags t = {0};
   JNI_CHECK(mc_track_tags_get(jni_lib_of(handle), cuid, &t), NULL);
-  jobject out = NULL;
-  jclass tags;
-  jmethodID ctor = jni_ctor(env, JNI_CLASS("TrackTags"), "(" J_STRING J_STRING "III" J_STRING ")V", &tags);
-  jstring title = ctor ? tag_string(env, t.title) : NULL, artist = title ? tag_string(env, t.artist) : NULL;
-  jstring genre = artist ? tag_string(env, t.genre) : NULL;
-  if (genre) out = (*env)->NewObject(env, tags, ctor, title, artist, (jint)t.track_no, (jint)t.disc_no, (jint)t.year, genre);
+  jobject out = track_tags_object(env, &t);
   mc_track_tags_clear(&t);
   return out;
 }
 
+/* uids as C strings, malloc'd with their array, or NULL with an exception pending. Free with
+ * free_uids(). */
+static char **uids_of(JNIEnv *env, jobjectArray uids, jsize *count) {
+  *count = (*env)->GetArrayLength(env, uids);
+  char **out = calloc((size_t)(*count ? *count : 1), sizeof *out);
+  if (!out) {
+    throw_status(env, MC_ERR_NOMEM);
+    return NULL;
+  }
+  for (jsize i = 0; i < *count; i++) {
+    jstring s = (*env)->GetObjectArrayElement(env, uids, i);
+    const char *c = s ? (*env)->GetStringUTFChars(env, s, NULL) : NULL;
+    out[i] = c ? strdup(c) : NULL;
+    if (c) (*env)->ReleaseStringUTFChars(env, s, c);
+    if (s) (*env)->DeleteLocalRef(env, s);
+    if (!out[i]) {
+      for (jsize j = 0; j < i; j++) free(out[j]);
+      free(out);
+      if (!(*env)->ExceptionCheck(env)) throw_status(env, MC_ERR_NOMEM);
+      return NULL;
+    }
+  }
+  return out;
+}
+
+static void free_uids(char **uids, jsize count) {
+  for (jsize i = 0; uids && i < count; i++) free(uids[i]);
+  free(uids);
+}
+
+/* Several tracks' tags for one form (mc_tracks_tags_get()): mixed[0] gets the MC_TRACK_* bits
+ * where they differ. */
+JNI_FN(jobject, EditNatives, nativeTracksTags, jlong handle, jobjectArray uids, jintArray mixed) {
+  jsize n;
+  char **cuids = uids_of(env, uids, &n);
+  if (!cuids) return NULL;
+  mc_track_tags t = {0};
+  unsigned differ = 0;
+  mc_status st = mc_tracks_tags_get(jni_lib_of(handle), (const char *const *)cuids, n, &t, &differ);
+  free_uids(cuids, n);
+  JNI_CHECK(st, NULL);
+  jint d = (jint)differ;
+  (*env)->SetIntArrayRegion(env, mixed, 0, 1, &d);
+  jobject out = track_tags_object(env, &t);
+  mc_track_tags_clear(&t);
+  return out;
+}
+
+/* album and album_artist go as text, album_uid picking the album when it isn't "" (mc_track_tags). */
 JNI_FN(void, EditNatives, nativeSetTrackTags, jlong handle, jstring uid, jbyteArray title, jbyteArray artist,
-       jint track_no, jint disc_no, jint year, jbyteArray genre) {
+       jint track_no, jint disc_no, jint year, jbyteArray genre, jstring artist_uid, jbyteArray album,
+       jbyteArray album_artist, jstring album_uid, jstring album_artist_uid) {
   JNI_STR(cuid, uid);
+  JNI_STR(cartist_uid, artist_uid);
+  JNI_STR(calbum_uid, album_uid);
+  JNI_STR(calbum_artist_uid, album_artist_uid);
   char *ctitle = text_of(env, title), *cartist = ctitle ? text_of(env, artist) : NULL;
   char *cgenre = cartist ? text_of(env, genre) : NULL;
-  if (cgenre) {
-    mc_track_tags t = {ctitle, cartist, track_no, disc_no, year, cgenre};
+  char *calbum = cgenre ? text_of(env, album) : NULL;
+  char *calbum_artist = calbum ? text_of(env, album_artist) : NULL;
+  if (calbum_artist) {
+    mc_track_tags t = {0};
+    t.title = ctitle;
+    t.artist = cartist;
+    t.track_no = track_no;
+    t.disc_no = disc_no;
+    t.year = year;
+    t.genre = cgenre;
+    t.album = calbum;
+    t.album_artist = calbum_artist;
+    copy_uid(t.artist_uid, cartist_uid);
+    copy_uid(t.album_uid, calbum_uid);
+    copy_uid(t.album_artist_uid, calbum_artist_uid);
     jni_check(env, mc_track_tags_set(jni_lib_of(handle), cuid, &t));
   }
   free(ctitle);
   free(cartist);
   free(cgenre);
+  free(calbum);
+  free(calbum_artist);
+}
+
+/* The fields (MC_TRACK_*) of these tags on every one of uids, the rest left (mc_tracks_tags_set()). */
+JNI_FN(void, EditNatives, nativeSetTracksTags, jlong handle, jobjectArray uids, jbyteArray artist, jint disc_no,
+       jint year, jbyteArray genre, jstring artist_uid, jbyteArray album, jbyteArray album_artist, jstring album_uid,
+       jstring album_artist_uid, jint fields) {
+  JNI_STR(cartist_uid, artist_uid);
+  JNI_STR(calbum_uid, album_uid);
+  JNI_STR(calbum_artist_uid, album_artist_uid);
+  jsize n;
+  char **cuids = uids_of(env, uids, &n);
+  if (!cuids) return;
+  char *cartist = text_of(env, artist), *cgenre = cartist ? text_of(env, genre) : NULL;
+  char *calbum = cgenre ? text_of(env, album) : NULL;
+  char *calbum_artist = calbum ? text_of(env, album_artist) : NULL;
+  if (calbum_artist) {
+    mc_track_tags t = {0};
+    t.artist = cartist;
+    t.disc_no = disc_no;
+    t.year = year;
+    t.genre = cgenre;
+    t.album = calbum;
+    t.album_artist = calbum_artist;
+    copy_uid(t.artist_uid, cartist_uid);
+    copy_uid(t.album_uid, calbum_uid);
+    copy_uid(t.album_artist_uid, calbum_artist_uid);
+    jni_check(env, mc_tracks_tags_set(jni_lib_of(handle), (const char *const *)cuids, n, &t, (unsigned)fields));
+  }
+  free_uids(cuids, n);
+  free(cartist);
+  free(cgenre);
+  free(calbum);
+  free(calbum_artist);
+}
+
+static jobject new_choice(JNIEnv *env, jclass cls, jmethodID ctor, const void *item) {
+  const mc_edit_choice *c = item;
+  jstring uid = new_string(env, c->uid), name = tag_string(env, c->name);
+  jstring artist = new_string(env, c->artist), cover_dir = new_string(env, c->cover_dir);
+  jobject out = (*env)->NewObject(env, cls, ctor, uid, name, artist, (jint)c->year, (jint)c->track_count,
+                                  (jint)c->album_count, (jboolean)(c->is_single != 0), cover_dir);
+  JNI_DELETE(uid, name, artist, cover_dir);
+  return out;
+}
+
+typedef mc_status (*choices_fn)(mc_library *, const char *, int, mc_edit_choices **);
+
+/* What the library has for a field that picks an album or artist, as an EditChoice[]. */
+static jobjectArray choices(JNIEnv *env, jlong handle, jbyteArray query, jint limit, choices_fn fn) {
+  char *cquery = text_of(env, query);
+  if (!cquery) return NULL;
+  mc_edit_choices *list = NULL;
+  mc_status st = fn(jni_lib_of(handle), cquery, limit, &list);
+  free(cquery);
+  JNI_CHECK(st, NULL);
+  jclass cls;
+  jmethodID ctor = jni_ctor(env, JNI_CLASS("EditChoice"), "(" J_STRING J_STRING J_STRING "IIIZ" J_STRING ")V", &cls);
+  jobjectArray out = ctor ? JNI_OBJECT_ARRAY(cls, ctor, list->items, list->count, new_choice) : NULL;
+  mc_edit_choices_free(list);
+  return out;
+}
+
+JNI_FN(jobjectArray, EditNatives, nativeAlbumChoices, jlong handle, jbyteArray query, jint limit) {
+  return choices(env, handle, query, limit, mc_album_choices);
+}
+
+JNI_FN(jobjectArray, EditNatives, nativeArtistChoices, jlong handle, jbyteArray query, jint limit) {
+  return choices(env, handle, query, limit, mc_artist_choices);
 }
 
 /* The album's flags: {no_scrobble, mix, art_chosen, singles}. */
@@ -181,6 +339,17 @@ JNI_FN(jstring, EditNatives, nativeAlbumArt, jlong handle, jstring uid) {
   return out;
 }
 
+/* A single's cover here, null if it has none (a track with no album can still have one); throws
+ * MC_ERR_NOT_FOUND if the track has no file here. */
+JNI_FN(jstring, EditNatives, nativeTrackArt, jlong handle, jstring uid) {
+  JNI_STR(cuid, uid, NULL);
+  char *path = NULL;
+  JNI_CHECK(mc_track_art_get(jni_lib_of(handle), cuid, &path), NULL);
+  jstring out = new_string(env, path);
+  mc_free(path);
+  return out;
+}
+
 /* image's bytes, malloc'd, or NULL with an exception pending. An empty one is still a pointer. */
 static void *image_of(JNIEnv *env, jbyteArray image, size_t *len) {
   jsize n = (*env)->GetArrayLength(env, image);
@@ -208,6 +377,14 @@ JNI_FN(void, EditNatives, nativeSetAlbumArt, jlong handle, jstring uid, jbyteArr
   size_t len = 0;
   void *bytes = image_of(env, image, &len);
   if (bytes) jni_check(env, mc_album_art_set(jni_lib_of(handle), cuid, bytes, len));
+  free(bytes);
+}
+
+JNI_FN(void, EditNatives, nativeSetTrackArt, jlong handle, jstring uid, jbyteArray image) {
+  JNI_STR(cuid, uid);
+  size_t len = 0;
+  void *bytes = image_of(env, image, &len);
+  if (bytes) jni_check(env, mc_track_art_set(jni_lib_of(handle), cuid, bytes, len));
   free(bytes);
 }
 

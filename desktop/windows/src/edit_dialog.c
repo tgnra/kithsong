@@ -69,7 +69,8 @@ enum {
   DROP_INSET = 4, /* the ring round the window while a file is over it */
 };
 
-enum { TIMER_SPIN = 1 }; /* the list's scroller has 101 and 102 */
+enum { TIMER_SPIN = 1, TIMER_CHOICES = 2 }; /* the list's scroller has 101 and 102 */
+enum { CHOICES_MS = 150, CHOICES_MAX = 8, CHOICE_PAD = 6 };
 enum { SPIN_MS = 90, SPIN_DOTS = 8 };
 
 /* DwmSetWindowAttribute's DWMWA_WINDOW_CORNER_PREFERENCE (Windows 11), DWMWCP_ROUND. */
@@ -87,13 +88,18 @@ enum field {
   F_ORIGINAL_YEAR,
   F_GENRE,
   F_MB,
+  F_ALBUM,        /* a track's album and album artist, picked as typed */
+  F_ALBUM_ARTIST,
+  F_AL_TITLE,     /* a singles album's, over its single's own (see load()) */
+  F_AL_ARTIST,
+  F_AL_YEAR,
   NUM_FIELDS,
 };
 
 /* Its other parts, and the search window's, numbered on from those. */
 enum { ID_ART_COVER = NUM_FIELDS, ID_ART_CHANGE, ID_ART_AUTO, ID_SEARCH_MB, ID_UNLINK_MB, ID_NO_SCROBBLE, ID_MIX, ID_SINGLES, ID_SAVE, ID_CANCEL, ID_CLOSE, ID_SEARCH, ID_LIST, ID_USE };
 
-typedef enum { KIND_ALBUM, KIND_ARTIST, KIND_TRACK } edit_kind;
+typedef enum { KIND_ALBUM, KIND_ARTIST, KIND_TRACK, KIND_TRACKS } edit_kind; /* TRACKS: several at once */
 
 /* --- Jobs: core calls off the UI thread --- */
 
@@ -113,8 +119,15 @@ typedef struct job {
   /* Save. */
   edit_kind kind;
   char *text[NUM_FIELDS];
+  char picked[NUM_FIELDS][MC_UID_STRLEN]; /* what was picked for a field from the library */
+  char album[MC_UID_STRLEN];              /* a single's album, "" for none */
+  BOOL combined, single;                  /* as g_form's */
   mc_album_flags flags;
   BOOL set_tags, set_flags, tags_saved, flags_saved;
+  BOOL set_album_tags, album_tags_saved; /* a singles album's, with its single */
+  char (*uids)[MC_UID_STRLEN];           /* several tracks', and the fields (MC_TRACK_*) to set on them */
+  int count;
+  unsigned fields;
   /* A new cover: the image, to save or, read from art_path, to check. */
   wchar_t *art_path;
   unsigned char *art;
@@ -137,6 +150,7 @@ static HANDLE g_jobs_idle;   /* set while none is */
 
 static void job_free(job *j) {
   for (int i = 0; i < NUM_FIELDS; i++) free(j->text[i]);
+  free(j->uids);
   free(j->art_path);
   free(j->art);
   free(j->artist);
@@ -196,7 +210,7 @@ typedef struct part {
   BOOL checked, disabled;
 } part;
 
-enum { MAX_PARTS = 16 };
+enum { MAX_PARTS = 32 };
 
 typedef struct sheet sheet;
 
@@ -219,6 +233,7 @@ struct sheet {
   part parts[MAX_PARTS];
   int nparts;
   enum mc_str_id title;
+  wchar_t title_text[128]; /* in place of title, if set: one with a number in it */
   int hot, pressed, focus;
   BOOL show_focus; /* the keyboard has been used, so the focus ring shows */
   BOOL show_keys;  /* Alt has been pressed, or Windows always shows them: access keys are underlined */
@@ -236,6 +251,10 @@ struct sheet {
   int ui_parts[MAX_PARTS]; /* the parts screen readers get from us: all but the fields */
   int ui_count;
 };
+
+static const wchar_t *sheet_title(const sheet *s) {
+  return s->title_text[0] ? s->title_text : sheet_title(s);
+}
 
 static int scale(const sheet *s, int px) {
   return MulDiv(px, (int)s->dpi, USER_DEFAULT_SCREEN_DPI);
@@ -608,7 +627,7 @@ static void paint(sheet *s, HDC dc) {
   if (!canvas_reserve(&s->buf, s->w, s->h)) return;
   canvas *c = &s->buf;
   canvas_clear(c, &all, theme.bg, theme.mica ? 0 : 255);
-  canvas_text(c, mc_wstr(s->title), -1, &s->heading_rc, DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX, s->heading_font,
+  canvas_text(c, sheet_title(s), -1, &s->heading_rc, DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX, s->heading_font,
               theme.text);
   if (s->ops->paint) s->ops->paint(c);
   for (int i = 0; i < s->nparts; i++) {
@@ -663,7 +682,7 @@ static BOOL ui_node(sheet *s, int i, uia_node *n) {
   n->parent = UIA_ROOT;
   if (i == UIA_ROOT) {
     n->type = UIA_PaneControlTypeId;
-    lstrcpynW(n->name, mc_wstr(s->title), 512);
+    lstrcpynW(n->name, sheet_title(s), 512);
     n->first = 0;
     n->count = NODE_PARTS + s->ui_count;
     return TRUE;
@@ -671,7 +690,7 @@ static BOOL ui_node(sheet *s, int i, uia_node *n) {
   if (i == NODE_HEADING) {
     n->type = UIA_TextControlTypeId;
     n->rect = s->heading_rc;
-    lstrcpynW(n->name, mc_wstr(s->title), 512);
+    lstrcpynW(n->name, sheet_title(s), 512);
     return TRUE;
   }
   if (i == NODE_MESSAGE) {
@@ -957,6 +976,12 @@ static void on_access_key(sheet *s, wchar_t letter) {
   }
 }
 
+/* The form's, for its fields that pick from the library (below). */
+static BOOL form_choice_key(const MSG *m);
+static void form_field_changed(int field);
+static void form_timer(WPARAM id);
+static void choices_hide(void);
+
 /* The keys a text box leaves to the sheet, seen before they reach it. TRUE if they're used. */
 static BOOL sheet_key(sheet *s, const MSG *m) {
   if (m->hwnd != s->wnd && !IsChild(s->wnd, m->hwnd)) return FALSE;
@@ -974,6 +999,7 @@ static BOOL sheet_key(sheet *s, const MSG *m) {
     return TRUE;
   }
   if (m->message != WM_KEYDOWN) return FALSE;
+  if (!is_search(s) && form_choice_key(m)) return TRUE;
   part *p = s->focus >= 0 ? &s->parts[s->focus] : NULL;
   BOOL field = p && p->edit;
   switch (m->wParam) {
@@ -1055,6 +1081,8 @@ static LRESULT CALLBACK wnd_proc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
         g_search.opening = FALSE;
         search_update(); /* no title, no Search */
       }
+      if (HIWORD(wp) == EN_CHANGE && !list) form_field_changed((int)LOWORD(wp) - 100);
+      if (HIWORD(wp) == EN_KILLFOCUS && !list) choices_hide();
       if (HIWORD(wp) == EN_SETFOCUS || HIWORD(wp) == EN_KILLFOCUS) {
         if (HIWORD(wp) == EN_SETFOCUS)
           for (int i = 0; i < s->nparts; i++)
@@ -1133,8 +1161,13 @@ static LRESULT CALLBACK wnd_proc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
         InvalidateRect(wnd, NULL, FALSE);
       } else if (list) {
         scroller_timer(&g_search.scroll, wp);
+      } else {
+        form_timer(wp);
       }
       return 0;
+    case WM_MOVE:
+      if (!list) choices_hide(); /* it would be left behind */
+      break;
     case WM_SETFOCUS: /* activated: back into the text box the user left, as a dialog does */
       if (s->focus >= 0 && s->parts[s->focus].edit) SetFocus(s->parts[s->focus].edit);
       InvalidateRect(wnd, NULL, FALSE);
@@ -1191,6 +1224,7 @@ static LRESULT CALLBACK wnd_proc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
       if (s->job) job_abandon(s->job);
       s->job = NULL;
       s->done = TRUE;
+      if (!list) choices_hide();
       RevokeDragDrop(wnd);
       KillTimer(wnd, TIMER_SPIN);
       uia_destroy(&s->ui);
@@ -1580,13 +1614,26 @@ static struct {
   mc_library *lib;
   char uid[MC_UID_STRLEN];
   char *saved[NUM_FIELDS]; /* what's in the library, as text; NULL for a field not on the form */
+  /* What a field that picks from the library has picked (see choice_kind()): the album or
+   * artist it names, "" once the user types, when it goes by the text. As saved, then now. */
+  char saved_picked[NUM_FIELDS][MC_UID_STRLEN];
+  char picked[NUM_FIELDS][MC_UID_STRLEN];
+  BOOL setting; /* the form is setting a field's text, which isn't the user typing */
   mc_album_flags saved_flags;
   RECT checks_card;
+  /* A track's album, and how it's shown: a single (alone on it, or on none) is edited with its
+   * cover; one on an album treated as singles with that album too, side by side. */
+  char album[MC_UID_STRLEN];
+  mc_album_flags album_flags;
+  BOOL single, combined;
+  RECT album_heading, single_heading, shared_note;
   /* The cover. */
   IWICImagingFactory *wic;
   HBITMAP art;            /* what's shown: premultiplied, rounded; NULL shows the placeholder */
   const uint32_t *art_px;
   int art_px_size;
+  BOOL has_art;           /* the form has a cover: an album's, a single's */
+  BOOL art_chosen;        /* the cover is the user's, so Automatic cover can undo it */
   BOOL art_ok;            /* the album has a folder here to put a cover in */
   unsigned char *new_art; /* the image that Save would use */
   size_t new_art_len;
@@ -1596,6 +1643,11 @@ static struct {
   BOOL loaded; /* the tags were read, so there's something to save */
   BOOL track_mix; /* a track alone on its album, or on none: the form has Continuous mix */
   BOOL changed;
+  /* Several tracks at once (KIND_TRACKS): theirs, and the fields where they differ (MC_TRACK_*),
+   * which start empty, meaning each keeps its own. */
+  char (*uids)[MC_UID_STRLEN];
+  int count;
+  unsigned mixed;
 } g_form;
 
 /* A number as a text box shows it: nothing for 0, which is unknown. */
@@ -1606,7 +1658,14 @@ static char *number_text(int n) {
 }
 
 static BOOL is_number(int field) {
-  return field == F_YEAR || field == F_ORIGINAL_YEAR || field == F_TRACK_NO || field == F_DISC_NO;
+  return field == F_YEAR || field == F_ORIGINAL_YEAR || field == F_TRACK_NO || field == F_DISC_NO ||
+         field == F_AL_YEAR;
+}
+
+/* Whether a field is the singles album's, saved with mc_album_tags_set() before the single's. */
+static BOOL is_album_field(int field) {
+  return g_form.combined && (field == F_AL_TITLE || field == F_AL_ARTIST || field == F_AL_YEAR ||
+                             field == F_ORIGINAL_YEAR || field == F_MB);
 }
 
 static char *dup_text(const char *s) {
@@ -1620,21 +1679,78 @@ static void free_saved(void) {
   }
 }
 
+static void copy_uid(char out[MC_UID_STRLEN], const char *uid) {
+  snprintf(out, MC_UID_STRLEN, "%s", uid ? uid : "");
+}
+
+/* An album's tags into the fields given. */
+static mc_status load_album(const char *uid, int title, int artist, int year) {
+  char **f = g_form.saved;
+  mc_album_tags t = {0};
+  mc_status st = mc_album_tags_get(g_form.lib, uid, &t);
+  if (st != MC_OK) return st;
+  f[title] = dup_text(t.title);
+  f[artist] = dup_text(t.artist);
+  f[year] = number_text(t.year);
+  f[F_ORIGINAL_YEAR] = number_text(t.original_year);
+  f[F_MB] = dup_text(t.mb_albumid);
+  copy_uid(g_form.saved_picked[artist], t.artist_uid);
+  mc_album_tags_clear(&t);
+  return MC_OK;
+}
+
+/* The field each of several tracks' fields is in, and which batch field (MC_TRACK_*) it is. */
+static const struct {
+  int field;
+  unsigned bit;
+} k_batch[] = {
+  {F_ARTIST, MC_TRACK_ARTIST}, {F_ALBUM, MC_TRACK_ALBUM}, {F_ALBUM_ARTIST, MC_TRACK_ALBUM},
+  {F_DISC_NO, MC_TRACK_DISC},  {F_YEAR, MC_TRACK_YEAR},   {F_GENRE, MC_TRACK_GENRE},
+};
+
+static unsigned batch_bit(int field) {
+  for (size_t i = 0; i < sizeof k_batch / sizeof k_batch[0]; i++)
+    if (k_batch[i].field == field) return k_batch[i].bit;
+  return 0;
+}
+
+/* Several tracks' tags: what they share, and nothing where they differ. */
+static mc_status load_tracks(void) {
+  char **f = g_form.saved;
+  const char **list = malloc((size_t)g_form.count * sizeof *list);
+  if (!list) return MC_ERR_NOMEM;
+  for (int i = 0; i < g_form.count; i++) list[i] = g_form.uids[i];
+  mc_track_tags t = {0};
+  mc_status st = mc_tracks_tags_get(g_form.lib, list, g_form.count, &t, &g_form.mixed);
+  free(list);
+  if (st != MC_OK) return st;
+  unsigned m = g_form.mixed;
+  f[F_ARTIST] = dup_text(m & MC_TRACK_ARTIST ? "" : t.artist);
+  f[F_ALBUM] = dup_text(m & MC_TRACK_ALBUM ? "" : t.album);
+  f[F_ALBUM_ARTIST] = dup_text(m & MC_TRACK_ALBUM ? "" : t.album_artist);
+  f[F_DISC_NO] = number_text(m & MC_TRACK_DISC ? 0 : t.disc_no);
+  f[F_YEAR] = number_text(m & MC_TRACK_YEAR ? 0 : t.year);
+  f[F_GENRE] = dup_text(m & MC_TRACK_GENRE ? "" : t.genre);
+  if (!(m & MC_TRACK_ARTIST)) copy_uid(g_form.saved_picked[F_ARTIST], t.artist_uid);
+  if (!(m & MC_TRACK_ALBUM)) {
+    copy_uid(g_form.saved_picked[F_ALBUM], t.album_uid);
+    copy_uid(g_form.saved_picked[F_ALBUM_ARTIST], t.album_artist_uid);
+  }
+  mc_track_tags_clear(&t);
+  return MC_OK;
+}
+
 /* The tags and flags from the core, as text. */
 static mc_status load(void) {
   char **f = g_form.saved;
   mc_status st = MC_ERR_INVALID_ARG;
   if (g_form.kind == KIND_ALBUM) {
-    mc_album_tags t = {0};
-    st = mc_album_tags_get(g_form.lib, g_form.uid, &t);
-    if (st != MC_OK) return st;
-    f[F_TITLE] = dup_text(t.title);
-    f[F_ARTIST] = dup_text(t.artist);
-    f[F_YEAR] = number_text(t.year);
-    f[F_ORIGINAL_YEAR] = number_text(t.original_year);
-    f[F_MB] = dup_text(t.mb_albumid);
-    mc_album_tags_clear(&t);
+    if ((st = load_album(g_form.uid, F_TITLE, F_ARTIST, F_YEAR)) != MC_OK) return st;
     st = mc_album_flags_get(g_form.lib, g_form.uid, &g_form.saved_flags);
+    g_form.has_art = TRUE;
+    g_form.art_chosen = g_form.saved_flags.art_chosen;
+  } else if (g_form.kind == KIND_TRACKS) {
+    st = load_tracks();
   } else if (g_form.kind == KIND_ARTIST) {
     mc_artist_tags t = {0};
     st = mc_artist_tags_get(g_form.lib, g_form.uid, &t);
@@ -1648,25 +1764,50 @@ static mc_status load(void) {
     if (st != MC_OK) return st;
     f[F_TITLE] = dup_text(t.title);
     f[F_ARTIST] = dup_text(t.artist);
+    f[F_ALBUM] = dup_text(t.album);
+    f[F_ALBUM_ARTIST] = dup_text(t.album_artist);
     f[F_TRACK_NO] = number_text(t.track_no);
     f[F_DISC_NO] = number_text(t.disc_no);
     f[F_YEAR] = number_text(t.year);
     f[F_GENRE] = dup_text(t.genre);
+    copy_uid(g_form.saved_picked[F_ARTIST], t.artist_uid);
+    copy_uid(g_form.saved_picked[F_ALBUM], t.album_uid);
+    copy_uid(g_form.saved_picked[F_ALBUM_ARTIST], t.album_artist_uid);
+    copy_uid(g_form.album, t.album_uid);
+    int tracks = t.album_tracks;
     mc_track_tags_clear(&t);
     mc_track_mix m;
     st = mc_track_mix_get(g_form.lib, g_form.uid, &m);
-    g_form.track_mix = st == MC_OK && m.can_set;
+    if (st != MC_OK) return st;
+    g_form.track_mix = m.can_set;
     g_form.saved_flags.mix = m.mix;
+    if (g_form.album[0] && (st = mc_album_flags_get(g_form.lib, g_form.album, &g_form.album_flags)) != MC_OK)
+      return st;
+    g_form.combined = tracks > 1 && g_form.album_flags.singles;
+    g_form.single = !g_form.combined && tracks <= 1 && !m.mix;
+    g_form.has_art = g_form.single || g_form.combined;
+    g_form.art_chosen = g_form.album[0] && g_form.album_flags.art_chosen;
+    if (g_form.combined) {
+      if ((st = load_album(g_form.album, F_AL_TITLE, F_AL_ARTIST, F_AL_YEAR)) != MC_OK) return st;
+      g_form.saved_flags = g_form.album_flags;
+      g_form.track_mix = FALSE;
+    }
   }
+  memcpy(g_form.picked, g_form.saved_picked, sizeof g_form.picked);
   return st;
 }
 
 /* Shows the image at path; FALSE if it can't be shown. Decoded here, as one small image is. */
-static BOOL show_art(const wchar_t *path) {
-  sheet *s = &g_form.s;
+static IWICImagingFactory *form_wic(void) {
   if (!g_form.wic)
     CoCreateInstance(&CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER, &IID_IWICImagingFactory,
                      (void **)&g_form.wic);
+  return g_form.wic;
+}
+
+static BOOL show_art(const wchar_t *path) {
+  sheet *s = &g_form.s;
+  form_wic();
   const uint32_t *px = NULL;
   int size = scale(s, ART_SIZE);
   HBITMAP bmp = g_form.wic ? cover_decode_file(g_form.wic, path, size, scale(s, RADIUS), &px) : NULL;
@@ -1678,10 +1819,13 @@ static BOOL show_art(const wchar_t *path) {
   return TRUE;
 }
 
-/* What the album has, and whether it could have another. */
+/* What the album has, and whether it could have another: a single's is its release's, which a
+ * single with no album can have too. */
 static void load_art(void) {
   char *path = NULL;
-  g_form.art_ok = mc_album_art_get(g_form.lib, g_form.uid, &path) == MC_OK;
+  if (g_form.kind == KIND_ALBUM) g_form.art_ok = mc_album_art_get(g_form.lib, g_form.uid, &path) == MC_OK;
+  else if (g_form.combined) g_form.art_ok = mc_album_art_get(g_form.lib, g_form.album, &path) == MC_OK;
+  else g_form.art_ok = mc_track_art_get(g_form.lib, g_form.uid, &path) == MC_OK;
   wchar_t *w = path ? wstr_dup_from_utf8(path) : NULL;
   if (w) show_art(w);
   free(w);
@@ -1725,7 +1869,7 @@ static void read_art_done(job *j) {
  * the search window is over this one. */
 static BOOL can_take_art(void) {
   sheet *s = &g_form.s;
-  return g_form.kind == KIND_ALBUM && g_form.loaded && !s->job && IsWindowEnabled(s->wnd);
+  return g_form.has_art && g_form.loaded && !s->job && IsWindowEnabled(s->wnd);
 }
 
 /* A file picked or dropped: it's read, and if it makes a cover it's shown, for Save to keep. */
@@ -1841,23 +1985,90 @@ static int save_cancelled(void *user) {
   return j->cancel || j->state == JOB_ABANDONED;
 }
 
+/* A track's tags as the form has them. */
+static mc_status save_track(job *j) {
+  char **f = j->text;
+  mc_track_tags t = {.title = f[F_TITLE], .artist = f[F_ARTIST], .track_no = atoi(f[F_TRACK_NO]),
+                     .disc_no = atoi(f[F_DISC_NO]), .year = atoi(f[F_YEAR]), .genre = f[F_GENRE]};
+  copy_uid(t.artist_uid, j->picked[F_ARTIST]);
+  t.album = f[F_ALBUM];
+  t.album_artist = f[F_ALBUM_ARTIST];
+  copy_uid(t.album_uid, j->picked[F_ALBUM]);
+  copy_uid(t.album_artist_uid, j->picked[F_ALBUM_ARTIST]);
+  return mc_track_tags_set(j->lib, j->uid, &t);
+}
+
+/* Several tracks' fields that changed, the rest as each has them. */
+static mc_status save_tracks(job *j) {
+  char **f = j->text;
+  mc_track_tags t = {.artist = f[F_ARTIST], .disc_no = atoi(f[F_DISC_NO]), .year = atoi(f[F_YEAR]), .genre = f[F_GENRE],
+                     .album = f[F_ALBUM], .album_artist = f[F_ALBUM_ARTIST]};
+  copy_uid(t.artist_uid, j->picked[F_ARTIST]);
+  copy_uid(t.album_uid, j->picked[F_ALBUM]);
+  copy_uid(t.album_artist_uid, j->picked[F_ALBUM_ARTIST]);
+  const char **list = malloc((size_t)j->count * sizeof *list);
+  if (!list) return MC_ERR_NOMEM;
+  for (int i = 0; i < j->count; i++) list[i] = j->uids[i];
+  mc_status st = mc_tracks_tags_set(j->lib, list, j->count, &t, j->fields);
+  free(list);
+  return st;
+}
+
+/* The cover: an album's own, a singles album's, or a single's, whose album may be new. Back to
+ * the automatic one is its album's, wherever the tags just put it. */
+static mc_status save_art(job *j) {
+  j->art_tried = TRUE;
+  if (j->kind == KIND_ALBUM)
+    return j->reset_art ? mc_album_art_reset(j->lib, j->uid) : mc_album_art_set(j->lib, j->uid, j->art, j->art_len);
+  if (j->combined)
+    return j->reset_art ? mc_album_art_reset(j->lib, j->album) : mc_album_art_set(j->lib, j->album, j->art, j->art_len);
+  if (!j->reset_art) return mc_track_art_set(j->lib, j->uid, j->art, j->art_len);
+  mc_track_tags t = {0};
+  mc_status st = mc_track_tags_get(j->lib, j->uid, &t);
+  if (st == MC_OK) st = t.album_uid[0] ? mc_album_art_reset(j->lib, t.album_uid) : MC_OK;
+  mc_track_tags_clear(&t);
+  return st;
+}
+
 /* On the save's thread: the tags, then the flags, each if it changed, then a new cover, which
- * goes last as tags can move the album's folder. */
+ * goes last as tags can move the album's folder. A singles album goes first, whole, then its
+ * single's tags. */
 static void run_save(job *j) {
   char **f = j->text;
   mc_status st = MC_OK;
   mc_edit_watch watch = {save_progress, save_cancelled, j};
   mc_edit_set_watch(j->lib, &watch);
+  if (j->combined) {
+    if (j->set_album_tags) {
+      mc_album_tags t = {.title = f[F_AL_TITLE], .artist = f[F_AL_ARTIST], .year = atoi(f[F_AL_YEAR]),
+                         .original_year = atoi(f[F_ORIGINAL_YEAR]), .mb_albumid = f[F_MB]};
+      copy_uid(t.artist_uid, j->picked[F_AL_ARTIST]);
+      st = mc_album_tags_set(j->lib, j->album, &t);
+      j->album_tags_saved = st == MC_OK;
+    }
+    if (st == MC_OK && j->set_flags) {
+      st = mc_album_flags_set(j->lib, j->album, &j->flags);
+      j->flags_saved = st == MC_OK;
+    }
+    if (st == MC_OK && j->set_art) j->art_saved = (st = save_art(j)) == MC_OK;
+    if (st == MC_OK && j->set_tags) j->tags_saved = (st = save_track(j)) == MC_OK;
+    mc_edit_set_watch(j->lib, NULL);
+    j->st = st;
+    return;
+  }
   if (j->set_tags) {
     if (j->kind == KIND_ALBUM) {
-      mc_album_tags t = {f[F_TITLE], f[F_ARTIST], atoi(f[F_YEAR]), atoi(f[F_ORIGINAL_YEAR]), f[F_MB]};
+      mc_album_tags t = {.title = f[F_TITLE], .artist = f[F_ARTIST], .year = atoi(f[F_YEAR]),
+                         .original_year = atoi(f[F_ORIGINAL_YEAR]), .mb_albumid = f[F_MB]};
+      copy_uid(t.artist_uid, j->picked[F_ARTIST]);
       st = mc_album_tags_set(j->lib, j->uid, &t);
+    } else if (j->kind == KIND_TRACKS) {
+      st = save_tracks(j);
     } else if (j->kind == KIND_ARTIST) {
       mc_artist_tags t = {f[F_NAME], f[F_SORT_NAME]};
       st = j->merge_into[0] ? mc_artist_merge(j->lib, j->uid, j->merge_into) : mc_artist_tags_set(j->lib, j->uid, &t);
     } else {
-      mc_track_tags t = {f[F_TITLE], f[F_ARTIST], atoi(f[F_TRACK_NO]), atoi(f[F_DISC_NO]), atoi(f[F_YEAR]), f[F_GENRE]};
-      st = mc_track_tags_set(j->lib, j->uid, &t);
+      st = save_track(j);
     }
     j->tags_saved = st == MC_OK;
   }
@@ -1866,11 +2077,7 @@ static void run_save(job *j) {
                                : mc_album_flags_set(j->lib, j->uid, &j->flags);
     j->flags_saved = st == MC_OK;
   }
-  if (st == MC_OK && j->set_art) {
-    j->art_tried = TRUE;
-    st = j->reset_art ? mc_album_art_reset(j->lib, j->uid) : mc_album_art_set(j->lib, j->uid, j->art, j->art_len);
-    j->art_saved = st == MC_OK;
-  }
+  if (st == MC_OK && j->set_art) j->art_saved = (st = save_art(j)) == MC_OK;
   mc_edit_set_watch(j->lib, NULL);
   j->st = st;
 }
@@ -1901,12 +2108,13 @@ static void form_update(void) {
 static void save_done(job *j) {
   sheet *s = &g_form.s;
   /* What did get saved is saved, whatever came next: a second try leaves it out. */
-  if (j->tags_saved)
-    for (int i = 0; i < NUM_FIELDS; i++) {
-      free(g_form.saved[i]);
-      g_form.saved[i] = j->text[i];
-      j->text[i] = NULL;
-    }
+  for (int i = 0; i < NUM_FIELDS; i++) {
+    if (!(is_album_field(i) ? j->album_tags_saved : j->tags_saved)) continue;
+    free(g_form.saved[i]);
+    g_form.saved[i] = j->text[i];
+    j->text[i] = NULL;
+    memcpy(g_form.saved_picked[i], j->picked[i], MC_UID_STRLEN);
+  }
   if (j->flags_saved) g_form.saved_flags = j->flags;
   if (j->art_saved) {
     free(g_form.new_art);
@@ -1914,7 +2122,7 @@ static void save_done(job *j) {
     g_form.reset_art = FALSE;
     g_form.art_saved = TRUE;
   }
-  g_form.changed |= j->tags_saved || j->flags_saved || j->art_saved;
+  g_form.changed |= j->tags_saved || j->album_tags_saved || j->flags_saved || j->art_saved;
   if (j->st == MC_OK) {
     s->done = TRUE;
     return;
@@ -1941,6 +2149,7 @@ static void save_progress_shown(void) {
 static void save(void) {
   sheet *s = &g_form.s;
   if (s->job || !g_form.loaded) return;
+  choices_hide();
   job *j = calloc(1, sizeof *j);
   if (!j) return;
   j->notify = s->wnd;
@@ -1949,6 +2158,10 @@ static void save(void) {
   j->lib = g_form.lib;
   j->kind = g_form.kind;
   memcpy(j->uid, g_form.uid, sizeof j->uid);
+  memcpy(j->album, g_form.album, sizeof j->album);
+  memcpy(j->picked, g_form.picked, sizeof j->picked);
+  j->combined = g_form.combined;
+  j->single = g_form.single;
   for (int i = 0; i < NUM_FIELDS; i++) {
     part *p = part_of(s, i);
     if (!p) continue;
@@ -1962,9 +2175,27 @@ static void save(void) {
       job_free(j);
       return;
     }
-    if (strcmp(j->text[i], g_form.saved[i])) j->set_tags = TRUE;
+    if (strcmp(j->text[i], g_form.saved[i]) || strcmp(j->picked[i], g_form.saved_picked[i])) {
+      if (is_album_field(i)) j->set_album_tags = TRUE;
+      else j->set_tags = TRUE;
+      /* Where they differ, an empty box keeps each one's. */
+      if (g_form.kind == KIND_TRACKS && (*j->text[i] || j->picked[i][0] || !(g_form.mixed & batch_bit(i))))
+        j->fields |= batch_bit(i);
+    }
   }
-  if (g_form.kind == KIND_ALBUM) {
+  if (g_form.kind == KIND_TRACKS) {
+    /* An album is its title: none typed where they differ leaves each on its own. */
+    if ((j->fields & MC_TRACK_ALBUM) && (g_form.mixed & MC_TRACK_ALBUM) && !*j->text[F_ALBUM] && !j->picked[F_ALBUM][0])
+      j->fields &= ~(unsigned)MC_TRACK_ALBUM;
+    j->set_tags = j->fields != 0;
+    if (j->set_tags && !(j->uids = malloc((size_t)g_form.count * sizeof *j->uids))) {
+      job_free(j);
+      return;
+    }
+    if (j->uids) memcpy(j->uids, g_form.uids, (size_t)g_form.count * sizeof *j->uids);
+    j->count = g_form.count;
+  }
+  if (g_form.kind == KIND_ALBUM || g_form.combined) {
     j->flags.no_scrobble = part_of(s, ID_NO_SCROBBLE)->checked;
     j->flags.mix = part_of(s, ID_MIX)->checked;
     j->flags.singles = part_of(s, ID_SINGLES)->checked;
@@ -2000,7 +2231,7 @@ static void save(void) {
     j->art_len = g_form.new_art_len;
     j->set_art = TRUE;
   }
-  if (!j->set_tags && !j->set_flags && !j->set_art) {
+  if (!j->set_tags && !j->set_album_tags && !j->set_flags && !j->set_art) {
     job_free(j);
     s->done = TRUE;
     return;
@@ -2017,9 +2248,11 @@ static void save(void) {
 /* Search MusicBrainz…: the release used fills in the form, for Save to keep. */
 static void search_mb(void) {
   sheet *s = &g_form.s;
-  char *artist = field_text(part_of(s, F_ARTIST)), *title = field_text(part_of(s, F_TITLE));
+  char *artist = field_text(part_of(s, g_form.combined ? F_AL_ARTIST : F_ARTIST));
+  char *title = field_text(part_of(s, g_form.combined ? F_AL_TITLE : F_TITLE));
   mc_album_tags t = {0};
-  BOOL picked = artist && title && search_dialog(s->wnd, g_form.lib, g_form.uid, artist, title, &t);
+  BOOL picked = artist && title &&
+                search_dialog(s->wnd, g_form.lib, g_form.combined ? g_form.album : g_form.uid, artist, title, &t);
   free(artist);
   free(title);
   if (!s->wnd) { /* gone with the main window meanwhile */
@@ -2028,11 +2261,14 @@ static void search_mb(void) {
   }
   if (picked) {
     char *year = number_text(t.year), *original = number_text(t.original_year);
-    set_field_text(part_of(s, F_TITLE), t.title);
-    set_field_text(part_of(s, F_ARTIST), t.artist);
-    set_field_text(part_of(s, F_YEAR), year);
+    g_form.setting = TRUE;
+    set_field_text(part_of(s, g_form.combined ? F_AL_TITLE : F_TITLE), t.title);
+    set_field_text(part_of(s, g_form.combined ? F_AL_ARTIST : F_ARTIST), t.artist);
+    set_field_text(part_of(s, g_form.combined ? F_AL_YEAR : F_YEAR), year);
     set_field_text(part_of(s, F_ORIGINAL_YEAR), original);
     set_field_text(part_of(s, F_MB), t.mb_albumid);
+    g_form.setting = FALSE;
+    g_form.picked[g_form.combined ? F_AL_ARTIST : F_ARTIST][0] = '\0'; /* the release's artist, by name */
     free(year);
     free(original);
     mc_album_tags_clear(&t);
@@ -2092,13 +2328,317 @@ static void form_activate(part *p) {
   }
 }
 
+/* --- Picking an album or an artist as it's typed --- */
+
+/* What a field picks from the library: 0 nothing, 1 an album, 2 an artist. */
+static int choice_kind(int field) {
+  if (g_form.kind == KIND_ARTIST) return 0;
+  if (field == F_ALBUM) return 1;
+  return field == F_ARTIST || field == F_ALBUM_ARTIST || field == F_AL_ARTIST ? 2 : 0;
+}
+
+/* The list under the field being typed in: a popup of its own that never takes the focus, so
+ * the text box keeps it and the keys go on reaching it (form_choice_key()). Its last row, for a
+ * name the library hasn't got, only says what Save will do. */
+static struct {
+  HWND wnd;
+  int field;     /* the field it's under; -1 while hidden */
+  int pending;   /* the field TIMER_CHOICES is for */
+  mc_edit_choices *list;
+  wchar_t fresh[300]; /* the last row's text, "" for none */
+  int rows, selected, hot;
+  int row_h;
+  HBITMAP thumbs[CHOICES_MAX];
+  const uint32_t *px[CHOICES_MAX];
+  int thumb;
+  canvas buf;
+} g_choices = {.field = -1, .pending = -1, .selected = -1, .hot = -1};
+
+static void choices_clear(void) {
+  for (int i = 0; i < CHOICES_MAX; i++) {
+    if (g_choices.thumbs[i]) DeleteObject(g_choices.thumbs[i]);
+    g_choices.thumbs[i] = NULL;
+    g_choices.px[i] = NULL;
+  }
+  mc_edit_choices_free(g_choices.list);
+  g_choices.list = NULL;
+  g_choices.rows = 0;
+  g_choices.fresh[0] = L'\0';
+}
+
+static void choices_hide(void) {
+  if (g_choices.wnd) ShowWindow(g_choices.wnd, SW_HIDE);
+  g_choices.field = -1;
+  g_choices.selected = g_choices.hot = -1;
+}
+
+static void choices_free(void) {
+  choices_hide();
+  choices_clear();
+  if (g_choices.wnd) DestroyWindow(g_choices.wnd);
+  g_choices.wnd = NULL;
+  canvas_free(&g_choices.buf);
+  g_choices.pending = -1;
+}
+
+/* "Artist · 1969 · 12 tracks" under an album, "40 tracks" under an artist. */
+static void choice_detail(const mc_edit_choice *c, BOOL album, wchar_t *out, size_t n) {
+  wchar_t part[128];
+  out[0] = L'\0';
+  if (album && c->artist && *c->artist) wstr_from_utf8(out, n, c->artist);
+  if (album && c->year) {
+    if (*out) wcsncat(out, mc_wstr(MC_STR_SEPARATOR_DOT), n - wcslen(out) - 1);
+    swprintf(part, 128, L"%d", c->year);
+    wcsncat(out, part, n - wcslen(out) - 1);
+  }
+  if (*out) wcsncat(out, mc_wstr(MC_STR_SEPARATOR_DOT), n - wcslen(out) - 1);
+  if (album && c->is_single) wcsncpy(part, mc_wstr(MC_STR_EDIT_CHOICE_SINGLE), 127), part[127] = L'\0';
+  else mc_wformat(part, 128, mc_str_plural(MC_STR_TRACKS, c->track_count), MC_D(c->track_count));
+  wcsncat(out, part, n - wcslen(out) - 1);
+}
+
+static void choices_paint(HDC dc) {
+  sheet *s = &g_form.s;
+  RECT all;
+  GetClientRect(g_choices.wnd, &all);
+  if (!canvas_reserve(&g_choices.buf, all.right, all.bottom)) return;
+  canvas *c = &g_choices.buf;
+  canvas_clear(c, &all, theme.high_contrast ? theme.bg : theme.field, 255);
+  canvas_frame(c, &all, 0, 1, theme.high_contrast ? theme.text : theme.line, 255);
+  BOOL album = choice_kind(g_choices.field) == 1;
+  int pad = scale(s, CHOICE_PAD), inset = scale(s, FIELD_INSET);
+  UINT line = DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX;
+  for (int i = 0; i < g_choices.rows; i++) {
+    RECT r = {pad / 2, pad / 2 + i * g_choices.row_h, all.right - pad / 2, pad / 2 + (i + 1) * g_choices.row_h};
+    if (i == g_choices.selected) canvas_fill(c, &r, scale(s, RADIUS), theme.accent, theme.high_contrast ? 255 : 48);
+    else if (i == g_choices.hot) canvas_fill(c, &r, scale(s, RADIUS), ink(), theme.dark ? 20 : 12);
+    COLORREF fg = i == g_choices.selected && theme.high_contrast ? theme.on_accent : theme.text;
+    COLORREF fg2 = i == g_choices.selected && theme.high_contrast ? theme.on_accent : theme.text2;
+    int x = r.left + inset;
+    if (!g_choices.list || i >= g_choices.list->count) { /* the new name's row */
+      RECT t = {x, r.top, r.right - inset, r.bottom};
+      canvas_text(c, g_choices.fresh, -1, &t, line | DT_VCENTER, s->font, fg2);
+      continue;
+    }
+    const mc_edit_choice *ch = &g_choices.list->items[i];
+    if (album) {
+      RECT art = {x, r.top + (g_choices.row_h - g_choices.thumb) / 2, 0, 0};
+      art.right = art.left + g_choices.thumb;
+      art.bottom = art.top + g_choices.thumb;
+      if (g_choices.px[i]) canvas_draw_image(c, &art, g_choices.px[i], g_choices.thumb, g_choices.thumb);
+      else canvas_fill(c, &art, scale(s, RADIUS), ink(), theme.dark ? 30 : 18);
+      x = art.right + inset;
+    }
+    wchar_t name[300], detail[300];
+    wstr_from_utf8(name, 300, ch->name);
+    choice_detail(ch, album, detail, 300);
+    int mid = (r.top + r.bottom) / 2;
+    RECT top = {x, mid - s->line_h, r.right - inset, mid}, under = {x, mid, r.right - inset, mid + s->line_h};
+    canvas_text(c, name, -1, &top, line, s->font, fg);
+    canvas_text(c, detail, -1, &under, line, s->font, fg2);
+  }
+  canvas_blit(c, dc, 0, 0, &all);
+}
+
+static void choices_pick(int i);
+
+static int choice_row_at(int y) {
+  int i = (y - scale(&g_form.s, CHOICE_PAD) / 2) / max(g_choices.row_h, 1);
+  return y >= 0 && i >= 0 && i < g_choices.rows ? i : -1;
+}
+
+static LRESULT CALLBACK choices_proc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
+  switch (msg) {
+    case WM_MOUSEACTIVATE: return MA_NOACTIVATE; /* the text box keeps the focus */
+    case WM_ERASEBKGND: return 1;
+    case WM_PAINT: {
+      PAINTSTRUCT ps;
+      HDC dc = BeginPaint(wnd, &ps);
+      choices_paint(dc);
+      EndPaint(wnd, &ps);
+      return 0;
+    }
+    case WM_MOUSEMOVE: {
+      int i = choice_row_at(GET_Y_LPARAM(lp));
+      if (i != g_choices.hot) {
+        g_choices.hot = i;
+        InvalidateRect(wnd, NULL, FALSE);
+      }
+      TRACKMOUSEEVENT tme = {sizeof tme, TME_LEAVE, wnd, 0};
+      TrackMouseEvent(&tme);
+      return 0;
+    }
+    case WM_MOUSELEAVE:
+      g_choices.hot = -1;
+      InvalidateRect(wnd, NULL, FALSE);
+      return 0;
+    case WM_LBUTTONDOWN: {
+      int i = choice_row_at(GET_Y_LPARAM(lp));
+      if (i >= 0) choices_pick(i);
+      return 0;
+    }
+  }
+  return DefWindowProcW(wnd, msg, wp, lp);
+}
+
+/* Looks up what field's text names, and shows the list under it, or hides it for nothing. */
+static void choices_show(int field) {
+  sheet *s = &g_form.s;
+  part *p = part_of(s, field);
+  int kind = choice_kind(field);
+  choices_clear();
+  char *text = p && kind ? field_text(p) : NULL;
+  if (!text || !*text || !g_form.loaded || s->job) {
+    free(text);
+    choices_hide();
+    return;
+  }
+  mc_status st = kind == 1 ? mc_album_choices(g_form.lib, text, CHOICES_MAX, &g_choices.list)
+                           : mc_artist_choices(g_form.lib, text, CHOICES_MAX, &g_choices.list);
+  if (st != MC_OK) g_choices.list = NULL;
+  wchar_t typed[256];
+  wstr_from_utf8(typed, 256, text);
+  free(text);
+  int n = g_choices.list ? g_choices.list->count : 0;
+  BOOL known = FALSE;
+  for (int i = 0; i < n && !known; i++) {
+    wchar_t name[256];
+    wstr_from_utf8(name, 256, g_choices.list->items[i].name);
+    known = !_wcsicmp(name, typed);
+  }
+  if (!known) {
+    char *utf8 = wstr_to_utf8(typed);
+    mc_wformat(g_choices.fresh, 300, mc_str(kind == 1 ? MC_STR_EDIT_CHOICE_NEW_ALBUM : MC_STR_EDIT_CHOICE_NEW_ARTIST),
+               MC_S(utf8 ? utf8 : ""));
+    free(utf8);
+  }
+  g_choices.rows = n + !known;
+  g_choices.row_h = n ? 2 * s->line_h + scale(s, 10) : s->line_h + scale(s, 12);
+  g_choices.thumb = 2 * s->line_h + scale(s, 2);
+  for (int i = 0; kind == 1 && i < n; i++) {
+    wchar_t *dir = g_choices.list->items[i].cover_dir ? wstr_dup_from_utf8(g_choices.list->items[i].cover_dir) : NULL;
+    if (dir && form_wic())
+      g_choices.thumbs[i] = cover_decode(g_form.wic, dir, g_choices.thumb, scale(s, RADIUS), &g_choices.px[i]);
+    free(dir);
+  }
+  if (!g_choices.wnd) {
+    WNDCLASSEXW wc = {
+      .cbSize = sizeof wc,
+      .style = CS_DROPSHADOW,
+      .lpfnWndProc = choices_proc,
+      .hInstance = GetModuleHandleW(NULL),
+      .hCursor = LoadCursorW(NULL, (LPCWSTR)IDC_ARROW),
+      .lpszClassName = L"kithsong_edit_choices",
+    };
+    RegisterClassExW(&wc);
+    g_choices.wnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, wc.lpszClassName, mc_wstr(MC_STR_EDIT_CHOICES),
+                                    WS_POPUP, 0, 0, 0, 0, s->wnd, NULL, wc.hInstance, NULL);
+    if (!g_choices.wnd) return;
+    int corners = CORNERS_ROUND;
+    DwmSetWindowAttribute(g_choices.wnd, ATTR_CORNERS, &corners, sizeof corners);
+  }
+  /* Under the field, or over it where the screen ends first. */
+  RECT r = p->rc;
+  MapWindowPoints(s->wnd, NULL, (POINT *)&r, 2);
+  int h = g_choices.rows * g_choices.row_h + scale(s, CHOICE_PAD), top = r.bottom + scale(s, 2);
+  MONITORINFO mi = {.cbSize = sizeof mi};
+  if (GetMonitorInfoW(MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST), &mi) && top + h > mi.rcWork.bottom)
+    top = r.top - scale(s, 2) - h;
+  g_choices.field = field;
+  g_choices.selected = g_choices.hot = -1;
+  SetWindowPos(g_choices.wnd, HWND_TOP, r.left, top, r.right - r.left, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+  InvalidateRect(g_choices.wnd, NULL, FALSE);
+}
+
+/* Row i picked: the album or artist it is goes in the field, by uid. An album fills in its
+ * artist too. The new name's row only closes the list, the name being what's typed. */
+static void choices_pick(int i) {
+  sheet *s = &g_form.s;
+  int field = g_choices.field;
+  if (field < 0 || !g_choices.list || i < 0 || i >= g_choices.list->count) {
+    choices_hide();
+    return;
+  }
+  const mc_edit_choice *c = &g_choices.list->items[i];
+  g_form.setting = TRUE;
+  set_field_text(part_of(s, field), c->name);
+  copy_uid(g_form.picked[field], c->uid);
+  if (field == F_ALBUM) {
+    set_field_text(part_of(s, F_ALBUM_ARTIST), c->artist);
+    /* The album's, which the album says: as it was, for the album it was. */
+    if (!strcmp(c->uid, g_form.saved_picked[F_ALBUM])) copy_uid(g_form.picked[F_ALBUM_ARTIST], g_form.saved_picked[F_ALBUM_ARTIST]);
+    else g_form.picked[F_ALBUM_ARTIST][0] = '\0';
+  }
+  g_form.setting = FALSE;
+  choices_hide();
+  part *p = part_of(s, field);
+  SendMessageW(p->edit, EM_SETSEL, (WPARAM)-1, -1); /* the caret to the end */
+}
+
+/* The user typed in a field: what it picked goes, and the list follows a moment later. An
+ * album artist typed is another album, so the album picked goes with it. */
+static void form_field_changed(int field) {
+  sheet *s = &g_form.s;
+  part *p = field >= 0 && field < NUM_FIELDS ? part_of(s, field) : NULL;
+  if (!p || g_form.setting || GetFocus() != p->edit) return;
+  if (!choice_kind(field)) return;
+  g_form.picked[field][0] = '\0';
+  if (field == F_ALBUM_ARTIST) g_form.picked[F_ALBUM][0] = '\0';
+  g_choices.pending = field;
+  SetTimer(s->wnd, TIMER_CHOICES, CHOICES_MS, NULL);
+}
+
+static void form_timer(WPARAM id) {
+  if (id != TIMER_CHOICES) return;
+  KillTimer(g_form.s.wnd, TIMER_CHOICES);
+  part *p = g_choices.pending >= 0 ? part_of(&g_form.s, g_choices.pending) : NULL;
+  if (p && GetFocus() == p->edit) choices_show(g_choices.pending);
+  g_choices.pending = -1;
+}
+
+static void choices_select(int i) {
+  if (!g_choices.rows) return;
+  g_choices.selected = i < 0 ? g_choices.rows - 1 : i >= g_choices.rows ? 0 : i;
+  InvalidateRect(g_choices.wnd, NULL, FALSE);
+}
+
+/* The list's keys, in its field: Down opens it, Up and Down move in it, Enter picks, Escape
+ * closes it rather than the form, Tab closes it on the way out. */
+static BOOL form_choice_key(const MSG *m) {
+  sheet *s = &g_form.s;
+  part *p = s->focus >= 0 ? &s->parts[s->focus] : NULL;
+  if (!p || !p->edit || m->hwnd != p->edit || !choice_kind(p->id)) return FALSE;
+  BOOL open = g_choices.field == p->id && g_choices.wnd && IsWindowVisible(g_choices.wnd);
+  switch (m->wParam) {
+    case VK_DOWN:
+      if (!open) choices_show(p->id);
+      else choices_select(g_choices.selected + 1);
+      return TRUE;
+    case VK_UP:
+      if (open) choices_select(g_choices.selected - 1);
+      return open;
+    case VK_RETURN:
+      if (!open || g_choices.selected < 0) return FALSE;
+      choices_pick(g_choices.selected);
+      return TRUE;
+    case VK_ESCAPE:
+      if (!open) return FALSE;
+      choices_hide();
+      return TRUE;
+    case VK_TAB:
+      choices_hide();
+      return FALSE;
+  }
+  return FALSE;
+}
+
 /* The checks in a card: three for an album, a track's one. Returns the y under it. */
 static int layout_checks(sheet *s, int x, int y, int w) {
   int pad = scale(s, CARD_PAD), size = scale(s, CHECK_SIZE), gap = scale(s, CHECK_GAP);
   int row_gap = scale(s, CHECK_ROW_GAP);
   int ids[] = {ID_NO_SCROBBLE, ID_MIX, ID_SINGLES};
   y += pad / 2;
-  int track = g_form.kind == KIND_TRACK;
+  int track = !part_of(s, ID_NO_SCROBBLE);
   for (int i = track; i < (track ? 2 : 3); i++) {
     part *p = part_of(s, ids[i]);
     int text_x = x + pad + size + gap, text_w = x + w - pad - text_x;
@@ -2111,52 +2651,108 @@ static int layout_checks(sheet *s, int x, int y, int w) {
   return y + pad / 2 - row_gap;
 }
 
-static void form_layout(void) {
-  sheet *s = &g_form.s;
-  s->w = scale(s, EDIT_W);
-  int x = scale(s, PAD), col = s->w - 2 * x, gap = scale(s, COL_GAP), row = scale(s, ROW_GAP);
-  int y = layout_heading(s);
-  if (g_form.kind == KIND_ALBUM) {
-    /* The cover and its button, and beside them the rows they're as tall as. */
-    int art = scale(s, ART_SIZE), side = x + art + scale(s, ART_GAP), rest = x + col - side;
-    int half = (rest - gap) / 2, art_top = y;
-    y = layout_field(s, part_of(s, F_TITLE), side, y, rest) + row;
-    y = layout_field(s, part_of(s, F_ARTIST), side, y, rest) + row;
-    layout_field(s, part_of(s, F_YEAR), side, y, half);
-    y = layout_field(s, part_of(s, F_ORIGINAL_YEAR), side + half + gap, y, rest - half - gap);
-    SetRect(&part_of(s, ID_ART_COVER)->rc, x, art_top, x + art, art_top + art);
-    SetRect(&part_of(s, ID_ART_CHANGE)->rc, x, y - scale(s, BUTTON_H), x + art, y);
-    part *automatic = part_of(s, ID_ART_AUTO);
-    if (automatic) {
-      y += scale(s, BUTTON_GAP) + scale(s, BUTTON_H);
-      SetRect(&automatic->rc, x, y - scale(s, BUTTON_H), x + art, y);
-    }
-    y += row;
-    part *search = part_of(s, ID_SEARCH_MB), *unlink = part_of(s, ID_UNLINK_MB);
-    int button = button_width(s, search), unlink_w = button_width(s, unlink), button_gap = scale(s, BUTTON_GAP);
-    int under = layout_field(s, part_of(s, F_MB), x, y, col - button - unlink_w - 2 * button_gap);
-    SetRect(&unlink->rc, x + col - unlink_w, under - scale(s, BUTTON_H), x + col, under);
-    SetRect(&search->rc, unlink->rc.left - button_gap - button, unlink->rc.top, unlink->rc.left - button_gap, under);
-    y = under + row + scale(s, 6);
-    int top = y;
+/* The cover at (x, y) and its buttons under it, beside the three rows of fields given, which
+ * are rest wide from side; the last can be two, year and original year. Returns the y under
+ * the lot. */
+static int layout_cover(sheet *s, int x, int y, int side, int rest, int a, int b, int c, int c2) {
+  int art = scale(s, ART_SIZE), row = scale(s, ROW_GAP), gap = scale(s, COL_GAP), art_top = y;
+  y = layout_field(s, part_of(s, a), side, y, rest) + row;
+  y = layout_field(s, part_of(s, b), side, y, rest) + row;
+  if (c2 >= 0) {
+    int half = (rest - gap) / 2;
+    layout_field(s, part_of(s, c), side, y, half);
+    y = layout_field(s, part_of(s, c2), side + half + gap, y, rest - half - gap);
+  } else {
+    y = layout_field(s, part_of(s, c), side, y, rest);
+  }
+  SetRect(&part_of(s, ID_ART_COVER)->rc, x, art_top, x + art, art_top + art);
+  SetRect(&part_of(s, ID_ART_CHANGE)->rc, x, y - scale(s, BUTTON_H), x + art, y);
+  part *automatic = part_of(s, ID_ART_AUTO);
+  if (automatic) {
+    y += scale(s, BUTTON_GAP) + scale(s, BUTTON_H);
+    SetRect(&automatic->rc, x, y - scale(s, BUTTON_H), x + art, y);
+  }
+  return y;
+}
+
+/* An album's fields, cover, release and checks, in a column at x, col wide, from y. */
+static int layout_album(sheet *s, int x, int y, int col, int title, int artist, int year) {
+  int row = scale(s, ROW_GAP), side = x + scale(s, ART_SIZE) + scale(s, ART_GAP);
+  y = layout_cover(s, x, y, side, x + col - side, title, artist, year, F_ORIGINAL_YEAR) + row;
+  if (g_form.combined) { /* what changing it does to the others */
+    int h = text_height(s->font, mc_wstr(MC_STR_EDIT_ART_SHARED), col);
+    SetRect(&g_form.shared_note, x, y, x + col, y + h);
+    y += h + row;
+  }
+  part *search = part_of(s, ID_SEARCH_MB), *unlink = part_of(s, ID_UNLINK_MB);
+  int button = button_width(s, search), unlink_w = button_width(s, unlink), button_gap = scale(s, BUTTON_GAP);
+  int under = layout_field(s, part_of(s, F_MB), x, y, col - button - unlink_w - 2 * button_gap);
+  SetRect(&unlink->rc, x + col - unlink_w, under - scale(s, BUTTON_H), x + col, under);
+  SetRect(&search->rc, unlink->rc.left - button_gap - button, unlink->rc.top, unlink->rc.left - button_gap, under);
+  y = under + row + scale(s, 6);
+  int top = y;
+  y = layout_checks(s, x, y, col);
+  SetRect(&g_form.checks_card, x, top, x + col, y);
+  return y;
+}
+
+/* A track's fields in a column at x, col wide, from y: a single's beside its cover. */
+static int layout_track(sheet *s, int x, int y, int col) {
+  int gap = scale(s, COL_GAP), row = scale(s, ROW_GAP), third = (col - 2 * gap) / 3;
+  if (g_form.single) {
+    int side = x + scale(s, ART_SIZE) + scale(s, ART_GAP);
+    y = layout_cover(s, x, y, side, x + col - side, F_TITLE, F_ARTIST, F_ALBUM, -1) + row;
+  } else {
+    y = layout_field(s, part_of(s, F_TITLE), x, y, col) + row;
+    y = layout_field(s, part_of(s, F_ARTIST), x, y, col) + row;
+    y = layout_field(s, part_of(s, F_ALBUM), x, y, col) + row;
+  }
+  y = layout_field(s, part_of(s, F_ALBUM_ARTIST), x, y, col) + row;
+  layout_field(s, part_of(s, F_TRACK_NO), x, y, third);
+  layout_field(s, part_of(s, F_DISC_NO), x + third + gap, y, third);
+  y = layout_field(s, part_of(s, F_YEAR), x + 2 * (third + gap), y, col - 2 * (third + gap)) + row;
+  y = layout_field(s, part_of(s, F_GENRE), x, y, col);
+  if (g_form.track_mix) {
+    int top = y += row + scale(s, 6);
     y = layout_checks(s, x, y, col);
     SetRect(&g_form.checks_card, x, top, x + col, y);
+  }
+  return y;
+}
+
+/* A section's heading at (x, y), col wide. Returns the y under it. */
+static int layout_section(sheet *s, RECT *r, int x, int y, int col) {
+  int h = text_height(s->label_font, L"Ag", col);
+  SetRect(r, x, y, x + col, y + h);
+  return y + h + scale(s, ROW_GAP);
+}
+
+static void form_layout(void) {
+  sheet *s = &g_form.s;
+  s->w = scale(s, g_form.combined ? 2 * EDIT_W - PAD : EDIT_W);
+  int x = scale(s, PAD), col = s->w - 2 * x, gap = scale(s, COL_GAP), row = scale(s, ROW_GAP);
+  int y = layout_heading(s);
+  if (g_form.combined) { /* the singles album on the left, the single on the right */
+    int half = (col - 2 * gap) / 2, right = x + col - half;
+    int left_y = layout_album(s, x, layout_section(s, &g_form.album_heading, x, y, half), half, F_AL_TITLE,
+                              F_AL_ARTIST, F_AL_YEAR);
+    int right_y = layout_track(s, right, layout_section(s, &g_form.single_heading, right, y, half), half);
+    y = max(left_y, right_y);
+  } else if (g_form.kind == KIND_ALBUM) {
+    y = layout_album(s, x, y, col, F_TITLE, F_ARTIST, F_YEAR);
   } else if (g_form.kind == KIND_ARTIST) {
     y = layout_field(s, part_of(s, F_NAME), x, y, col) + row;
     y = layout_field(s, part_of(s, F_SORT_NAME), x, y, col);
-  } else {
-    int third = (col - 2 * gap) / 3;
-    y = layout_field(s, part_of(s, F_TITLE), x, y, col) + row;
+  } else if (g_form.kind == KIND_TRACKS) {
+    int half = (col - gap) / 2;
     y = layout_field(s, part_of(s, F_ARTIST), x, y, col) + row;
-    layout_field(s, part_of(s, F_TRACK_NO), x, y, third);
-    layout_field(s, part_of(s, F_DISC_NO), x + third + gap, y, third);
-    y = layout_field(s, part_of(s, F_YEAR), x + 2 * (third + gap), y, col - 2 * (third + gap)) + row;
+    y = layout_field(s, part_of(s, F_ALBUM), x, y, col) + row;
+    y = layout_field(s, part_of(s, F_ALBUM_ARTIST), x, y, col) + row;
+    layout_field(s, part_of(s, F_DISC_NO), x, y, half);
+    y = layout_field(s, part_of(s, F_YEAR), x + half + gap, y, col - half - gap) + row;
     y = layout_field(s, part_of(s, F_GENRE), x, y, col);
-    if (g_form.track_mix) {
-      int top = y += row + scale(s, 6);
-      y = layout_checks(s, x, y, col);
-      SetRect(&g_form.checks_card, x, top, x + col, y);
-    }
+  } else {
+    y = layout_track(s, x, y, col);
   }
   y += row;
   SetRect(&s->message_rc, x, y, x + col, y + MESSAGE_LINES * s->line_h);
@@ -2202,7 +2798,13 @@ static void paint_cover(canvas *c) {
 static void form_paint(canvas *c) {
   sheet *s = &g_form.s;
   if (!IsRectEmpty(&g_form.checks_card)) paint_card(c, &g_form.checks_card, scale(s, CARD_RADIUS));
-  if (g_form.kind == KIND_ALBUM) paint_cover(c);
+  if (g_form.has_art) paint_cover(c);
+  if (g_form.combined) {
+    UINT line = DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX;
+    canvas_text(c, mc_wstr(MC_STR_EDIT_SECTION_SINGLES_ALBUM), -1, &g_form.album_heading, line, s->label_font, theme.text);
+    canvas_text(c, mc_wstr(MC_STR_EDIT_SECTION_SINGLE), -1, &g_form.single_heading, line, s->label_font, theme.text);
+    canvas_text(c, mc_wstr(MC_STR_EDIT_ART_SHARED), -1, &g_form.shared_note, k_para, s->font, theme.text2);
+  }
   paint_message(s, c, &s->message_rc, FALSE);
 }
 
@@ -2255,39 +2857,74 @@ static void add_check(int id, enum mc_str_id label, enum mc_str_id note, const w
   p->checked = checked != 0;
 }
 
-static void build_form(void) {
-  enum { YEAR_DIGITS = 4, NUMBER_DIGITS = 3 };
+enum { YEAR_DIGITS = 4, NUMBER_DIGITS = 3 };
+
+/* The cover and its buttons, of an album or a single. */
+static void add_cover(void) {
   sheet *s = &g_form.s;
-  if (g_form.kind == KIND_ALBUM) {
-    add_field(F_TITLE, MC_STR_TITLE, 0, 0, 0);
-    add_field(F_ARTIST, MC_STR_EDIT_ALBUM_ARTIST, 0, 0, 0);
-    add_field(F_YEAR, MC_STR_COL_YEAR, ES_NUMBER, YEAR_DIGITS, 0);
-    add_field(F_ORIGINAL_YEAR, MC_STR_EDIT_ORIGINAL_YEAR, ES_NUMBER, YEAR_DIGITS, 0);
-    add_part(s, PART_COVER, ID_ART_COVER, g_form.art ? MC_STR_EDIT_ART_COVER : MC_STR_EDIT_ART_NONE_NAME,
-             L"AlbumCover")->note = MC_STR_EDIT_ART_HELP;
-    add_part(s, PART_BUTTON, ID_ART_CHANGE, MC_STR_EDIT_ART_CHANGE, L"ChangeCover");
-    if (g_form.saved_flags.art_chosen)
-      add_part(s, PART_BUTTON, ID_ART_AUTO, MC_STR_EDIT_ART_AUTOMATIC, L"AutomaticCover");
-    add_field(F_MB, MC_STR_EDIT_MB_RELEASE, ES_READONLY, 0, MC_STR_EDIT_MB_NONE);
-    add_part(s, PART_BUTTON, ID_SEARCH_MB, MC_STR_EDIT_MB_SEARCH, L"SearchMusicBrainz");
-    add_part(s, PART_BUTTON, ID_UNLINK_MB, MC_STR_EDIT_MB_UNLINK, L"UnlinkMusicBrainz");
-    add_check(ID_NO_SCROBBLE, MC_STR_EDIT_NO_SCROBBLE, MC_STR_EDIT_NO_SCROBBLE_TEXT, L"NoScrobble",
-              g_form.saved_flags.no_scrobble);
-    add_check(ID_MIX, MC_STR_EDIT_MIX, MC_STR_EDIT_MIX_TEXT, L"ContinuousMix", g_form.saved_flags.mix);
-    add_check(ID_SINGLES, MC_STR_EDIT_SINGLES, MC_STR_EDIT_SINGLES_TEXT, L"TreatAsSingles", g_form.saved_flags.singles);
+  add_part(s, PART_COVER, ID_ART_COVER, g_form.art ? MC_STR_EDIT_ART_COVER : MC_STR_EDIT_ART_NONE_NAME,
+           L"AlbumCover")->note = g_form.combined ? MC_STR_EDIT_ART_SHARED : MC_STR_EDIT_ART_HELP;
+  add_part(s, PART_BUTTON, ID_ART_CHANGE, MC_STR_EDIT_ART_CHANGE, L"ChangeCover");
+  if (g_form.art_chosen) add_part(s, PART_BUTTON, ID_ART_AUTO, MC_STR_EDIT_ART_AUTOMATIC, L"AutomaticCover");
+}
+
+static void build_album(int title, int artist, int year) {
+  sheet *s = &g_form.s;
+  add_field(title, MC_STR_TITLE, 0, 0, 0);
+  add_field(artist, MC_STR_EDIT_ALBUM_ARTIST, 0, 0, 0);
+  add_field(year, MC_STR_COL_YEAR, ES_NUMBER, YEAR_DIGITS, 0);
+  add_field(F_ORIGINAL_YEAR, MC_STR_EDIT_ORIGINAL_YEAR, ES_NUMBER, YEAR_DIGITS, 0);
+  add_cover();
+  add_field(F_MB, MC_STR_EDIT_MB_RELEASE, ES_READONLY, 0, MC_STR_EDIT_MB_NONE);
+  add_part(s, PART_BUTTON, ID_SEARCH_MB, MC_STR_EDIT_MB_SEARCH, L"SearchMusicBrainz");
+  add_part(s, PART_BUTTON, ID_UNLINK_MB, MC_STR_EDIT_MB_UNLINK, L"UnlinkMusicBrainz");
+  add_check(ID_NO_SCROBBLE, MC_STR_EDIT_NO_SCROBBLE, MC_STR_EDIT_NO_SCROBBLE_TEXT, L"NoScrobble",
+            g_form.saved_flags.no_scrobble);
+  add_check(ID_MIX, MC_STR_EDIT_MIX, MC_STR_EDIT_MIX_TEXT, L"ContinuousMix", g_form.saved_flags.mix);
+  add_check(ID_SINGLES, MC_STR_EDIT_SINGLES, MC_STR_EDIT_SINGLES_TEXT, L"TreatAsSingles", g_form.saved_flags.singles);
+}
+
+static void build_track(void) {
+  add_field(F_TITLE, MC_STR_TITLE, 0, 0, 0);
+  add_field(F_ARTIST, MC_STR_ARTIST, 0, 0, MC_STR_EDIT_TRACK_ARTIST_CUE);
+  add_field(F_ALBUM, MC_STR_EDIT_ALBUM, 0, 0, 0);
+  if (g_form.single) add_cover(); /* in tab order after the fields beside it */
+  add_field(F_ALBUM_ARTIST, MC_STR_EDIT_ALBUM_ARTIST, 0, 0, 0);
+  add_field(F_TRACK_NO, MC_STR_EDIT_TRACK_NUMBER, ES_NUMBER, NUMBER_DIGITS, 0);
+  add_field(F_DISC_NO, MC_STR_EDIT_DISC_NUMBER, ES_NUMBER, NUMBER_DIGITS, 0);
+  add_field(F_YEAR, MC_STR_COL_YEAR, ES_NUMBER, YEAR_DIGITS, 0);
+  add_field(F_GENRE, MC_STR_EDIT_GENRE, 0, 0, 0);
+  if (g_form.track_mix)
+    add_check(ID_MIX, MC_STR_EDIT_MIX, MC_STR_EDIT_MIX_TRACK_TEXT, L"ContinuousMix", g_form.saved_flags.mix);
+}
+
+/* Several tracks' shared fields: no title or number, which are each one's. An empty box where
+ * they differ says it keeps each one's. */
+static void build_tracks(void) {
+  unsigned m = g_form.mixed;
+  enum mc_str_id mixed = MC_STR_EDIT_MIXED;
+  add_field(F_ARTIST, MC_STR_ARTIST, 0, 0, m & MC_TRACK_ARTIST ? mixed : MC_STR_EDIT_TRACK_ARTIST_CUE);
+  add_field(F_ALBUM, MC_STR_EDIT_ALBUM, 0, 0, m & MC_TRACK_ALBUM ? mixed : 0);
+  add_field(F_ALBUM_ARTIST, MC_STR_EDIT_ALBUM_ARTIST, 0, 0, m & MC_TRACK_ALBUM ? mixed : 0);
+  add_field(F_DISC_NO, MC_STR_EDIT_DISC_NUMBER, ES_NUMBER, NUMBER_DIGITS, m & MC_TRACK_DISC ? mixed : 0);
+  add_field(F_YEAR, MC_STR_COL_YEAR, ES_NUMBER, YEAR_DIGITS, m & MC_TRACK_YEAR ? mixed : 0);
+  add_field(F_GENRE, MC_STR_EDIT_GENRE, 0, 0, m & MC_TRACK_GENRE ? mixed : 0);
+}
+
+static void build_form(void) {
+  sheet *s = &g_form.s;
+  if (g_form.kind == KIND_TRACKS) {
+    build_tracks();
+  } else if (g_form.kind == KIND_ALBUM) {
+    build_album(F_TITLE, F_ARTIST, F_YEAR);
   } else if (g_form.kind == KIND_ARTIST) {
     add_field(F_NAME, MC_STR_NAME, 0, 0, 0);
     add_field(F_SORT_NAME, MC_STR_EDIT_SORT_NAME, 0, 0, 0);
+  } else if (g_form.combined) {
+    build_album(F_AL_TITLE, F_AL_ARTIST, F_AL_YEAR);
+    build_track();
   } else {
-    add_field(F_TITLE, MC_STR_TITLE, 0, 0, 0);
-    add_field(F_ARTIST, MC_STR_ARTIST, 0, 0, MC_STR_EDIT_TRACK_ARTIST_CUE);
-    add_field(F_TRACK_NO, MC_STR_EDIT_TRACK_NUMBER, ES_NUMBER, NUMBER_DIGITS, 0);
-    add_field(F_DISC_NO, MC_STR_EDIT_DISC_NUMBER, ES_NUMBER, NUMBER_DIGITS, 0);
-    add_field(F_YEAR, MC_STR_COL_YEAR, ES_NUMBER, YEAR_DIGITS, 0);
-    add_field(F_GENRE, MC_STR_EDIT_GENRE, 0, 0, 0);
-    if (g_form.track_mix)
-      add_check(ID_MIX, MC_STR_EDIT_MIX, MC_STR_EDIT_MIX_TRACK_TEXT, L"ContinuousMix",
-                g_form.saved_flags.mix);
+    build_track();
   }
   add_part(s, PART_ACCENT, ID_SAVE, MC_STR_SAVE, L"Save");
   add_part(s, PART_BUTTON, ID_CANCEL, MC_STR_CANCEL, L"Cancel");
@@ -2298,32 +2935,51 @@ static const enum mc_str_id k_titles[] = {
   [KIND_ALBUM] = MC_STR_EDIT_ALBUM_TITLE,
   [KIND_ARTIST] = MC_STR_EDIT_ARTIST_TITLE,
   [KIND_TRACK] = MC_STR_EDIT_TRACK_TITLE,
+  [KIND_TRACKS] = MC_STR_EDIT_TRACK_TITLE,
 };
 
-static BOOL edit_dialog(HWND owner, mc_library *lib, edit_kind kind, const char *uid) {
+static BOOL edit_dialog(HWND owner, mc_library *lib, edit_kind kind, const char *uid, const char *const *uids,
+                        int count) {
   if (!lib || !uid || g_form.s.wnd) return FALSE;
   memset(&g_form, 0, sizeof g_form);
   sheet *s = &g_form.s;
   g_form.kind = kind;
   g_form.lib = lib;
   snprintf(g_form.uid, sizeof g_form.uid, "%s", uid);
-  if (!sheet_create(s, owner, k_titles[kind], &k_form_ops, &k_form_ui)) return FALSE;
+  if (kind == KIND_TRACKS) { /* copied: what they came from can change while the form is up */
+    if (!(g_form.uids = malloc((size_t)count * sizeof *g_form.uids))) return FALSE;
+    for (int i = 0; i < count; i++) copy_uid(g_form.uids[i], uids[i]);
+    g_form.count = count;
+    mc_wformat(s->title_text, 128, mc_str_plural(MC_STR_EDIT_TRACKS_TITLE, count), MC_D(count));
+  }
+  if (!sheet_create(s, owner, k_titles[kind], &k_form_ops, &k_form_ui)) {
+    free(g_form.uids);
+    memset(&g_form, 0, sizeof g_form);
+    return FALSE;
+  }
+  if (kind == KIND_TRACKS) SetWindowTextW(s->wnd, s->title_text);
 
   mc_status st = load();
   g_form.loaded = st == MC_OK;
+  if (g_form.loaded && (g_form.single || g_form.combined)) {
+    s->title = MC_STR_EDIT_SINGLE_TITLE;
+    SetWindowTextW(s->wnd, sheet_title(s));
+  }
   /* OLE's drag and drop, for the state while a file's over the window; WM_DROPFILES without. */
   BOOL ole = FALSE;
-  if (kind == KIND_ALBUM && g_form.loaded) {
+  if (g_form.has_art && g_form.loaded) {
     load_art();
     DragAcceptFiles(s->wnd, TRUE);
     ole = SUCCEEDED(OleInitialize(NULL));
     if (ole) RegisterDragDrop(s->wnd, &k_drop_target);
   }
   build_form();
+  g_form.setting = TRUE;
   for (int i = 0; i < NUM_FIELDS; i++) {
     part *p = part_of(s, i);
     if (p) set_field_text(p, g_form.saved[i]);
   }
+  g_form.setting = FALSE;
   /* A failure leaves an empty form with only Cancel to press, and says why. */
   form_layout();
   form_update();
@@ -2339,6 +2995,7 @@ static BOOL edit_dialog(HWND owner, mc_library *lib, edit_kind kind, const char 
   sheet_run(s);
 
   if (ole) OleUninitialize();
+  choices_free();
   /* The views key what they've decoded on the folder, and that's the same. */
   if (g_form.art_saved) {
     now_playing_art_changed();
@@ -2348,6 +3005,7 @@ static BOOL edit_dialog(HWND owner, mc_library *lib, edit_kind kind, const char 
   BOOL changed = g_form.changed;
   if (changed) playback_tracks_changed();
   free_saved();
+  free(g_form.uids);
   free(g_form.new_art);
   if (g_form.art) DeleteObject(g_form.art);
   if (g_form.wic) IWICImagingFactory_Release(g_form.wic);
@@ -2357,13 +3015,19 @@ static BOOL edit_dialog(HWND owner, mc_library *lib, edit_kind kind, const char 
 }
 
 BOOL edit_dialog_album(HWND owner, mc_library *lib, const char *uid) {
-  return edit_dialog(owner, lib, KIND_ALBUM, uid);
+  return edit_dialog(owner, lib, KIND_ALBUM, uid, NULL, 0);
 }
 
 BOOL edit_dialog_artist(HWND owner, mc_library *lib, const char *uid) {
-  return edit_dialog(owner, lib, KIND_ARTIST, uid);
+  return edit_dialog(owner, lib, KIND_ARTIST, uid, NULL, 0);
 }
 
 BOOL edit_dialog_track(HWND owner, mc_library *lib, const char *uid) {
-  return edit_dialog(owner, lib, KIND_TRACK, uid);
+  return edit_dialog(owner, lib, KIND_TRACK, uid, NULL, 0);
+}
+
+BOOL edit_dialog_tracks(HWND owner, mc_library *lib, const char *const *uids, int count) {
+  if (count == 1) return edit_dialog_track(owner, lib, uids[0]);
+  if (count < 1 || !uids) return FALSE;
+  return edit_dialog(owner, lib, KIND_TRACKS, uids[0], uids, count);
 }

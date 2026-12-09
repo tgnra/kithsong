@@ -256,8 +256,9 @@ typedef struct mc_artist_info {
   int credit_only;
   /* The artist's picture: the folder holding the cover of their first album here that has
    * one (as mc_album_info.folder; see mc_coverart_find()), their own albums (artist_uid
-   * theirs) by year then title, singles left out. NULL if none has a cover here, for which
-   * frontends show a placeholder. */
+   * theirs) by year then title; failing that, of their first single here that has one
+   * (mc_library_list_artist_singles()'s cover_dir), so an artist of only singles has a
+   * picture too. NULL if none has a cover here, for which frontends show a placeholder. */
   char *cover_dir;
 } mc_artist_info;
 

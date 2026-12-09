@@ -7,8 +7,11 @@
  * an artist is open.
  *
  * Only one exists at a time, so the functions below take no widget. An artist's picture is
- * the cover of their first own album here that has one (mc_artist_info.cover_dir), loaded on
- * the cover thread (cover.h); initials stand in until then. */
+ * their photo from Wikimedia Commons (kithcore/artist_photo.h), fetched in the background
+ * unless the settings turn it off (mc_settings_artist_photos()), with its credit under their
+ * name on their page; failing that, the
+ * cover of their first own album here that has one (mc_artist_info.cover_dir). Either is
+ * loaded on the cover thread (cover.h); initials stand in until then. */
 #ifndef KITHSONG_ARTIST_VIEW_H
 #define KITHSONG_ARTIST_VIEW_H
 
@@ -56,5 +59,9 @@ void artist_view_play(int start);
 void artist_view_set_playing(const char *uid);
 
 GtkWidget *artist_view_scrolled(void);
+
+/* Stops fetching artists' photos, waiting for a request in progress to give up (about a
+ * second at most). For quitting; artist_view_reload() starts it again. */
+void artist_view_stop_photos(void);
 
 #endif

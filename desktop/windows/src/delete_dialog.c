@@ -80,17 +80,13 @@ BOOL delete_dialog_lost(HWND owner, mc_library *lib, mc_sync *sync) {
   return changed;
 }
 
-BOOL delete_dialog(HWND owner, mc_library *lib, mc_delete_kind kind, const char *uid, const wchar_t *name) {
-  if (!lib || !uid || !d.config_dir) return FALSE;
+/* Asks, then deletes count of them (copied already), named name in the question. */
+static BOOL delete_named(HWND owner, mc_library *lib, mc_delete_kind kind, const char *const *uids, int count,
+                         const wchar_t *name) {
   const wchar_t *caption = mc_wstr(MC_STR_WINDOWS_DELETE_CAPTION);
-  /* Copied: the dialog's message loop repaints the views, which may reload what uid and name
-   * point into. */
-  char key[MC_UID_STRLEN];
-  snprintf(key, sizeof key, "%s", uid);
   wchar_t *title = _wcsdup(name && *name ? name : mc_wstr(MC_STR_UNKNOWN_VALUE));
-  const char *uids[] = {key};
   mc_delete_plan *plan = NULL;
-  if (!title || mc_delete_plan_new(lib, kind, uids, 1, &plan) != MC_OK) {
+  if (!title || mc_delete_plan_new(lib, kind, uids, count, &plan) != MC_OK) {
     free(title);
     message_dialog(owner, caption, mc_wstr(MC_STR_DELETE_FAILED), MB_ICONERROR);
     return FALSE;
@@ -115,5 +111,34 @@ BOOL delete_dialog(HWND owner, mc_library *lib, mc_delete_kind kind, const char 
   }
   mc_delete_plan_free(plan);
   free(title);
+  return changed;
+}
+
+BOOL delete_dialog(HWND owner, mc_library *lib, mc_delete_kind kind, const char *uid, const wchar_t *name) {
+  if (!lib || !uid || !d.config_dir) return FALSE;
+  /* Copied: the dialog's message loop repaints the views, which may reload what uid and name
+   * point into. */
+  char key[MC_UID_STRLEN];
+  snprintf(key, sizeof key, "%s", uid);
+  const char *uids[] = {key};
+  return delete_named(owner, lib, kind, uids, 1, name);
+}
+
+BOOL delete_dialog_tracks(HWND owner, mc_library *lib, const char *const *uids, int count) {
+  if (!lib || !uids || count < 1 || !d.config_dir) return FALSE;
+  char (*keys)[MC_UID_STRLEN] = malloc((size_t)count * sizeof *keys);
+  const char **list = malloc((size_t)count * sizeof *list);
+  BOOL changed = FALSE;
+  if (keys && list) {
+    for (int i = 0; i < count; i++) {
+      snprintf(keys[i], MC_UID_STRLEN, "%s", uids[i]);
+      list[i] = keys[i];
+    }
+    wchar_t name[64];
+    mc_wformat(name, 64, mc_str_plural(MC_STR_TRACKS, count), MC_D(count));
+    changed = delete_named(owner, lib, MC_DELETE_TRACKS, list, count, name);
+  }
+  free(list);
+  free(keys);
   return changed;
 }

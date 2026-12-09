@@ -12,6 +12,9 @@
 void mc_folder_hold(const char *dir);
 void mc_folder_release(const char *dir);
 
+/* How many holds dir has now: for the tidy service, which waits for none before it sweeps. */
+int mc_folder_holds(const char *dir);
+
 typedef struct mc_folder_watch mc_folder_watch;
 
 /* Starts watching dir, or NULL if anyone but the caller's own own_holds holds it, or it's

@@ -78,6 +78,12 @@ mc_status mc_settings_set_volume(mc_settings *s, int volume);
 int mc_settings_scrobble(const mc_settings *s);
 mc_status mc_settings_set_scrobble(mc_settings *s, int on);
 
+/* Whether this device fetches artists' photos from Wikimedia Commons (artist_photo.h):
+ * frontends start mc_artist_photos_new() only while it's on. Photos already fetched still
+ * show. On if never set. */
+int mc_settings_artist_photos(const mc_settings *s);
+mc_status mc_settings_set_artist_photos(mc_settings *s, int on);
+
 #ifdef __cplusplus
 }
 #endif

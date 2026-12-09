@@ -85,6 +85,15 @@ void mc_folder_release(const char *dir) {
   unlock();
 }
 
+int mc_folder_holds(const char *dir) {
+  if (!dir) return 0;
+  lock();
+  gate *g = find(dir, 0);
+  int holds = g ? g->holds : 0;
+  unlock();
+  return holds;
+}
+
 mc_folder_watch *mc_folder_watch_begin(const char *dir, int own_holds) {
   mc_folder_watch *w = dir ? calloc(1, sizeof *w) : NULL;
   if (!w) return NULL;

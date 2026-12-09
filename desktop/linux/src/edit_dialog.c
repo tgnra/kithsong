@@ -17,11 +17,14 @@ enum {
   SEARCH_HEIGHT = 620,
   BANNER_ROOM = 104, /* what the dialog grows by for the banner, its button under its text */
   ART_SIZE = 128,
+  CHOICE_ART_SIZE = 40,
+  CHOICES = 8, /* matches a picker shows */
   YEAR_DIGITS = 4,
   NUMBER_DIGITS = 3,
 };
 
-/* The form's fields, by what they hold. F_MB is shown in a row of its own, not typed. */
+/* The form's fields, by what they hold. F_MB is shown in a row of its own, not typed. A single
+ * on an album treated as singles has the album's too, as F_AL_*, F_ORIGINAL_YEAR and F_MB. */
 enum {
   F_TITLE,
   F_ARTIST,
@@ -32,9 +35,26 @@ enum {
   F_TRACK_NO,
   F_DISC_NO,
   F_GENRE,
+  F_ALBUM,
+  F_ALBUM_ARTIST,
+  F_AL_TITLE,
+  F_AL_ARTIST,
+  F_AL_YEAR,
   F_MB,
   NUM_FIELDS,
 };
+
+/* The uids a form binds its names to, as picked from a picker (mc_album_choices(),
+ * mc_artist_choices()); "" goes by the text. */
+enum {
+  U_ARTIST,       /* a track's artist, or an album's */
+  U_ALBUM,        /* a track's album */
+  U_ALBUM_ARTIST, /* a track's album's artist, for an album found or made by name */
+  U_AL_ARTIST,    /* the singles album's artist */
+  NUM_UIDS,
+};
+
+struct picker;
 
 /* The form. Owned by its dialog: freed with it. */
 typedef struct edit_form {
@@ -47,6 +67,18 @@ typedef struct edit_form {
   gboolean banner_room;  /* the dialog has grown for it */
   GtkWidget *save_focus; /* what had the focus as Save started, which greying out takes away */
   GtkWidget *fields[NUM_FIELDS]; /* AdwEntryRows; NULL for those not on the form */
+  char uids[NUM_UIDS][MC_UID_STRLEN];
+  char saved_uids[NUM_UIDS][MC_UID_STRLEN];
+  struct picker *pickers[NUM_FIELDS]; /* the fields that pick; freed with their rows */
+  /* A track's: the album it's on ("" for none), a single's release (alone on its album, or on
+   * none), or on an album treated as singles, whose own tags the form has as well. */
+  char album[MC_UID_STRLEN];
+  gboolean single, singles_album;
+  gboolean art_chosen; /* the cover is the user's, for Automatic cover to undo */
+  /* Several tracks' (EDIT_TRACKS): theirs, and the fields (MC_TRACK_*) where they differ. */
+  char **tracks;
+  int track_count;
+  unsigned mixed;
   GtkWidget *mb_row, *mb_search, *mb_unlink, *no_scrobble, *mix, *singles;
   GtkWidget *art, *art_picture, *art_none, *art_drop, *art_change, *art_auto, *art_note;
   char *mb;                /* the release the form has now, "" for none */
@@ -92,8 +124,15 @@ typedef struct job {
   /* Save. */
   edit_kind kind;
   char *text[NUM_FIELDS];
+  char uids[NUM_UIDS][MC_UID_STRLEN];
+  char album[MC_UID_STRLEN]; /* a track's album, for its singles album's tags, flags and cover */
+  gboolean single, singles_album;
   mc_album_flags flags;
   gboolean set_tags, set_flags, tags_saved, flags_saved;
+  gboolean set_album_tags, album_tags_saved; /* the singles album's */
+  char **tracks;   /* several tracks' */
+  int track_count;
+  unsigned fields; /* MC_TRACK_* changed on all of them */
   GtkWidget *form_dialog; /* who's told how far it's got */
   gint cancel;            /* atomic: Cancel was pressed, or the library is going */
   /* A new cover: the image, to save or, read from art_file, to check and show at art_size. */
@@ -119,6 +158,7 @@ static int jobs; /* running */
 static void job_free(gpointer data) {
   job *j = data;
   for (int i = 0; i < NUM_FIELDS; i++) g_free(j->text[i]);
+  g_strfreev(j->tracks);
   g_free(j->artist);
   g_free(j->title);
   mc_release_list_free(j->list);
@@ -166,6 +206,8 @@ void edit_dialog_wait(void) {
 /* --- The search dialog --- */
 
 static void form_use_release(edit_form *f, const mc_album_tags *t);
+static int al(const edit_form *f, int field);
+static const char *form_album(const edit_form *f);
 
 static const char *row_text(GtkWidget *row) {
   return gtk_editable_get_text(GTK_EDITABLE(row));
@@ -290,7 +332,7 @@ static void search_start(edit_search *s) {
   j->run = run_search;
   j->done = search_done;
   j->lib = s->form->lib;
-  memcpy(j->uid, s->form->uid, sizeof j->uid);
+  g_strlcpy(j->uid, form_album(s->form), sizeof j->uid);
   j->artist = g_strdup(row_text(s->artist));
   j->title = g_strdup(row_text(s->title));
   mc_release_list_free(s->results);
@@ -331,7 +373,7 @@ static void use_release(edit_search *s) {
   j->run = run_release_tags;
   j->done = use_done;
   j->lib = s->form->lib;
-  memcpy(j->uid, s->form->uid, sizeof j->uid);
+  g_strlcpy(j->uid, form_album(s->form), sizeof j->uid);
   memcpy(j->mb_albumid, s->results->items[i].mb_albumid, sizeof j->mb_albumid);
   search_busy(s, j, mc_str(MC_STR_EDIT_SEARCH_LOADING));
 }
@@ -409,8 +451,8 @@ static void search_present(edit_form *f) {
   s->form = f;
   g_object_ref(f->dialog);
 
-  s->artist = search_field(s, MC_STR_ARTIST, row_text(f->fields[F_ARTIST]));
-  s->title = search_field(s, MC_STR_TITLE, row_text(f->fields[F_TITLE]));
+  s->artist = search_field(s, MC_STR_ARTIST, row_text(f->fields[al(f, F_ARTIST)]));
+  s->title = search_field(s, MC_STR_TITLE, row_text(f->fields[al(f, F_TITLE)]));
   GtkWidget *fields = gtk_list_box_new();
   gtk_list_box_set_selection_mode(GTK_LIST_BOX(fields), GTK_SELECTION_NONE);
   gtk_widget_add_css_class(fields, "boxed-list");
@@ -494,7 +536,7 @@ static char *number_text(int n) {
 }
 
 static gboolean is_number(int field) {
-  return field == F_YEAR || field == F_ORIGINAL_YEAR || field == F_TRACK_NO || field == F_DISC_NO;
+  return field == F_YEAR || field == F_ORIGINAL_YEAR || field == F_TRACK_NO || field == F_DISC_NO || field == F_AL_YEAR;
 }
 
 static char *dup_text(const char *s) {
@@ -514,8 +556,27 @@ static mc_status load(edit_form *f) {
     t[F_YEAR] = number_text(tags.year);
     t[F_ORIGINAL_YEAR] = number_text(tags.original_year);
     t[F_MB] = dup_text(tags.mb_albumid);
+    g_strlcpy(f->uids[U_ARTIST], tags.artist_uid, MC_UID_STRLEN);
     mc_album_tags_clear(&tags);
     st = mc_album_flags_get(f->lib, f->uid, &f->saved_flags);
+    f->art_chosen = st == MC_OK && f->saved_flags.art_chosen;
+  } else if (f->kind == EDIT_TRACKS) {
+    mc_track_tags tags = {0};
+    st = mc_tracks_tags_get(f->lib, (const char *const *)f->tracks, f->track_count, &tags, &f->mixed);
+    if (st != MC_OK) return st;
+    unsigned m = f->mixed;
+    t[F_ARTIST] = dup_text(m & MC_TRACK_ARTIST ? "" : tags.artist);
+    t[F_ALBUM] = dup_text(m & MC_TRACK_ALBUM ? "" : tags.album);
+    t[F_ALBUM_ARTIST] = dup_text(m & MC_TRACK_ALBUM ? "" : tags.album_artist);
+    t[F_DISC_NO] = m & MC_TRACK_DISC ? g_strdup("") : number_text(tags.disc_no);
+    t[F_YEAR] = m & MC_TRACK_YEAR ? g_strdup("") : number_text(tags.year);
+    t[F_GENRE] = dup_text(m & MC_TRACK_GENRE ? "" : tags.genre);
+    if (!(m & MC_TRACK_ARTIST)) g_strlcpy(f->uids[U_ARTIST], tags.artist_uid, MC_UID_STRLEN);
+    if (!(m & MC_TRACK_ALBUM)) {
+      g_strlcpy(f->uids[U_ALBUM], tags.album_uid, MC_UID_STRLEN);
+      g_strlcpy(f->uids[U_ALBUM_ARTIST], tags.album_artist_uid, MC_UID_STRLEN);
+    }
+    mc_track_tags_clear(&tags);
   } else if (f->kind == EDIT_ARTIST) {
     mc_artist_tags tags = {0};
     st = mc_artist_tags_get(f->lib, f->uid, &tags);
@@ -533,13 +594,59 @@ static mc_status load(edit_form *f) {
     t[F_DISC_NO] = number_text(tags.disc_no);
     t[F_YEAR] = number_text(tags.year);
     t[F_GENRE] = dup_text(tags.genre);
+    t[F_ALBUM] = dup_text(tags.album);
+    t[F_ALBUM_ARTIST] = dup_text(tags.album_artist);
+    g_strlcpy(f->uids[U_ARTIST], tags.artist_uid, MC_UID_STRLEN);
+    g_strlcpy(f->uids[U_ALBUM], tags.album_uid, MC_UID_STRLEN);
+    g_strlcpy(f->uids[U_ALBUM_ARTIST], tags.album_artist_uid, MC_UID_STRLEN);
+    g_strlcpy(f->album, tags.album_uid, sizeof f->album);
+    int album_tracks = tags.album_tracks;
     mc_track_tags_clear(&tags);
     mc_track_mix m;
     st = mc_track_mix_get(f->lib, f->uid, &m);
     f->track_mix = st == MC_OK && m.can_set;
     f->saved_flags.mix = st == MC_OK && m.mix;
+    /* Its release: the album it's alone on, or one treated as singles, whose tags come too. */
+    mc_album_flags flags = {0};
+    if (st == MC_OK && *f->album) st = mc_album_flags_get(f->lib, f->album, &flags);
+    f->art_chosen = flags.art_chosen;
+    f->singles_album = st == MC_OK && album_tracks > 1 && flags.singles;
+    f->single = st == MC_OK && !f->singles_album && album_tracks <= 1 && !m.mix;
+    if (f->singles_album) {
+      mc_album_tags a = {0};
+      st = mc_album_tags_get(f->lib, f->album, &a);
+      if (st != MC_OK) return st;
+      t[F_AL_TITLE] = dup_text(a.title);
+      t[F_AL_ARTIST] = dup_text(a.artist);
+      t[F_AL_YEAR] = number_text(a.year);
+      t[F_ORIGINAL_YEAR] = number_text(a.original_year);
+      t[F_MB] = dup_text(a.mb_albumid);
+      g_strlcpy(f->uids[U_AL_ARTIST], a.artist_uid, MC_UID_STRLEN);
+      mc_album_tags_clear(&a);
+      f->saved_flags = flags;
+      f->track_mix = FALSE;
+    }
   }
+  memcpy(f->saved_uids, f->uids, sizeof f->uids);
   return st;
+}
+
+/* Which of the form's fields are its album's: all of an album's, and a singles album's own. */
+static gboolean album_field(const edit_form *f, int field) {
+  if (f->kind == EDIT_ALBUM) return TRUE;
+  return f->singles_album && (field == F_AL_TITLE || field == F_AL_ARTIST || field == F_AL_YEAR ||
+                              field == F_ORIGINAL_YEAR || field == F_MB);
+}
+
+/* The field the album's title, artist or year is in: its own on an album's form. */
+static int al(const edit_form *f, int field) {
+  if (f->kind == EDIT_ALBUM) return field;
+  return field == F_TITLE ? F_AL_TITLE : field == F_ARTIST ? F_AL_ARTIST : field == F_YEAR ? F_AL_YEAR : field;
+}
+
+/* The album the release search, flags and cover are for. */
+static const char *form_album(const edit_form *f) {
+  return f->kind == EDIT_ALBUM ? f->uid : f->album;
 }
 
 static void form_say(edit_form *f, const char *text);
@@ -580,35 +687,88 @@ static int save_cancelled(void *user) {
   return g_atomic_int_get(&j->cancel);
 }
 
-/* On the save's thread: the tags, then the flags, each if it changed, then a new cover, which
- * goes last as tags can move the album's folder. */
+static mc_status save_album_tags(job *j, const char *album, int title, int artist, int year, const char *artist_uid) {
+  char **f = j->text;
+  mc_album_tags t = {f[title], f[artist], atoi(f[year]), atoi(f[F_ORIGINAL_YEAR]), f[F_MB], ""};
+  g_strlcpy(t.artist_uid, artist_uid, sizeof t.artist_uid);
+  return mc_album_tags_set(j->lib, album, &t);
+}
+
+static mc_status save_track_tags(job *j) {
+  char **f = j->text;
+  mc_track_tags t = {0};
+  t.title = f[F_TITLE];
+  t.artist = f[F_ARTIST];
+  t.track_no = atoi(f[F_TRACK_NO]);
+  t.disc_no = atoi(f[F_DISC_NO]);
+  t.year = atoi(f[F_YEAR]);
+  t.genre = f[F_GENRE];
+  t.album = f[F_ALBUM];
+  t.album_artist = f[F_ALBUM_ARTIST];
+  g_strlcpy(t.artist_uid, j->uids[U_ARTIST], sizeof t.artist_uid);
+  g_strlcpy(t.album_uid, j->uids[U_ALBUM], sizeof t.album_uid);
+  g_strlcpy(t.album_artist_uid, j->uids[U_ALBUM_ARTIST], sizeof t.album_artist_uid);
+  return mc_track_tags_set(j->lib, j->uid, &t);
+}
+
+/* A single's cover goes to whatever album the track is on once its tags are saved. */
+static mc_status save_art(job *j) {
+  gsize len = 0;
+  const void *image = j->art ? g_bytes_get_data(j->art, &len) : NULL;
+  if (j->kind != EDIT_TRACK) return j->reset_art ? mc_album_art_reset(j->lib, j->uid) : mc_album_art_set(j->lib, j->uid, image, len);
+  if (!j->reset_art) return j->single ? mc_track_art_set(j->lib, j->uid, image, len) : mc_album_art_set(j->lib, j->album, image, len);
+  mc_track_tags now = {0};
+  mc_status st = mc_track_tags_get(j->lib, j->uid, &now);
+  if (st == MC_OK) st = *now.album_uid ? mc_album_art_reset(j->lib, now.album_uid) : MC_OK;
+  mc_track_tags_clear(&now);
+  return st;
+}
+
+/* On the save's thread: a singles album's tags and flags first, then the tags, then the flags,
+ * each if it changed, then a new cover, which goes last as tags can move the album's folder. */
 static void run_save(job *j) {
   char **f = j->text;
   mc_status st = MC_OK;
   mc_edit_watch watch = {save_progress, save_cancelled, j};
   mc_edit_set_watch(j->lib, &watch);
-  if (j->set_tags) {
+  if (j->set_album_tags) {
+    st = save_album_tags(j, j->album, F_AL_TITLE, F_AL_ARTIST, F_AL_YEAR, j->uids[U_AL_ARTIST]);
+    j->album_tags_saved = st == MC_OK;
+  }
+  if (st == MC_OK && j->set_flags && j->singles_album) {
+    st = mc_album_flags_set(j->lib, j->album, &j->flags);
+    j->flags_saved = st == MC_OK;
+  }
+  if (st == MC_OK && j->set_tags) {
     if (j->kind == EDIT_ALBUM) {
-      mc_album_tags t = {f[F_TITLE], f[F_ARTIST], atoi(f[F_YEAR]), atoi(f[F_ORIGINAL_YEAR]), f[F_MB]};
-      st = mc_album_tags_set(j->lib, j->uid, &t);
+      st = save_album_tags(j, j->uid, F_TITLE, F_ARTIST, F_YEAR, j->uids[U_ARTIST]);
+    } else if (j->kind == EDIT_TRACKS) {
+      mc_track_tags t = {0};
+      t.artist = f[F_ARTIST];
+      t.album = f[F_ALBUM];
+      t.album_artist = f[F_ALBUM_ARTIST];
+      t.disc_no = atoi(f[F_DISC_NO]);
+      t.year = atoi(f[F_YEAR]);
+      t.genre = f[F_GENRE];
+      g_strlcpy(t.artist_uid, j->uids[U_ARTIST], sizeof t.artist_uid);
+      g_strlcpy(t.album_uid, j->uids[U_ALBUM], sizeof t.album_uid);
+      g_strlcpy(t.album_artist_uid, j->uids[U_ALBUM_ARTIST], sizeof t.album_artist_uid);
+      st = mc_tracks_tags_set(j->lib, (const char *const *)j->tracks, j->track_count, &t, j->fields);
     } else if (j->kind == EDIT_ARTIST) {
       mc_artist_tags t = {f[F_NAME], f[F_SORT_NAME]};
       st = j->merge_into[0] ? mc_artist_merge(j->lib, j->uid, j->merge_into) : mc_artist_tags_set(j->lib, j->uid, &t);
     } else {
-      mc_track_tags t = {f[F_TITLE], f[F_ARTIST], atoi(f[F_TRACK_NO]), atoi(f[F_DISC_NO]), atoi(f[F_YEAR]), f[F_GENRE]};
-      st = mc_track_tags_set(j->lib, j->uid, &t);
+      st = save_track_tags(j);
     }
     j->tags_saved = st == MC_OK;
   }
-  if (st == MC_OK && j->set_flags) {
+  if (st == MC_OK && j->set_flags && !j->singles_album) {
     st = j->kind == EDIT_TRACK ? mc_track_mix_set(j->lib, j->uid, j->flags.mix)
                                : mc_album_flags_set(j->lib, j->uid, &j->flags);
     j->flags_saved = st == MC_OK;
   }
   if (st == MC_OK && j->set_art) {
-    gsize len = 0;
-    const void *image = j->art ? g_bytes_get_data(j->art, &len) : NULL;
-    st = j->reset_art ? mc_album_art_reset(j->lib, j->uid) : mc_album_art_set(j->lib, j->uid, image, len);
+    st = save_art(j);
     j->art_saved = st == MC_OK;
   }
   mc_edit_set_watch(j->lib, NULL);
@@ -640,7 +800,15 @@ static void form_update(edit_form *f) {
 static void form_finished(edit_form *f) {
   if (f->changed) app_reload_library(f->a);
   if (f->changed && f->a->lib == f->lib) playback_tracks_changed(f->lib);
-  if (f->art_saved && f->a->lib == f->lib) playback_art_changed(f->lib, f->uid);
+  if (f->art_saved && f->a->lib == f->lib) {
+    if (f->kind == EDIT_ALBUM) {
+      playback_art_changed(f->lib, f->uid);
+    } else { /* a single's, which may have been filed on an album for it */
+      mc_track_tags now = {0};
+      if (mc_track_tags_get(f->lib, f->uid, &now) == MC_OK && *now.album_uid) playback_art_changed(f->lib, now.album_uid);
+      mc_track_tags_clear(&now);
+    }
+  }
 }
 
 static void save_done(gpointer owner, job *j) {
@@ -648,19 +816,24 @@ static void save_done(gpointer owner, job *j) {
   f->saving = NULL;
   f->stopping = FALSE;
   /* What did get saved is saved, whatever came next: a second try leaves it out. */
+  for (int i = 0; i < NUM_FIELDS; i++) {
+    gboolean done = f->singles_album && album_field(f, i) ? j->album_tags_saved : j->tags_saved;
+    if (!done || !j->text[i]) continue;
+    g_free(f->saved[i]);
+    f->saved[i] = j->text[i];
+    j->text[i] = NULL;
+  }
+  if (j->album_tags_saved) memcpy(f->saved_uids[U_AL_ARTIST], j->uids[U_AL_ARTIST], MC_UID_STRLEN);
   if (j->tags_saved)
-    for (int i = 0; i < NUM_FIELDS; i++) {
-      g_free(f->saved[i]);
-      f->saved[i] = j->text[i];
-      j->text[i] = NULL;
-    }
+    for (int i = 0; i < NUM_UIDS; i++)
+      if (i != U_AL_ARTIST) memcpy(f->saved_uids[i], j->uids[i], MC_UID_STRLEN);
   if (j->flags_saved) f->saved_flags = j->flags;
   if (j->art_saved) {
     g_clear_pointer(&f->new_art, g_bytes_unref);
     f->reset_art = FALSE;
     f->art_saved = TRUE;
   }
-  f->changed |= j->tags_saved || j->flags_saved || j->art_saved;
+  f->changed |= j->tags_saved || j->album_tags_saved || j->flags_saved || j->art_saved;
   if (f->closed) { /* closed from outside, with the library going: edit_dialog_close() */
     form_finished(f);
     return;
@@ -726,14 +899,47 @@ static void save(edit_form *f) {
   j->lib = f->lib;
   j->kind = f->kind;
   memcpy(j->uid, f->uid, sizeof j->uid);
+  memcpy(j->album, f->album, sizeof j->album);
+  memcpy(j->uids, f->uids, sizeof j->uids);
+  j->single = f->single;
+  j->singles_album = f->singles_album;
   for (int i = 0; i < NUM_FIELDS; i++) {
     if (!f->saved[i]) continue;
     if (i == F_MB) j->text[i] = g_strdup(f->mb);
     else if (is_number(i)) j->text[i] = number_text(atoi(row_text(f->fields[i]))); /* 007 is 7, and 0 unknown */
     else j->text[i] = g_strdup(row_text(f->fields[i]));
-    if (strcmp(j->text[i], f->saved[i])) j->set_tags = TRUE;
+    if (!strcmp(j->text[i], f->saved[i])) continue;
+    if (f->singles_album && album_field(f, i)) j->set_album_tags = TRUE;
+    else j->set_tags = TRUE;
   }
-  if (f->kind == EDIT_ALBUM) {
+  /* A name picked in place of another of the same spelling is a change too. */
+  for (int i = 0; i < NUM_UIDS; i++) {
+    if (!strcmp(f->uids[i], f->saved_uids[i])) continue;
+    if (i == U_AL_ARTIST) j->set_album_tags = TRUE;
+    else j->set_tags = TRUE;
+  }
+  if (f->kind == EDIT_TRACKS) { /* only what was changed, and a field they differ in left empty is kept */
+    j->tracks = g_strdupv(f->tracks);
+    j->track_count = f->track_count;
+    static const struct {
+      int field;
+      unsigned bit;
+    } map[] = {{F_ARTIST, MC_TRACK_ARTIST}, {F_ALBUM, MC_TRACK_ALBUM}, {F_ALBUM_ARTIST, MC_TRACK_ALBUM},
+               {F_DISC_NO, MC_TRACK_DISC}, {F_YEAR, MC_TRACK_YEAR}, {F_GENRE, MC_TRACK_GENRE}};
+    for (size_t i = 0; i < G_N_ELEMENTS(map); i++) {
+      const char *now = row_text(f->fields[map[i].field]);
+      if ((f->mixed & map[i].bit) ? *now != '\0' : strcmp(j->text[map[i].field], f->saved[map[i].field]) != 0)
+        j->fields |= map[i].bit;
+    }
+    if (strcmp(f->uids[U_ARTIST], f->saved_uids[U_ARTIST])) j->fields |= MC_TRACK_ARTIST;
+    if (strcmp(f->uids[U_ALBUM], f->saved_uids[U_ALBUM]) || strcmp(f->uids[U_ALBUM_ARTIST], f->saved_uids[U_ALBUM_ARTIST]))
+      j->fields |= MC_TRACK_ALBUM;
+    /* Typing that clears a uid of a field they differ in, then leaves it empty, keeps it. */
+    if ((f->mixed & MC_TRACK_ALBUM) && !*row_text(f->fields[F_ALBUM]) && !f->uids[U_ALBUM][0]) j->fields &= ~(unsigned)MC_TRACK_ALBUM;
+    if ((f->mixed & MC_TRACK_ARTIST) && !*row_text(f->fields[F_ARTIST]) && !f->uids[U_ARTIST][0]) j->fields &= ~(unsigned)MC_TRACK_ARTIST;
+    j->set_tags = j->fields != 0;
+  }
+  if (f->kind == EDIT_ALBUM || f->singles_album) {
     j->flags.no_scrobble = adw_switch_row_get_active(ADW_SWITCH_ROW(f->no_scrobble));
     j->flags.mix = adw_switch_row_get_active(ADW_SWITCH_ROW(f->mix));
     j->flags.singles = adw_switch_row_get_active(ADW_SWITCH_ROW(f->singles));
@@ -751,7 +957,7 @@ static void save(edit_form *f) {
     j->art = g_bytes_ref(f->new_art);
     j->set_art = TRUE;
   }
-  if (!j->set_tags && !j->set_flags && !j->set_art) {
+  if (!j->set_tags && !j->set_album_tags && !j->set_flags && !j->set_art) {
     job_free(j);
     adw_dialog_force_close(ADW_DIALOG(f->dialog));
     return;
@@ -843,7 +1049,7 @@ static void read_art_done(gpointer owner, job *j) {
 /* Whether a file can be taken as the cover now: not with Save or a read under way, nor while
  * the search dialog is over this one. */
 static gboolean can_take_art(edit_form *f) {
-  return f->kind == EDIT_ALBUM && f->loaded && !f->closed && !f->saving && !f->reading && !f->search;
+  return f->art && f->loaded && !f->closed && !f->saving && !f->reading && !f->search;
 }
 
 /* A file picked or dropped: it's read, and if it makes a cover it's shown, for Save to keep. */
@@ -869,10 +1075,11 @@ static void on_art_loaded(GdkTexture *texture, gpointer data) {
   if (texture && !f->new_art) art_show(f, texture, MC_STR_EDIT_ART_COVER);
 }
 
-/* The cover the album has now, and whether it could have another. */
+/* The cover the album has now, and whether it could have another: a single's is its release's,
+ * which it has a place for even with no album, as Save files it on one. */
 static void load_art(edit_form *f) {
   char *path = NULL;
-  f->art_ok = mc_album_art_get(f->lib, f->uid, &path) == MC_OK;
+  f->art_ok = (f->single ? mc_track_art_get(f->lib, f->uid, &path) : mc_album_art_get(f->lib, form_album(f), &path)) == MC_OK;
   GdkTexture *texture = NULL;
   if (path) texture = cover_get_file(path, ART_SIZE * gtk_widget_get_scale_factor(f->art), f->art_closing, on_art_loaded, f);
   mc_free(path);
@@ -972,9 +1179,9 @@ static void set_mb(edit_form *f, const char *mb) {
 /* The release used in the search: the form takes it, for Save to keep. */
 static void form_use_release(edit_form *f, const mc_album_tags *t) {
   char *year = number_text(t->year), *original = number_text(t->original_year);
-  gtk_editable_set_text(GTK_EDITABLE(f->fields[F_TITLE]), t->title ? t->title : "");
-  gtk_editable_set_text(GTK_EDITABLE(f->fields[F_ARTIST]), t->artist ? t->artist : "");
-  gtk_editable_set_text(GTK_EDITABLE(f->fields[F_YEAR]), year);
+  gtk_editable_set_text(GTK_EDITABLE(f->fields[al(f, F_TITLE)]), t->title ? t->title : "");
+  gtk_editable_set_text(GTK_EDITABLE(f->fields[al(f, F_ARTIST)]), t->artist ? t->artist : "");
+  gtk_editable_set_text(GTK_EDITABLE(f->fields[al(f, F_YEAR)]), year);
   gtk_editable_set_text(GTK_EDITABLE(f->fields[F_ORIGINAL_YEAR]), original);
   g_free(year);
   g_free(original);
@@ -1030,6 +1237,7 @@ static void form_free(gpointer data) {
   edit_form *f = data;
   if (current == f) current = NULL;
   for (int i = 0; i < NUM_FIELDS; i++) g_free(f->saved[i]);
+  g_strfreev(f->tracks);
   g_free(f->mb);
   g_clear_pointer(&f->new_art, g_bytes_unref);
   g_clear_object(&f->art_closing);
@@ -1081,6 +1289,288 @@ static GtkWidget *add_switch(GtkWidget *group, enum mc_str_id label, enum mc_str
   adw_switch_row_set_active(ADW_SWITCH_ROW(row), active != 0);
   adw_preferences_group_add(ADW_PREFERENCES_GROUP(group), row);
   return row;
+}
+
+/* --- Pickers: fields that offer the library's albums or artists as the user types --- */
+
+/* A field's list of what the library has that its text names: picking one binds the form to that
+ * row, typing unbinds it again, and Save makes what isn't there. The list is a popover under the
+ * field that never takes the focus, so typing goes on in the field, whose keys move in it. */
+typedef struct picker {
+  edit_form *f;
+  gboolean albums;
+  int field;
+  int uid;  /* the U_ a pick binds and typing unbinds */
+  int also; /* another one typing unbinds (a track's album artist names its album), or -1 */
+  GtkWidget *row, *popover, *list;
+  mc_edit_choices *choices;
+  gboolean setting; /* the text is a pick's, which mustn't unbind it */
+  guint hide_later;
+} picker;
+
+typedef struct choice_art {
+  GWeakRef picture;
+} choice_art;
+
+static void on_choice_art(GdkTexture *texture, gpointer data) {
+  choice_art *c = data;
+  GtkWidget *picture = g_weak_ref_get(&c->picture);
+  if (picture && texture) gtk_picture_set_paintable(GTK_PICTURE(picture), GDK_PAINTABLE(texture));
+  g_clear_object(&picture);
+  g_weak_ref_clear(&c->picture);
+  g_free(c);
+}
+
+static GtkWidget *choice_label(const char *text, gboolean dim) {
+  GtkWidget *label = gtk_label_new(text);
+  gtk_label_set_xalign(GTK_LABEL(label), 0);
+  gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_END);
+  if (dim) {
+    gtk_widget_add_css_class(label, "dim-label");
+    gtk_widget_add_css_class(label, "caption");
+  }
+  return label;
+}
+
+/* An album: its cover, title, and what tells it from another of that name. An artist: the name
+ * and how many tracks are theirs. */
+static GtkWidget *choice_row(picker *p, const mc_edit_choice *c) {
+  GString *detail = g_string_new(NULL);
+  const char *dot = mc_str(MC_STR_SEPARATOR_DOT);
+  if (c->artist && *c->artist) g_string_append(detail, c->artist);
+  if (c->year > 0) g_string_append_printf(detail, "%s%d", detail->len ? dot : "", c->year);
+  char *tracks = mc_format_alloc(mc_str_plural(MC_STR_TRACKS, c->track_count), MC_D(c->track_count));
+  g_string_append_printf(detail, "%s%s", detail->len ? dot : "",
+                         p->albums && c->is_single ? mc_str(MC_STR_EDIT_CHOICE_SINGLE) : tracks);
+  mc_free(tracks);
+  GtkWidget *text = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+  gtk_widget_set_valign(text, GTK_ALIGN_CENTER);
+  gtk_widget_set_hexpand(text, TRUE);
+  gtk_box_append(GTK_BOX(text), choice_label(c->name, FALSE));
+  gtk_box_append(GTK_BOX(text), choice_label(detail->str, TRUE));
+  GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+  gtk_widget_set_margin_start(box, 6);
+  gtk_widget_set_margin_end(box, 6);
+  gtk_widget_set_margin_top(box, 4);
+  gtk_widget_set_margin_bottom(box, 4);
+  if (p->albums) {
+    GtkWidget *picture;
+    GtkWidget *frame = cover_frame_new(CHOICE_ART_SIZE, CHOICE_ART_SIZE / 2, &picture);
+    gtk_widget_set_valign(frame, GTK_ALIGN_CENTER);
+    if (c->cover_dir) {
+      choice_art *art = g_new(choice_art, 1);
+      g_weak_ref_init(&art->picture, picture);
+      GdkTexture *texture = cover_get(c->cover_dir, CHOICE_ART_SIZE * gtk_widget_get_scale_factor(p->row), NULL,
+                                      on_choice_art, art);
+      if (texture) {
+        gtk_picture_set_paintable(GTK_PICTURE(picture), GDK_PAINTABLE(texture));
+        g_object_unref(texture);
+        g_weak_ref_clear(&art->picture);
+        g_free(art);
+      }
+    }
+    gtk_box_append(GTK_BOX(box), frame);
+  }
+  gtk_box_append(GTK_BOX(box), text);
+  char *name = g_strdup_printf("%s, %s", c->name, detail->str);
+  g_string_free(detail, TRUE);
+  GtkWidget *row = gtk_list_box_row_new();
+  gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(row), box);
+  gtk_widget_set_focusable(row, FALSE);
+  gtk_accessible_update_property(GTK_ACCESSIBLE(row), GTK_ACCESSIBLE_PROPERTY_LABEL, name, -1);
+  g_free(name);
+  return row;
+}
+
+static void picker_hide(picker *p) {
+  if (p->hide_later) g_source_remove(p->hide_later);
+  p->hide_later = 0;
+  gtk_popover_popdown(GTK_POPOVER(p->popover));
+}
+
+static gboolean picker_shown(picker *p) {
+  return gtk_widget_get_visible(p->popover);
+}
+
+/* The list for what's typed, with a last line saying Save makes a name the library hasn't got. */
+static void picker_fill(picker *p) {
+  const char *text = row_text(p->row);
+  mc_edit_choices_free(p->choices);
+  p->choices = NULL;
+  gtk_list_box_remove_all(GTK_LIST_BOX(p->list));
+  if (!*text) {
+    picker_hide(p);
+    return;
+  }
+  if ((p->albums ? mc_album_choices : mc_artist_choices)(p->f->lib, text, CHOICES, &p->choices) != MC_OK) p->choices = NULL;
+  gboolean exact = FALSE;
+  char *typed = g_utf8_casefold(text, -1);
+  for (int i = 0; p->choices && i < p->choices->count; i++) {
+    gtk_list_box_append(GTK_LIST_BOX(p->list), choice_row(p, &p->choices->items[i]));
+    char *name = g_utf8_casefold(p->choices->items[i].name, -1);
+    exact |= !strcmp(name, typed);
+    g_free(name);
+  }
+  g_free(typed);
+  if (!exact) {
+    char *note = mc_format_alloc(mc_str(p->albums ? MC_STR_EDIT_CHOICE_NEW_ALBUM : MC_STR_EDIT_CHOICE_NEW_ARTIST), MC_S(text));
+    GtkWidget *label = choice_label(note, TRUE);
+    mc_free(note);
+    gtk_widget_set_margin_start(label, 6);
+    gtk_widget_set_margin_end(label, 6);
+    gtk_widget_set_margin_top(label, 8);
+    gtk_widget_set_margin_bottom(label, 8);
+    GtkWidget *row = gtk_list_box_row_new();
+    gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(row), label);
+    gtk_widget_set_focusable(row, FALSE);
+    gtk_list_box_row_set_selectable(GTK_LIST_BOX_ROW(row), FALSE);
+    gtk_list_box_append(GTK_LIST_BOX(p->list), row);
+  }
+  gtk_widget_set_size_request(p->list, MAX(gtk_widget_get_width(p->row) - 24, 200), -1);
+  gtk_popover_popup(GTK_POPOVER(p->popover));
+}
+
+/* Text set by the form, not typed: what it was bound to stays. */
+static void picker_set_text(edit_form *f, int field, const char *text) {
+  picker *p = f->pickers[field];
+  if (p) p->setting = TRUE;
+  gtk_editable_set_text(GTK_EDITABLE(f->fields[field]), text ? text : "");
+  gtk_editable_set_position(GTK_EDITABLE(f->fields[field]), -1);
+  if (p) p->setting = FALSE;
+}
+
+static void picker_pick(picker *p, int i) {
+  if (!p->choices || i < 0 || i >= p->choices->count) {
+    picker_hide(p);
+    return;
+  }
+  edit_form *f = p->f;
+  const mc_edit_choice *c = &p->choices->items[i];
+  g_strlcpy(f->uids[p->uid], c->uid, MC_UID_STRLEN);
+  if (p->albums) { /* the album's artist is what it is */
+    picker_set_text(f, F_ALBUM_ARTIST, c->artist);
+    f->uids[U_ALBUM_ARTIST][0] = '\0';
+  }
+  char *name = g_strdup(c->name); /* setting the text can't free it, but a refill would */
+  picker_set_text(f, p->field, name);
+  g_free(name);
+  picker_hide(p);
+}
+
+static void on_choice_activated(GtkListBox *list, GtkListBoxRow *row, gpointer data) {
+  (void)list;
+  picker_pick(data, gtk_list_box_row_get_index(row));
+}
+
+static void on_picker_changed(GtkEditable *editable, gpointer data) {
+  (void)editable;
+  picker *p = data;
+  if (p->setting) return;
+  p->f->uids[p->uid][0] = '\0';
+  if (p->also >= 0) p->f->uids[p->also][0] = '\0';
+  GtkWidget *text = GTK_WIDGET(gtk_editable_get_delegate(GTK_EDITABLE(p->row)));
+  if (gtk_widget_has_focus(text)) picker_fill(p);
+}
+
+static void picker_move(picker *p, int by) {
+  GtkListBoxRow *sel = gtk_list_box_get_selected_row(GTK_LIST_BOX(p->list));
+  int n = p->choices ? p->choices->count : 0, i = sel ? gtk_list_box_row_get_index(sel) + by : by > 0 ? 0 : n - 1;
+  if (!n) return;
+  i = CLAMP(i, 0, n - 1);
+  gtk_list_box_select_row(GTK_LIST_BOX(p->list), gtk_list_box_get_row_at_index(GTK_LIST_BOX(p->list), i));
+}
+
+static gboolean on_picker_key(GtkEventControllerKey *key, guint keyval, guint keycode, GdkModifierType state, gpointer data) {
+  (void)key;
+  (void)keycode;
+  (void)state;
+  picker *p = data;
+  switch (keyval) {
+  case GDK_KEY_Down:
+    if (!picker_shown(p)) picker_fill(p);
+    else picker_move(p, 1);
+    return TRUE;
+  case GDK_KEY_Up:
+    if (picker_shown(p)) picker_move(p, -1);
+    return picker_shown(p);
+  case GDK_KEY_Return:
+  case GDK_KEY_KP_Enter: {
+    GtkListBoxRow *sel = picker_shown(p) ? gtk_list_box_get_selected_row(GTK_LIST_BOX(p->list)) : NULL;
+    if (!sel) return FALSE; /* Enter saves, as in any field */
+    picker_pick(p, gtk_list_box_row_get_index(sel));
+    return TRUE;
+  }
+  case GDK_KEY_Escape:
+    if (!picker_shown(p)) return FALSE; /* closes the dialog */
+    picker_hide(p);
+    return TRUE;
+  default:
+    return FALSE;
+  }
+}
+
+/* Gone from the field, the list goes, a moment later so a click in it is taken first. */
+static gboolean on_picker_hide_later(gpointer data) {
+  picker *p = data;
+  p->hide_later = 0;
+  picker_hide(p);
+  return G_SOURCE_REMOVE;
+}
+
+static void on_picker_leave(GtkEventControllerFocus *focus, gpointer data) {
+  (void)focus;
+  picker *p = data;
+  if (!p->hide_later) p->hide_later = g_timeout_add(250, on_picker_hide_later, p);
+}
+
+static void on_picker_destroy(GtkWidget *row, gpointer data) {
+  (void)row;
+  picker *p = data;
+  if (p->hide_later) g_source_remove(p->hide_later);
+  gtk_widget_unparent(p->popover);
+  mc_edit_choices_free(p->choices);
+  if (p->f->pickers[p->field] == p) p->f->pickers[p->field] = NULL;
+  g_free(p);
+}
+
+/* Makes field a picker of albums or artists, binding f->uids[uid]. */
+static void add_picker(edit_form *f, int field, gboolean albums, int uid, int also) {
+  picker *p = g_new0(picker, 1);
+  p->f = f;
+  p->albums = albums;
+  p->field = field;
+  p->uid = uid;
+  p->also = also;
+  p->row = f->fields[field];
+  f->pickers[field] = p;
+  p->list = gtk_list_box_new();
+  gtk_list_box_set_selection_mode(GTK_LIST_BOX(p->list), GTK_SELECTION_SINGLE);
+  gtk_widget_set_focusable(p->list, FALSE);
+  gtk_accessible_update_property(GTK_ACCESSIBLE(p->list), GTK_ACCESSIBLE_PROPERTY_LABEL, mc_str(MC_STR_EDIT_CHOICES), -1);
+  g_signal_connect(p->list, "row-activated", G_CALLBACK(on_choice_activated), p);
+  GtkWidget *scroller = gtk_scrolled_window_new();
+  gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroller), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+  gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(scroller), TRUE);
+  gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(scroller), 360);
+  gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroller), p->list);
+  p->popover = gtk_popover_new();
+  gtk_popover_set_child(GTK_POPOVER(p->popover), scroller);
+  gtk_popover_set_autohide(GTK_POPOVER(p->popover), FALSE);
+  gtk_popover_set_has_arrow(GTK_POPOVER(p->popover), FALSE);
+  gtk_popover_set_position(GTK_POPOVER(p->popover), GTK_POS_BOTTOM);
+  gtk_widget_set_focusable(p->popover, FALSE);
+  gtk_widget_set_halign(p->popover, GTK_ALIGN_START);
+  gtk_widget_set_parent(p->popover, p->row);
+  g_signal_connect(p->row, "destroy", G_CALLBACK(on_picker_destroy), p);
+  g_signal_connect(p->row, "changed", G_CALLBACK(on_picker_changed), p);
+  GtkWidget *text = GTK_WIDGET(gtk_editable_get_delegate(GTK_EDITABLE(p->row)));
+  GtkEventController *keys = gtk_event_controller_key_new();
+  gtk_event_controller_set_propagation_phase(keys, GTK_PHASE_CAPTURE);
+  g_signal_connect(keys, "key-pressed", G_CALLBACK(on_picker_key), p);
+  gtk_widget_add_controller(text, keys);
+  GtkEventController *focus = gtk_event_controller_focus_new();
+  g_signal_connect(focus, "leave", G_CALLBACK(on_picker_leave), p);
+  gtk_widget_add_controller(text, focus);
 }
 
 /* The cue a track's Artist shows while it's empty, which means the album's artist. An entry
@@ -1143,17 +1633,35 @@ static void build_art(edit_form *f) {
   if (f->loaded) load_art(f);
   gtk_widget_set_sensitive(f->art, f->art_ok);
   gtk_widget_set_sensitive(f->art_change, f->art_ok);
-  gtk_widget_set_visible(f->art_auto, f->saved_flags.art_chosen);
+  gtk_widget_set_visible(f->art_auto, f->art_chosen);
   gtk_widget_set_sensitive(f->art_auto, f->art_ok);
   art_say(f, mc_str(f->art_ok || !f->loaded ? MC_STR_EDIT_ART_HELP : MC_STR_EDIT_ART_NO_FILES), FALSE);
+  if (f->singles_album) { /* there's no cover of a single's own on such an album */
+    GtkWidget *shared = gtk_label_new(mc_str(MC_STR_EDIT_ART_SHARED));
+    gtk_label_set_wrap(GTK_LABEL(shared), TRUE);
+    gtk_label_set_xalign(GTK_LABEL(shared), 0);
+    gtk_widget_add_css_class(shared, "dim-label");
+    gtk_box_insert_child_after(GTK_BOX(gtk_widget_get_parent(f->art_note)), shared, NULL);
+  }
 }
 
+/* A heading over a part of the form. */
+static void add_heading(edit_form *f, enum mc_str_id text) {
+  GtkWidget *label = gtk_label_new(mc_str(text));
+  gtk_label_set_xalign(GTK_LABEL(label), 0);
+  gtk_widget_add_css_class(label, "title-4");
+  gtk_box_append(GTK_BOX(f->groups), label);
+}
+
+/* An album's tags, cover, release and flags: an album's form, or the singles album's part of a
+ * single's. */
 static void build_album(edit_form *f) {
   build_art(f);
   GtkWidget *group = add_group(f);
-  add_field(f, group, F_TITLE, MC_STR_TITLE);
-  add_field(f, group, F_ARTIST, MC_STR_EDIT_ALBUM_ARTIST);
-  add_number(f, group, F_YEAR, MC_STR_COL_YEAR, YEAR_DIGITS);
+  add_field(f, group, al(f, F_TITLE), MC_STR_TITLE);
+  add_field(f, group, al(f, F_ARTIST), MC_STR_EDIT_ALBUM_ARTIST);
+  add_picker(f, al(f, F_ARTIST), FALSE, f->kind == EDIT_ALBUM ? U_ARTIST : U_AL_ARTIST, -1);
+  add_number(f, group, al(f, F_YEAR), MC_STR_COL_YEAR, YEAR_DIGITS);
   add_number(f, group, F_ORIGINAL_YEAR, MC_STR_EDIT_ORIGINAL_YEAR, YEAR_DIGITS);
 
   group = add_group(f);
@@ -1186,7 +1694,16 @@ static void build_artist(edit_form *f) {
   add_field(f, group, F_SORT_NAME, MC_STR_EDIT_SORT_NAME);
 }
 
+/* A track's tags, with the album it's on picked or typed. A single's has its release's cover
+ * too; one on an album treated as singles has that album's whole form above its own. */
 static void build_track(edit_form *f) {
+  if (f->singles_album) {
+    add_heading(f, MC_STR_EDIT_SECTION_SINGLES_ALBUM);
+    build_album(f);
+    add_heading(f, MC_STR_EDIT_SECTION_SINGLE);
+  } else if (f->single) {
+    build_art(f);
+  }
   GtkWidget *group = add_group(f);
   add_field(f, group, F_TITLE, MC_STR_TITLE);
   GtkWidget *artist = add_field(f, group, F_ARTIST, MC_STR_ARTIST);
@@ -1195,6 +1712,11 @@ static void build_track(edit_form *f) {
   adw_entry_row_add_suffix(ADW_ENTRY_ROW(artist), cue);
   on_artist_changed(GTK_EDITABLE(artist), cue);
   g_signal_connect(artist, "changed", G_CALLBACK(on_artist_changed), cue);
+  add_picker(f, F_ARTIST, FALSE, U_ARTIST, -1);
+  add_field(f, group, F_ALBUM, MC_STR_EDIT_ALBUM);
+  add_picker(f, F_ALBUM, TRUE, U_ALBUM, -1);
+  add_field(f, group, F_ALBUM_ARTIST, MC_STR_EDIT_ALBUM_ARTIST);
+  add_picker(f, F_ALBUM_ARTIST, FALSE, U_ALBUM_ARTIST, U_ALBUM);
   add_number(f, group, F_TRACK_NO, MC_STR_EDIT_TRACK_NUMBER, NUMBER_DIGITS);
   add_number(f, group, F_DISC_NO, MC_STR_EDIT_DISC_NUMBER, NUMBER_DIGITS);
   add_number(f, group, F_YEAR, MC_STR_COL_YEAR, YEAR_DIGITS);
@@ -1205,11 +1727,57 @@ static void build_track(edit_form *f) {
   }
 }
 
+/* The cue an empty field shows while it's one the tracks differ in: each keeps its own. */
+static void on_mixed_changed(GtkEditable *editable, gpointer cue) {
+  gtk_widget_set_visible(cue, !*gtk_editable_get_text(editable));
+}
+
+static void add_mixed_cue(edit_form *f, int field, unsigned bit) {
+  if (!(f->mixed & bit)) return;
+  GtkWidget *cue = gtk_label_new(mc_str(MC_STR_EDIT_MIXED));
+  gtk_widget_add_css_class(cue, "dim-label");
+  adw_entry_row_add_suffix(ADW_ENTRY_ROW(f->fields[field]), cue);
+  on_mixed_changed(GTK_EDITABLE(f->fields[field]), cue);
+  g_signal_connect(f->fields[field], "changed", G_CALLBACK(on_mixed_changed), cue);
+}
+
+/* Several tracks: what they can share. Titles and numbers are each their own. */
+static void build_tracks(edit_form *f) {
+  GtkWidget *group = add_group(f);
+  add_field(f, group, F_ARTIST, MC_STR_ARTIST);
+  add_picker(f, F_ARTIST, FALSE, U_ARTIST, -1);
+  add_mixed_cue(f, F_ARTIST, MC_TRACK_ARTIST);
+  add_field(f, group, F_ALBUM, MC_STR_EDIT_ALBUM);
+  add_picker(f, F_ALBUM, TRUE, U_ALBUM, -1);
+  add_mixed_cue(f, F_ALBUM, MC_TRACK_ALBUM);
+  add_field(f, group, F_ALBUM_ARTIST, MC_STR_EDIT_ALBUM_ARTIST);
+  add_picker(f, F_ALBUM_ARTIST, FALSE, U_ALBUM_ARTIST, U_ALBUM);
+  add_mixed_cue(f, F_ALBUM_ARTIST, MC_TRACK_ALBUM);
+  add_number(f, group, F_DISC_NO, MC_STR_EDIT_DISC_NUMBER, NUMBER_DIGITS);
+  add_mixed_cue(f, F_DISC_NO, MC_TRACK_DISC);
+  add_number(f, group, F_YEAR, MC_STR_COL_YEAR, YEAR_DIGITS);
+  add_mixed_cue(f, F_YEAR, MC_TRACK_YEAR);
+  add_field(f, group, F_GENRE, MC_STR_EDIT_GENRE);
+  add_mixed_cue(f, F_GENRE, MC_TRACK_GENRE);
+}
+
+static void present(app *a, edit_kind kind, const char *uid, const char *const *tracks, int count);
+
 void edit_dialog_present(app *a, edit_kind kind, const char *uid) {
+  present(a, kind, uid, NULL, 0);
+}
+
+void edit_dialog_present_tracks(app *a, const char *const *uids, int count) {
+  if (count == 1) present(a, EDIT_TRACK, uids[0], NULL, 0);
+  else if (count > 1) present(a, EDIT_TRACKS, uids[0], uids, count);
+}
+
+static void present(app *a, edit_kind kind, const char *uid, const char *const *tracks, int count) {
   static const enum mc_str_id titles[] = {
     [EDIT_ALBUM] = MC_STR_EDIT_ALBUM_TITLE,
     [EDIT_ARTIST] = MC_STR_EDIT_ARTIST_TITLE,
     [EDIT_TRACK] = MC_STR_EDIT_TRACK_TITLE,
+    [EDIT_TRACKS] = MC_STR_EDIT_TRACK_TITLE,
   };
   if (!a->lib || !uid || !*uid || current) return;
   edit_form *f = g_new0(edit_form, 1);
@@ -1217,6 +1785,11 @@ void edit_dialog_present(app *a, edit_kind kind, const char *uid) {
   f->kind = kind;
   f->lib = a->lib;
   g_strlcpy(f->uid, uid, sizeof f->uid);
+  if (tracks) {
+    f->tracks = g_new0(char *, (gsize)count + 1);
+    for (int i = 0; i < count; i++) f->tracks[i] = g_strdup(tracks[i]);
+    f->track_count = count;
+  }
   mc_status st = load(f);
   f->loaded = st == MC_OK;
 
@@ -1227,6 +1800,7 @@ void edit_dialog_present(app *a, edit_kind kind, const char *uid) {
   gtk_widget_set_margin_bottom(f->groups, 18);
   if (kind == EDIT_ALBUM) build_album(f);
   else if (kind == EDIT_ARTIST) build_artist(f);
+  else if (kind == EDIT_TRACKS) build_tracks(f);
   else build_track(f);
   GtkWidget *scroller = gtk_scrolled_window_new();
   gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroller), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
@@ -1259,12 +1833,18 @@ void edit_dialog_present(app *a, edit_kind kind, const char *uid) {
 
   f->dialog = GTK_WIDGET(adw_dialog_new());
   g_object_set_data_full(G_OBJECT(f->dialog), "edit-data", f, form_free);
-  adw_dialog_set_title(ADW_DIALOG(f->dialog), mc_str(titles[kind]));
+  if (kind == EDIT_TRACKS) {
+    char *title = mc_format_alloc(mc_str_plural(MC_STR_EDIT_TRACKS_TITLE, count), MC_D(count));
+    adw_dialog_set_title(ADW_DIALOG(f->dialog), title);
+    mc_free(title);
+  } else {
+    adw_dialog_set_title(ADW_DIALOG(f->dialog), mc_str(f->single || f->singles_album ? MC_STR_EDIT_SINGLE_TITLE : titles[kind]));
+  }
   adw_dialog_set_content_width(ADW_DIALOG(f->dialog), FORM_WIDTH);
   adw_dialog_set_child(ADW_DIALOG(f->dialog), f->toolbar);
   g_signal_connect(f->dialog, "closed", G_CALLBACK(on_closed), f);
   g_signal_connect(f->dialog, "close-attempt", G_CALLBACK(on_close_attempt), f);
-  if (kind == EDIT_ALBUM) {
+  if (f->art) {
     GtkDropTarget *drop = gtk_drop_target_new(GDK_TYPE_FILE_LIST, GDK_ACTION_COPY);
     /* Ahead of the fields, which would take a file as its path, in the text. */
     gtk_event_controller_set_propagation_phase(GTK_EVENT_CONTROLLER(drop), GTK_PHASE_CAPTURE);
@@ -1278,7 +1858,7 @@ void edit_dialog_present(app *a, edit_kind kind, const char *uid) {
   adw_dialog_present(ADW_DIALOG(f->dialog), GTK_WIDGET(a->win));
   /* A failure leaves an empty form with only Cancel to press, and says why. */
   if (f->loaded) {
-    focus_row(f->fields[kind == EDIT_ARTIST ? F_NAME : F_TITLE]);
+    focus_row(f->fields[kind == EDIT_ARTIST ? F_NAME : kind == EDIT_TRACKS ? F_ARTIST : f->singles_album ? F_AL_TITLE : F_TITLE]);
   } else {
     char *failed = st == MC_ERR_NOT_FOUND ? NULL : mc_format_alloc(mc_str(MC_STR_EDIT_LOAD_FAILED), MC_S(mc_status_str(st)));
     form_say(f, failed ? failed : mc_str(MC_STR_EDIT_GONE));

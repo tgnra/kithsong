@@ -228,8 +228,10 @@ typedef enum mc_import_outcome {
 } mc_import_outcome;
 
 /* Once every item is settled and the import ran to completion, the import thread sweeps the
- * library folder for orphans ("Files" in docs/sync-protocol.md), unless the import itself
- * left unknown files there (e.g. a skipped file of a source inside the library folder). */
+ * library folder for orphans ("Files" in docs/sync-protocol.md, kithcore/library_tidy.h),
+ * unless the import itself left unknown files there (e.g. a skipped file of a source inside
+ * the library folder). Importing the library folder, or a folder holding it, passes over its
+ * MC_OTHER_FILES_DIR; giving that folder itself (or something in it) imports from it. */
 typedef struct mc_import_options {
   double threshold; /* auto-accept at or above this confidence (0..1); 0 = default 0.9 */
   int fetch_art;    /* download a front cover (Cover Art Archive, then iTunes) for albums

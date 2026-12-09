@@ -1,7 +1,7 @@
 /* The orphan sweep (sync/orphans.h), straight against a scratch library: one case for each kind
  * of file the app keeps in the library folder, path matching, each refusal, the bounds, the
- * gate, and the sweep after an import. Sessions' sweeps are in test_sync_files.c. Nothing here
- * reaches a real trash: mc_transfer_trash is a folder of the test's. */
+ * gate, moving to Other Files, music left to offer, and the sweep after an import. Sessions'
+ * sweeps are in test_sync_files.c; the tidy service and the folder scan in test_tidy.c. */
 #define _POSIX_C_SOURCE 200809L /* symlink() under -std=c11 */
 #include <stdint.h>
 #include <stdio.h>
@@ -32,16 +32,15 @@ typedef struct fx {
   mc_library *lib;
 } fx;
 
-/* --- The trash --- */
+/* --- Moving to Other Files --- */
 
-static char g_bin[1200];
-static int g_binned;
-static const char *g_refuse; /* a file name the trash won't take */
-static const char *g_arrive; /* a folder someone starts work in on the first trashing */
-static struct fx *g_late;    /* a library that gets rows on the first trashing */
+static int g_binned;         /* files moved */
+static const char *g_refuse; /* a file name that won't move */
+static const char *g_arrive; /* a folder someone starts work in on the first move */
+static struct fx *g_late;    /* a library that gets rows on the first move */
 static void row_of(struct fx *f, const char *rel);
 
-static mc_status fake_trash(const char *path) {
+static mc_status fake_move(const char *path, const char *to) {
   if (g_refuse && strstr(path, g_refuse)) {
     return MC_ERR_IO;
   }
@@ -54,8 +53,6 @@ static mc_status fake_trash(const char *path) {
     g_late = NULL;
     row_of(f, strstr(path, "race a") ? "race b.txt" : "race a.txt");
   }
-  char to[1300];
-  snprintf(to, sizeof to, "%s%c%d", g_bin, MC_PATH_SEP, g_binned);
   mc_status st = mc_rename(path, to, 0);
   if (st == MC_OK) g_binned++;
   return st;
@@ -157,7 +154,7 @@ static void fx_close(fx *f) {
 }
 
 static mc_status sweep(fx *f, mc_orphans_result *r) {
-  mc_orphans_args a = {f->lib, f->config, 0, 0, NULL, NULL};
+  mc_orphans_args a = {f->lib, f->config, 0, 0, NULL, NULL, NULL, 0};
   return mc_orphans_sweep(&a, r);
 }
 
@@ -261,6 +258,9 @@ static void test_categories(void) {
   CHECK(g_binned == bin + 4);
   CHECK(!there(&f, "Artist/Album/03 Song.flac.part") && !there(&f, "Artist/Album/cover.jpg.tmp"));
   CHECK(!there(&f, "Gone/Album/cover.jpg") && !there(&f, "Gone") && !there(&f, "Artist/library.db"));
+  /* Each where it was, inside Other Files. */
+  CHECK(there(&f, "Other Files/Gone/Album/cover.jpg") && there(&f, "Other Files/Artist/library.db"));
+  CHECK(there(&f, "Other Files/Artist/Album/03 Song.flac.part"));
   static const char *const kept[] = {
     "library.db", "Artist/Album/00 Song.flac", "Artist/Album/07 Song.opus", "Box/Set/CD1/01 Disc.flac",
     "Box/Set/cover.jpg", "library.db-journal", "library-before-merge-2026-11-01.db-wal",
@@ -389,19 +389,20 @@ static void test_records(void) {
   put(&f, "stray.txt");
   put(&f, "Stray/other.mp3");
   /* An archive's sweep removes nothing, but says what it would have. */
-  mc_orphans_args a = {f.lib, f.config, 1, 0, NULL, NULL};
+  mc_orphans_args a = {f.lib, f.config, 1, 0, NULL, NULL, NULL, 0};
   CHECK(mc_orphans_sweep(&a, &r) == MC_OK && r.orphans == 2);
   CHECK(file_has(f.config, MC_ORPHANS_FOUND, "reported only, nothing removed"));
   CHECK(file_has(f.config, MC_ORPHANS_FOUND, "stray.txt") && file_has(f.config, MC_ORPHANS_FOUND, "Stray/other.mp3"));
-  CHECK(!file_has(f.config, MC_ORPHANS_LOG, "stray.txt"));
-  /* A real one logs each with where it was, and the list says so. */
+  CHECK(!file_has(f.config, MC_ORPHANS_LOG_MOVED, "stray.txt"));
+  /* A real one logs each with where it was and where it went, and the list says so. */
   CHECK(sweep(&f, &r) == MC_OK && r.removed == 2);
-  CHECK(file_has(f.config, MC_ORPHANS_FOUND, "being removed"));
-  CHECK(file_has(f.config, MC_ORPHANS_LOG, "moved to the trash"));
-  CHECK(file_has(f.config, MC_ORPHANS_LOG, "stray.txt") && file_has(f.config, MC_ORPHANS_LOG, "other.mp3"));
+  CHECK(file_has(f.config, MC_ORPHANS_FOUND, "being moved to Other Files"));
+  CHECK(file_has(f.config, MC_ORPHANS_LOG_MOVED, "moved to Other Files"));
+  CHECK(file_has(f.config, MC_ORPHANS_LOG_MOVED, "stray.txt") && file_has(f.config, MC_ORPHANS_LOG_MOVED, "other.mp3"));
+  CHECK(file_has(f.config, MC_ORPHANS_LOG_MOVED, "Other Files"));
   /* The next starts the list afresh and adds to the log. */
   CHECK(sweep(&f, &r) == MC_OK);
-  CHECK(!file_has(f.config, MC_ORPHANS_FOUND, "stray.txt") && file_has(f.config, MC_ORPHANS_LOG, "stray.txt"));
+  CHECK(!file_has(f.config, MC_ORPHANS_FOUND, "stray.txt") && file_has(f.config, MC_ORPHANS_LOG_MOVED, "stray.txt"));
   /* A refusal lists them too, for reading before anything goes. */
   for (int i = 0; i < 11; i++) {
     char rel[32];
@@ -409,7 +410,7 @@ static void test_records(void) {
     put(&f, rel);
   }
   CHECK(sweep(&f, &r) == MC_ERR_INVALID_ARG);
-  CHECK(file_has(f.config, MC_ORPHANS_FOUND, "refused, nothing removed"));
+  CHECK(file_has(f.config, MC_ORPHANS_FOUND, "refused, nothing moved"));
   CHECK(file_has(f.config, MC_ORPHANS_FOUND, "unimported 10.mp3"));
   fx_close(&f);
 }
@@ -517,11 +518,11 @@ static void test_refusals(void) {
   meta(&f, MC_EDIT_SWAP_META, NULL);
 
   /* The config folder and the library the same place. */
-  mc_orphans_args a = {f.lib, f.dir, 0, 0, NULL, NULL};
+  mc_orphans_args a = {f.lib, f.dir, 0, 0, NULL, NULL, NULL, 0};
   CHECK(mc_orphans_sweep(&a, &r) == MC_ERR_INVALID_ARG && there(&f, "a stray.txt"));
 
-  /* An archive reports. */
-  a = (mc_orphans_args){f.lib, f.config, 1, 0, NULL, NULL};
+  /* An archive reports, when asked to (Android's: desktops never ask). */
+  a = (mc_orphans_args){f.lib, f.config, 1, 0, NULL, NULL, NULL, 0};
   CHECK(mc_orphans_sweep(&a, &r) == MC_OK && r.orphans == 2 && r.removed == 0);
   CHECK(there(&f, "a stray.txt") && there(&f, "zzz/stray.txt"));
   fx_close(&f);
@@ -565,7 +566,7 @@ static void test_bounds(void) {
   snprintf(config, sizeof config, "%s%cConfig", f.dir, MC_PATH_SEP);
   put(&f, "Config/sync.db");
   put(&f, "Config/transcode-cache/x/opus-96.opus");
-  mc_orphans_args a = {f.lib, config, 0, 0, NULL, NULL};
+  mc_orphans_args a = {f.lib, config, 0, 0, NULL, NULL, NULL, 0};
   mc_orphans_result r;
   CHECK(mc_orphans_sweep(&a, &r) == MC_OK && r.removed == 1);
   CHECK(!there(&f, "stray.txt") && mc_file_exists(stray));
@@ -593,7 +594,7 @@ static void test_timing(void) {
   CHECK(sweep(&f, &r) == MC_ERR_LOCKED && there(&f, "stray.txt"));
   /* The caller's own hold doesn't count. */
   mc_folder_hold(f.dir);
-  mc_orphans_args own = {f.lib, f.config, 1, 1, NULL, NULL};
+  mc_orphans_args own = {f.lib, f.config, 1, 1, NULL, NULL, NULL, 0};
   CHECK(mc_orphans_sweep(&own, &r) == MC_ERR_LOCKED);
   mc_folder_release(f.dir);
   CHECK(mc_orphans_sweep(&own, &r) == MC_OK);
@@ -619,7 +620,7 @@ static void test_timing(void) {
 
   /* Stopping the app stops it, walking or removing. */
   put(&f, "stray.txt");
-  mc_orphans_args stop = {f.lib, f.config, 0, 0, say_stop, NULL};
+  mc_orphans_args stop = {f.lib, f.config, 0, 0, say_stop, NULL, NULL, 0};
   CHECK(mc_orphans_sweep(&stop, &r) == MC_ERR_IN_USE && there(&f, "stray.txt"));
 
   /* Age: young by its modified time, and old by that but freshly copied in. */
@@ -632,7 +633,7 @@ static void test_timing(void) {
   mc_orphans_test_mtime_only = 1;
   fx_close(&f);
 
-  /* One the trash won't take: the rest go, it stays, and it's never deleted instead. */
+  /* One that won't move: the rest go, it stays, and it's never deleted instead. */
   fx_open(&f);
   put(&f, "a.txt");
   put(&f, "stuck.txt");
@@ -642,7 +643,7 @@ static void test_timing(void) {
   g_refuse = NULL;
   CHECK(!there(&f, "a.txt") && there(&f, "stuck.txt") && !there(&f, "z.txt"));
 
-  /* Android's way: gone for good, no trash. */
+  /* Android's way: gone for good, not moved. */
   int bin = g_binned;
   mc_orphans_permanent = 1;
   CHECK(sweep(&f, &r) == MC_OK && r.removed == 1);
@@ -897,14 +898,132 @@ static void test_import(void) {
   fx_close(&f);
 }
 
+/* --- Other Files, and music left to offer --- */
+
+/* A WAV at rel in the library with album tags, made long ago. */
+static void put_song(fx *f, const char *rel, const char *album, int track) {
+  char *abs = mc_library_abspath(f->lib, rel);
+  write_wav(abs, rel);
+  mc_tags tags = {0};
+  tags.album = (char *)album;
+  tags.album_artist = "Someone";
+  tags.track = track;
+  CHECK(mc_tags_write(abs, &tags) == MC_OK);
+  make_old(abs);
+  free(abs);
+}
+
+static int g_settle_answer;
+static int settle_says(void *user, const char *key, int64_t size, int64_t mtime) {
+  (void)user, (void)key, (void)size, (void)mtime;
+  return g_settle_answer;
+}
+
+static void test_other_files(void) {
+  fx f;
+  mc_orphans_result r;
+
+  /* A name taken in Other Files: the newcomer gets " (2)", then " (3)"; nothing's overwritten. */
+  fx_open(&f);
+  put(&f, "Other Files/stray.txt");
+  put(&f, "Other Files/Stray/notes");
+  put(&f, "stray.txt");
+  put(&f, "Stray/notes");
+  CHECK(sweep(&f, &r) == MC_OK && r.removed == 2 && r.orphans == 2);
+  CHECK(there(&f, "Other Files/stray (2).txt") && there(&f, "Other Files/Stray/notes (2)"));
+  put(&f, "stray.txt");
+  CHECK(sweep(&f, &r) == MC_OK && r.removed == 1 && there(&f, "Other Files/stray (3).txt"));
+  /* Other Files itself is never swept, nor counted towards the guard, however full. */
+  for (int i = 0; i < 30; i++) {
+    char rel[64];
+    snprintf(rel, sizeof rel, "Other Files/many/%d.txt", i);
+    put(&f, rel);
+  }
+  CHECK(sweep(&f, &r) == MC_OK && r.orphans == 0 && r.removed == 0);
+  CHECK(there(&f, "Other Files/many/0.txt") && there(&f, "Other Files/stray.txt"));
+  fx_close(&f);
+
+  /* Music stays where it is, with the cover in its folder and the one above its disc folders;
+   * the rest beside it goes. What's found is the caller's, grouped as the importer would. */
+  fx_open(&f);
+  put_song(&f, "Dropped/Album/01.wav", "Dropped Album", 1);
+  put_song(&f, "Dropped/Album/02.wav", "Dropped Album", 2);
+  put(&f, "Dropped/Album/cover.jpg");
+  put(&f, "Dropped/Album/rip.log");
+  put_song(&f, "Box/Set/CD1/01.wav", "Set Disc 1", 1);
+  put_song(&f, "Box/Set/CD2/01.wav", "Set Disc 2", 1);
+  put(&f, "Box/Set/folder.jpg");
+  put_song(&f, "loose.wav", NULL, 0);
+  put(&f, "not really.flac"); /* an audio name, but nothing a tag reader can read */
+  mc_orphans_args a = {f.lib, f.config, 0, 0, NULL, NULL, NULL, 1};
+  CHECK(mc_orphans_sweep(&a, &r) == MC_OK);
+  CHECK(r.orphans == 9 && r.music == 7 && r.removed == 2);
+  CHECK(there(&f, "Dropped/Album/01.wav") && there(&f, "Dropped/Album/cover.jpg") && there(&f, "Box/Set/folder.jpg"));
+  CHECK(!there(&f, "Dropped/Album/rip.log") && there(&f, "Other Files/Dropped/Album/rip.log"));
+  CHECK(there(&f, "Other Files/not really.flac"));
+  CHECK(r.found && r.found->music_count == 5);
+  /* The album, the two discs as one release, and the loose track. */
+  CHECK(r.found && r.found->release_count == 3);
+  int files = 0;
+  for (int i = 0; r.found && i < r.found->release_count; i++) files += r.found->releases[i].file_count;
+  CHECK(files == 5);
+  CHECK(file_has(f.config, MC_ORPHANS_FOUND, "music, left to import"));
+  mc_music_scan_free(r.found);
+  /* Music doesn't count towards the guard: twelve songs and one stray beside ten known files. */
+  for (int i = 0; i < 12; i++) {
+    char rel[64];
+    snprintf(rel, sizeof rel, "More/%02d.wav", i);
+    put_song(&f, rel, "More", i + 1);
+  }
+  put(&f, "one stray.txt");
+  CHECK(sweep(&f, &r) == MC_OK && r.removed == 1 && r.music == 19 && !r.found);
+  /* Others past the guard still leave the music found, to offer. */
+  for (int i = 0; i < 11; i++) {
+    char rel[32];
+    snprintf(rel, sizeof rel, "junk %d.txt", i);
+    put(&f, rel);
+  }
+  CHECK(mc_orphans_sweep(&a, &r) == MC_ERR_INVALID_ARG && r.removed == 0 && r.found && r.found->music_count == 17);
+  mc_music_scan_free(r.found);
+  fx_close(&f);
+
+  /* An empty library: nothing's moved, but music is still found to offer. */
+  fx_open_bare(&f);
+  put_song(&f, "New/01.wav", "New", 1);
+  put(&f, "readme.txt");
+  a = (mc_orphans_args){f.lib, f.config, 0, 0, NULL, NULL, NULL, 1};
+  CHECK(mc_orphans_sweep(&a, &r) == MC_ERR_INVALID_ARG);
+  CHECK(r.found && r.found->music_count == 1 && there(&f, "readme.txt"));
+  mc_music_scan_free(r.found);
+  fx_close(&f);
+
+  /* Settled by the caller's say rather than by age: young until it says so. */
+  fx_open(&f);
+  put_as(&f, "fresh.txt", 1);
+  g_settle_answer = 0;
+  mc_orphans_args s = {f.lib, f.config, 0, 0, NULL, NULL, settle_says, 1};
+  CHECK(mc_orphans_sweep(&s, &r) == MC_OK && r.young == 1 && there(&f, "fresh.txt"));
+  g_settle_answer = 1;
+  CHECK(mc_orphans_sweep(&s, &r) == MC_OK && r.removed == 1 && there(&f, "Other Files/fresh.txt"));
+  fx_close(&f);
+
+  /* Android: music too is deleted, and nothing's offered. */
+  fx_open(&f);
+  put_song(&f, "Phone/01.wav", "Phone", 1);
+  mc_orphans_permanent = 1;
+  a = (mc_orphans_args){f.lib, f.config, 0, 0, NULL, NULL, NULL, 1};
+  CHECK(mc_orphans_sweep(&a, &r) == MC_OK);
+  mc_orphans_permanent = 0;
+  CHECK(r.removed == 1 && !r.found && !there(&f, "Phone/01.wav") && !there(&f, "Other Files"));
+  fx_close(&f);
+}
+
 int main(int argc, char **argv) {
   CHECK(mc_init() == MC_OK);
   mb_set_fake(&k_fake);
   snprintf(g_root, sizeof g_root, "%s/test_orphans.d", argc > 1 ? argv[1] : ".");
   mc_remove_tree(g_root);
-  snprintf(g_bin, sizeof g_bin, "%s/bin", g_root);
-  CHECK(mc_mkdirs(g_bin) == MC_OK);
-  mc_transfer_trash = fake_trash;
+  mc_orphans_move = fake_move;
   mc_orphans_test_mtime_only = 1;
 
   test_keys();
@@ -917,6 +1036,7 @@ int main(int argc, char **argv) {
   test_bounds();
   test_timing();
   test_import();
+  test_other_files();
   mc_remove_tree(g_root);
   return TEST_RESULT();
 }

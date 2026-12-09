@@ -139,6 +139,11 @@ class KithsongApp : Application(), SingletonImageLoader.Factory {
             // A stress library's pictures and such aren't the real one's to remember.
             getSharedPreferences(if (stressDir == null) "library" else "library-stress", MODE_PRIVATE),
             MainScope(),
+            // Artists' photos are a cache like the playlists' pictures: kept in the cache folder
+            // (as artist-photos/<library uid>/), fetched again if the system clears it. Not for
+            // a stress or demo library, whose artists are made up.
+            photoDir = cacheDir,
+            fetchPhotos = stressDir == null && settings.artistPhotos,
         ) { getString(R.string.unknown_artist) }
         library = core
         playback = SessionPlayback(this, MainScope())

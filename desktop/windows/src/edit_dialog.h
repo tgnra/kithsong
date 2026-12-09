@@ -2,6 +2,12 @@
  * over the main window, as first_run.c's is. Search MusicBrainz… opens another such window;
  * using a release it finds fills in the form, and nothing changes until Save.
  *
+ * A track's Artist, Album and Album artist, and an album's Album artist, pick from the library
+ * as they're typed: a list under the box (mc_album_choices(), mc_artist_choices()) binds the
+ * album or artist picked by uid; a name typed that the library hasn't got is made on Save. A
+ * single is edited with its release's cover, and one on an album treated as singles beside
+ * that album's own form, which Save writes first.
+ *
  * A cover can be picked with Change… or dropped anywhere on the window. Drops go through
  * IDropTarget, not WM_DROPFILES, so the cover can say what a drop does while a file is over the
  * window. The image is read off the UI thread and its bytes are held, as a dropped file can be
@@ -29,6 +35,10 @@
 BOOL edit_dialog_album(HWND owner, mc_library *lib, const char *uid);
 BOOL edit_dialog_artist(HWND owner, mc_library *lib, const char *uid);
 BOOL edit_dialog_track(HWND owner, mc_library *lib, const char *uid);
+/* Several tracks at once (count of them, copied): what they share, a box where they differ
+ * starting empty to keep each one's, and Save setting only what was changed on all of them
+ * (mc_tracks_tags_set()). One track is edit_dialog_track()'s. */
+BOOL edit_dialog_tracks(HWND owner, mc_library *lib, const char *const *uids, int count);
 
 /* Closing the search window leaves its search running on its own (there's no stopping a
  * network call), so call this before closing the library: it waits for what's still using

@@ -957,7 +957,9 @@ static mc_status tree_dir(const char *dir, mc_tree_fn fn, void *user) {
     if (lstat(full, &sb) != 0) {
       st = MC_ERR_IO;
     } else if (S_ISDIR(sb.st_mode) || S_ISREG(sb.st_mode)) { /* links and the rest: never */
-      int64_t written = (int64_t)sb.st_mtime * 1000, changed = (int64_t)sb.st_ctime * 1000;
+      /* To the millisecond, as mc_file_info() gives it: the sweep checks one against the other. */
+      int64_t written = (int64_t)sb.st_mtim.tv_sec * 1000 + sb.st_mtim.tv_nsec / 1000000,
+              changed = (int64_t)sb.st_ctim.tv_sec * 1000 + sb.st_ctim.tv_nsec / 1000000;
       int is_dir = S_ISDIR(sb.st_mode);
       mc_tree_entry entry = {full, is_dir, 0, written > changed ? written : changed, written};
       int r = fn(user, &entry);

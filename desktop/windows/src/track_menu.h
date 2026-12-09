@@ -30,6 +30,9 @@ typedef struct track_menu_options {
   BOOL go_to_album, go_to_artist;
   BOOL in_playlist; /* offers Move Up, Move Down and Remove from Playlist */
   BOOL can_move_up, can_move_down;
+  /* A selection of several the track is in, or NULL: Queue adds them all, in order. */
+  const char *const *queue_uids;
+  int queue_count;
 } track_menu_options;
 
 /* Shows the menu at pt (screen coordinates) and returns what was picked. */

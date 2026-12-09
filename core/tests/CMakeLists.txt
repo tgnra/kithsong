@@ -50,6 +50,7 @@ kithsong_test(test_sync_version)
 kithsong_test(test_sync_own)
 set_tests_properties(test_sync_own PROPERTIES TIMEOUT 300)
 kithsong_test(test_orphans)
+kithsong_test(test_tidy)
 kithsong_test(test_sync_files)
 target_link_libraries(test_sync_files PRIVATE mbedcrypto mc_stb)  # hashes the files it compares, makes covers
 set_tests_properties(test_sync_files PROPERTIES TIMEOUT 300)
@@ -117,6 +118,8 @@ kithsong_test(test_shuffle)
 kithsong_test(test_stress)
 kithsong_test(test_demo)
 kithsong_test(test_art_colors)
+kithsong_test(test_artist_photo)
+target_link_libraries(test_artist_photo PRIVATE mc_stb)  # makes photos, reads the squares back
 
 set_tests_properties(test_player test_player_tap test_play_log test_up_next PROPERTIES SKIP_RETURN_CODE 77)  # no audio device
 kithsong_test(test_discovery)
@@ -136,6 +139,10 @@ target_link_libraries(manual_demo PRIVATE kithcore)
 
 add_executable(manual_mb_ping manual_mb_ping.c)
 target_link_libraries(manual_mb_ping PRIVATE kithcore)
+# Fetches one artist's photo from MusicBrainz, Wikidata and Commons for real; see its top.
+add_executable(manual_artist_photo manual_artist_photo.c)
+target_link_libraries(manual_artist_photo PRIVATE kithcore mc_sqlite3)
+target_include_directories(manual_artist_photo PRIVATE "${PROJECT_SOURCE_DIR}/core/src")
 # Signs in and scrobbles for real; see the comment at its top.
 add_executable(manual_scrobble manual_scrobble.c)
 target_link_libraries(manual_scrobble PRIVATE kithcore)

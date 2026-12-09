@@ -144,9 +144,10 @@ class PlaylistActions(
     /**
      * [removable]: the track is listed from a manual playlist and can be taken out of it.
      * [from]: the page it's listed on, which its Go to album or Go to artist would only open again.
+     * [onSelect]: the page can tick several tracks, starting with this one, for Select to do.
      */
-    fun trackMenu(track: Track, removable: Boolean, from: CollectionRef? = null) {
-        sheet = Sheet.TrackMenu(track, removable && track.entryUid != null, from)
+    fun trackMenu(track: Track, removable: Boolean, from: CollectionRef? = null, onSelect: (() -> Unit)? = null) {
+        sheet = Sheet.TrackMenu(track, removable && track.entryUid != null, from, onSelect)
     }
 
     /**
@@ -183,7 +184,7 @@ class PlaylistActions(
         data class AlbumGroupMenu(val group: AlbumGroup) : Sheet
         data class AlbumMenu(val album: Album, val groupUid: String?, val inGroup: String? = null) : Sheet
         data class ArtistMenu(val artist: Artist) : Sheet
-        data class TrackMenu(val track: Track, val removable: Boolean, val from: CollectionRef?) : Sheet
+        data class TrackMenu(val track: Track, val removable: Boolean, val from: CollectionRef?, val onSelect: (() -> Unit)? = null) : Sheet
         data class FoundTrackMenu(val track: FoundTrack, val artists: List<Artist>) : Sheet
         data class AddTo(val what: Addition) : Sheet
         data class AddToGroup(val albumUid: String) : Sheet
@@ -477,6 +478,7 @@ fun PlaylistSheets(
                     if (album != null) add(SheetAction(stringResource(R.string.go_to_album), Icons.Album) { onOpen(album) })
                     if (artist != null) add(SheetAction(stringResource(R.string.go_to_artist), Icons.Person) { onOpen(artist) })
                     if (edit != null) add(edit)
+                    sheet.onSelect?.let { select -> add(SheetAction(stringResource(R.string.select_tracks), Icons.CheckBox, select)) }
                     val entry = track.entryUid
                     val playlist = sheet.from?.takeIf { it.kind == CollectionRef.Kind.Playlist }?.uid
                     if (editor != null && sheet.removable && entry != null && playlist != null) {

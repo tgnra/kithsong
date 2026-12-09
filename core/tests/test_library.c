@@ -992,7 +992,8 @@ static void test_credit_only(const char *scratch) {
 }
 
 /* An artist's picture is the cover of their first own album here with one, by year then
- * title; singles, albums with nothing here and those they're only featured on don't count. */
+ * title, else of their first single here with one; albums with nothing here and those
+ * they're only featured on don't count. */
 static void test_artist_cover(const char *scratch) {
   char path[1024];
   snprintf(path, sizeof path, "%s/test_library_artist_cover.d", scratch);
@@ -1040,6 +1041,27 @@ static void test_artist_cover(const char *scratch) {
   /* Alpha's file goes: Later's cover is next. */
   CHECK(exec(db, "DELETE FROM files WHERE uid = 'f9'") == SQLITE_OK);
   snprintf(want, sizeof want, "%s%cAnna%cLater", mc_library_dir(lib), MC_PATH_SEP, MC_PATH_SEP);
+  artists = NULL;
+  CHECK(mc_library_list_artists(lib, &artists) == MC_OK && artists && artists->count == 2);
+  if (artists && artists->count == 2) CHECK_STR(artists->items[0].cover_dir, want);
+  mc_artist_list_free(artists);
+
+  /* Later's goes too: no album of A's has a cover here, so the single One's is A's picture. */
+  CHECK(exec(db, "DELETE FROM files WHERE uid = 'f6'") == SQLITE_OK);
+  snprintf(want, sizeof want, "%s%cAnna%cOne", mc_library_dir(lib), MC_PATH_SEP, MC_PATH_SEP);
+  artists = NULL;
+  CHECK(mc_library_list_artists(lib, &artists) == MC_OK && artists && artists->count == 2);
+  if (artists && artists->count == 2) CHECK_STR(artists->items[0].cover_dir, want);
+  mc_artist_list_free(artists);
+  artists = NULL;
+  CHECK(mc_library_list_artists_here(lib, &artists) == MC_OK && artists && artists->count == 1);
+  if (artists && artists->count == 1) CHECK_STR(artists->items[0].cover_dir, want);
+  mc_artist_list_free(artists);
+
+  /* Old has two tracks but is treated as singles (albums.singles), and is the earlier: with
+   * art, its cover is A's picture. */
+  CHECK(exec(db, "UPDATE albums SET singles = 1, art_hash = 'h' WHERE uid = 'al1'") == SQLITE_OK);
+  snprintf(want, sizeof want, "%s%cAnna%cOld", mc_library_dir(lib), MC_PATH_SEP, MC_PATH_SEP);
   artists = NULL;
   CHECK(mc_library_list_artists(lib, &artists) == MC_OK && artists && artists->count == 2);
   if (artists && artists->count == 2) CHECK_STR(artists->items[0].cover_dir, want);

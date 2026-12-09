@@ -1,6 +1,20 @@
 package ng.kithso.android.ui
 
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.height
+import androidx.compose.material3.Checkbox
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
+import ng.kithso.android.data.Addition
+import ng.kithso.android.data.TagTarget
+import ng.kithso.android.playback.QueueAddition
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -53,6 +67,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -133,6 +148,18 @@ fun DetailScreen(
             actions.smart?.isSmart(ref.uid) == true
     }
     var editing by rememberSaveable { mutableStateOf(false) }
+    // Tracks ticked by Select, by [selectionKey]: a rotation keeps them, leaving the page doesn't.
+    var selectedKeys by rememberSaveable(ref) { mutableStateOf(emptySet<String>()) }
+    val selecting = selectedKeys.isNotEmpty()
+    val toggle: (Track) -> Unit = { track ->
+        val key = selectionKey(track)
+        selectedKeys = if (key in selectedKeys) selectedKeys - key else selectedKeys + key
+    }
+    BackHandler(enabled = selecting) { selectedKeys = emptySet() }
+    val open: (CollectionRef) -> Unit = {
+        selectedKeys = emptySet()
+        onOpen(it)
+    }
 
     // The art is the library's: it's known before the list is read, so the background starts
     // in its colours. A playlist's or album group's picture is looked up after the library is
@@ -148,6 +175,17 @@ fun DetailScreen(
     val tracks = edited ?: list?.tracks.orEmpty()
     val albums = editedAlbums ?: list?.albums.orEmpty()
     val isEditing = editing && (editable || editableGroup)
+    // The ticked tracks, as listed (an artist's singles first); those an edit took off the page go.
+    val selected = remember(list, tracks, selectedKeys) {
+        (list?.singles.orEmpty() + tracks).filter { selectionKey(it) in selectedKeys }.distinctBy(::selectionKey)
+    }
+    LaunchedEffect(list, tracks) {
+        if (list != null && selecting) {
+            val present = (list.singles + tracks).mapTo(HashSet(), ::selectionKey)
+            selectedKeys = selectedKeys.filterTo(LinkedHashSet()) { it in present }
+        }
+    }
+    LaunchedEffect(isEditing) { if (isEditing) selectedKeys = emptySet() }
 
     val listState = rememberLazyListState()
     ScrollFrames(listState, "tracks")
@@ -336,8 +374,8 @@ fun DetailScreen(
                         EmptyListNote(smart, group = true)
                     }
                     items(albums.chunked(columns), key = { "albums:${it.first().uid}" }, contentType = { "albums" }) { row ->
-                        if (grid != null) AlbumGridRow(row, grid, { onOpen(it.copy(group = ref.uid)) }, albumMenu)
-                        else AlbumGridRow(row, columns, { onOpen(it.copy(group = ref.uid)) }, albumMenu)
+                        if (grid != null) AlbumGridRow(row, grid, { open(it.copy(group = ref.uid)) }, albumMenu)
+                        else AlbumGridRow(row, columns, { open(it.copy(group = ref.uid)) }, albumMenu)
                     }
                     return@LazyColumn
                 }
@@ -348,7 +386,7 @@ fun DetailScreen(
                     if (albums.isNotEmpty()) item(key = "albums", contentType = "albums") {
                         Column {
                             BrowseHeading(stringResource(R.string.section_albums))
-                            AlbumStrip(albums, list?.title.orEmpty(), onOpen, albumMenu)
+                            AlbumStrip(albums, list?.title.orEmpty(), open, albumMenu)
                         }
                     }
                     if (singles.isNotEmpty()) {
@@ -357,8 +395,14 @@ fun DetailScreen(
                             TrackRow(
                                 track,
                                 showAlbum = true,
-                                onLongClick = { actions.trackMenu(track, removable = false, from = ref.copy(group = null)) },
+                                onLongClick = {
+                                    actions.trackMenu(track, removable = false, from = ref.copy(group = null)) {
+                                        selectedKeys = setOf(selectionKey(track))
+                                    }
+                                },
                                 onClick = { onPlay(singles, i) },
+                                selected = if (selecting) selectionKey(track) in selectedKeys else null,
+                                onToggle = { toggle(track) },
                             )
                         }
                     }
@@ -397,8 +441,14 @@ fun DetailScreen(
                         TrackRow(
                             track,
                             showAlbum = ref.kind != CollectionRef.Kind.Album,
-                            onLongClick = { actions.trackMenu(track, removable = editable, from = ref.copy(group = null)) },
+                            onLongClick = {
+                                actions.trackMenu(track, removable = editable, from = ref.copy(group = null)) {
+                                    selectedKeys = setOf(selectionKey(track))
+                                }
+                            },
                             onClick = { onPlay(tracks, i) },
+                            selected = if (selecting) selectionKey(track) in selectedKeys else null,
+                            onToggle = { toggle(track) },
                         )
                     }
                 }
@@ -421,6 +471,16 @@ fun DetailScreen(
                     .windowInsetsPadding(sides)
                     .padding(top = with(density) { statusBarPx.toDp() } + DetailBarHeight + 8.dp, bottom = bottomPadding + 8.dp, end = 2.dp),
             )
+            if (selecting) {
+                SelectionBar(
+                    selected,
+                    actions,
+                    // Out of a manual playlist, by its entries.
+                    playlist = ref.uid.takeIf { editable },
+                    onClear = { selectedKeys = emptySet() },
+                    modifier = Modifier.align(Alignment.TopStart),
+                )
+            }
         }
     }
 }
@@ -641,15 +701,124 @@ private fun DetailTitle(kind: CollectionRef.Kind, list: TrackList, artSize: Dp, 
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            // An artist's photo's author and licence, which its licence asks to be shown with
+            // it: small, and a link to the photo's page on Wikimedia Commons.
+            list.photoCredit?.let { credit ->
+                val uris = LocalUriHandler.current
+                Text(
+                    credit.text,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .padding(top = 4.dp)
+                        .clickable(onClickLabel = stringResource(R.string.artist_photo_open)) {
+                            runCatching { uris.openUri(credit.url) }
+                        },
+                )
+            }
         }
     }
 }
 
-/** A track; in the tablet layout it drags onto a playlist. */
+/** What tells a ticked track apart: a playlist's entry, as it can hold a track twice, or the track. */
+private fun selectionKey(track: Track): String = track.entryUid?.let { ENTRY_SELECTION + it } ?: track.uid
+
+private const val ENTRY_SELECTION = "entry:"
+
+/**
+ * Over the top of the page while tracks are ticked: how many, a button to stop choosing
+ * ([onClear], as back does), and what can be done to them all: Edit (one track's own editor, or
+ * several at once), Add to playlist, Queue, and Remove from playlist on a manual [playlist]'s
+ * page. Each but Edit stops choosing once done; Edit leaves them ticked, as the editor can be
+ * cancelled.
+ */
 @Composable
-private fun TrackRow(track: Track, showAlbum: Boolean, onLongClick: () -> Unit, onClick: () -> Unit) {
+private fun SelectionBar(
+    selected: List<Track>,
+    actions: PlaylistActions,
+    playlist: String?,
+    onClear: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val playback = actions.playback
+    val editor = actions.editor
+    Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, shadowElevation = 3.dp, modifier = modifier.fillMaxWidth()) {
+        Row(
+            Modifier.fillMaxWidth().windowInsetsPadding(pageTop()).height(DetailBarHeight).padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = onClear) { Icon(Icons.Clear, contentDescription = stringResource(R.string.close)) }
+            Text(
+                pluralStringResource(R.plurals.tracks_selected, selected.size, selected.size),
+                style = MaterialTheme.typography.titleMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f).padding(horizontal = 8.dp).semantics { liveRegion = LiveRegionMode.Polite },
+            )
+            val uids = selected.map(Track::uid)
+            actions.onEdit?.let { edit ->
+                IconButton(onClick = { edit(TagTarget.tracks(uids.distinct())) }, enabled = uids.isNotEmpty()) {
+                    Icon(Icons.Edit, contentDescription = stringResource(R.string.edit_menu))
+                }
+            }
+            if (editor != null) {
+                IconButton(onClick = {
+                    actions.addToPlaylist(Addition.Tracks(uids))
+                    onClear()
+                }, enabled = uids.isNotEmpty()) {
+                    Icon(Icons.PlaylistAdd, contentDescription = stringResource(R.string.add_to_playlist_menu))
+                }
+            }
+            val here = selected.filter { it.path != null }
+            if (playback != null) {
+                IconButton(onClick = {
+                    scope.launch {
+                        // In the order listed, each to the end of the queue, and one toast for them all.
+                        var added = false
+                        for (track in here) added = playback.addUpNext(QueueAddition(null, track.uid)) || added
+                        val text = if (added) R.string.queue_added else R.string.queue_nothing_here
+                        Toast.makeText(context, text, if (added) Toast.LENGTH_SHORT else Toast.LENGTH_LONG).show()
+                    }
+                    onClear()
+                }, enabled = here.isNotEmpty()) {
+                    Icon(Icons.AddToQueue, contentDescription = stringResource(R.string.enqueue))
+                }
+            }
+            val entries = selected.mapNotNull(Track::entryUid)
+            if (editor != null && playlist != null && entries.isNotEmpty()) {
+                IconButton(onClick = {
+                    entries.forEach { editor.removeEntry(playlist, it) }
+                    onClear()
+                }) {
+                    Icon(Icons.Remove, contentDescription = stringResource(R.string.remove_from_playlist))
+                }
+            }
+        }
+    }
+}
+
+/**
+ * A track; in the tablet layout it drags onto a playlist. While tracks are being ticked
+ * ([selected] isn't null) it has a check box, and a tap or long press ticks or unticks it
+ * ([onToggle]) instead of playing it or opening its menu.
+ */
+@Composable
+private fun TrackRow(
+    track: Track,
+    showAlbum: Boolean,
+    onLongClick: () -> Unit,
+    onClick: () -> Unit,
+    selected: Boolean? = null,
+    onToggle: () -> Unit = {},
+) {
     ListItem(
-        leadingContent = if (showAlbum) {
+        leadingContent = if (selected != null) {
+            { Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) { Checkbox(checked = selected, onCheckedChange = null) } }
+        } else if (showAlbum) {
             { AlbumArt(track.art, contentDescription = null, shape = RoundedCornerShape(6.dp), modifier = Modifier.size(40.dp)) }
         } else {
             {
@@ -667,10 +836,19 @@ private fun TrackRow(track: Track, showAlbum: Boolean, onLongClick: () -> Unit, 
             { Text(trackByline(track.artist, track.album), maxLines = 1, overflow = TextOverflow.Ellipsis) }
         } else null,
         trailingContent = { Text(formatTime(track.durationMs)) },
-        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-        modifier = Modifier
-            .listItemKeys(ListRowFocusShape, onLongClick)
-            .menuClickable(onLongClick, onClick, DragItem.Track(track.uid, track.title, track.artist)),
+        colors = ListItemDefaults.colors(
+            containerColor = if (selected == true) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
+        ),
+        modifier = if (selected != null) {
+            Modifier
+                .listItemKeys(ListRowFocusShape, null)
+                .combinedClickable(onLongClick = onToggle, onClick = onToggle)
+                .semantics { toggleableState = ToggleableState(selected) }
+        } else {
+            Modifier
+                .listItemKeys(ListRowFocusShape, onLongClick)
+                .menuClickable(onLongClick, onClick, DragItem.Track(track.uid, track.title, track.artist))
+        },
     )
 }
 

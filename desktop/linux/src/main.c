@@ -120,6 +120,11 @@ static void on_import_present(void *user) {
   show_page(user, "import");
 }
 
+gboolean app_import_paths(app *a, const char *const *paths, int count) {
+  show_page(a, "import");
+  return import_view_start(a->import, paths, count);
+}
+
 static void on_import_library_changed(void *user) {
   app_reload_library(user);
 }
@@ -393,9 +398,47 @@ static void move_reopen_library(void *user, const char *dir) {
   gtk_window_present(a->win);
 }
 
+/* The first run's other files, moved into Other Files off the main thread. */
+typedef struct moving_aside {
+  char *dir;
+  mc_music_scan *scan;
+} moving_aside;
+
+static gpointer move_aside_thread(gpointer data) {
+  moving_aside *m = data;
+  int moved = 0;
+  mc_status st = mc_other_files_move(m->dir, (const char *const *)m->scan->others, m->scan->other_count, &moved);
+  if (st != MC_OK)
+    g_printerr("kithsong: moved %d of %d files to %s (%s)\n", moved, m->scan->other_count, MC_OTHER_FILES_DIR,
+               mc_status_str(st));
+  g_free(m->dir);
+  mc_music_scan_free(m->scan);
+  g_free(m);
+  return NULL;
+}
+
+/* A first run's folder that had files in it (first_run.h), now that the library is made there:
+ * its music imported where it is, which holds the folder against sweeps meanwhile, then the
+ * rest moved into Other Files. Takes scan. */
+static void adopt_folder(app *a, mc_music_scan *scan) {
+  if (!a->lib) {
+    mc_music_scan_free(scan);
+    return;
+  }
+  if (scan->music_count) app_import_paths(a, (const char *const *)scan->music, scan->music_count);
+  if (!scan->other_count) {
+    mc_music_scan_free(scan);
+    return;
+  }
+  moving_aside *m = g_new0(moving_aside, 1);
+  m->dir = g_strdup(mc_library_dir(a->lib));
+  m->scan = scan;
+  g_thread_unref(g_thread_new("other-files", move_aside_thread, m));
+}
+
 /* The first run's answer: dir becomes the library (on failure the empty page says so), or
- * with NULL the user closed the dialog, which quits. */
-static void on_first_run_done(void *user, const char *dir) {
+ * with NULL the user closed the dialog, which quits. With scan, dir had files in it. */
+static void on_first_run_done(void *user, const char *dir, mc_music_scan *scan) {
   app *a = user;
   if (!dir) {
     gtk_window_close(a->win);
@@ -410,6 +453,7 @@ static void on_first_run_done(void *user, const char *dir) {
   }
   mc_settings_free(settings);
   move_reopen_library(a, dir);
+  if (scan) adopt_folder(a, scan);
   if (st != MC_OK) {
     AdwDialog *alert = adw_alert_dialog_new(mc_str(MC_STR_APP_NAME), mc_str(MC_STR_SETTINGS_FIRST_SAVE_FAILED));
     adw_alert_dialog_add_response(ADW_ALERT_DIALOG(alert), "close", mc_str_mnemonic(MC_STR_CLOSE));
@@ -1357,6 +1401,10 @@ static void on_track_edit(void *user, const char *track_uid) {
   edit_dialog_present(user, EDIT_TRACK, track_uid);
 }
 
+static void on_tracks_edit(void *user, const char *const *track_uids, int count) {
+  edit_dialog_present_tracks(user, track_uids, count);
+}
+
 static void on_track_go_to_album(void *user, const char *album_uid, const char *track_uid) {
   app_open_track(user, album_uid, track_uid);
 }
@@ -1687,6 +1735,7 @@ static void on_shutdown(GApplication *gapp, gpointer user) {
     save_volume(user);
   }
   playback_free();
+  artist_view_stop_photos();
   mpris_free();
   cover_cache_free();
   art_colors_cache_free();
@@ -2152,7 +2201,7 @@ static void on_activate(GtkApplication *gapp, gpointer user) {
                                           on_track_remove, on_track_move, on_playlist_rename, on_playlist_delete,
                                           on_playlist_edit_rules,
                                           on_track_delete, on_track_edit, on_reshuffle, on_track_go_to_album,
-                                          on_track_go_to_artist, a};
+                                          on_track_go_to_artist, a, .edit_tracks = on_tracks_edit};
   adw_overlay_split_view_set_sidebar(a->album_split, track_list_new(&tracks_cb));
   now_playing_set_track_menu(&tracks_cb, now_playing_library);
   adw_overlay_split_view_set_content(a->album_split, steady_bin_new(a->album_split, build_albums(a)));

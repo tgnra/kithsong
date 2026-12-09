@@ -2,6 +2,7 @@
 #include "artist_view.h"
 
 #include <commctrl.h>
+#include <shellapi.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -26,6 +27,7 @@
 #include "wstr.h"
 
 #define WM_APP_COVER (WM_APP + 22) /* decode the next cover */
+#define WM_APP_PHOTO (WM_APP + 23) /* an artist's photo came or went: reload */
 
 /* An artist's page's strips of tiles, in order down the page. */
 enum { STRIP_ALBUMS, STRIP_SINGLES, NUM_STRIPS };
@@ -60,15 +62,15 @@ enum {
 /* Hit codes besides rows and tiles (which are >= 0; the tiles are numbered through the
  * albums, then the singles). Strip sk's arrows are HIT_ARROWS - 2sk (left) and one below
  * that (right): see arrow_hit(). */
-enum { HIT_NONE = -1, HIT_BACK = -2, HIT_ARROWS = -3 };
+enum { HIT_NONE = -1, HIT_BACK = -2, HIT_CREDIT = -3, HIT_ARROWS = -4 };
 
 /* UI Automation's nodes. In the list: the list, then its rows, or why there are none. On an
  * artist's page: Back, the strips that have tiles, then all the tiles, whichever strip they're
  * in, as a strip's are consecutive. */
 enum { NODE_LIST = 0, NODE_ROWS = 1, NODE_BACK = 0, NODE_STRIPS = 1, NODE_TILES = 3 };
 
-/* An artist's picture, decoded round and premultiplied: the cover of one of their albums
- * (mc_artist_info.cover_dir). */
+/* An artist's picture, decoded round and premultiplied: their photo (mc_artist_photo_path()),
+ * or the cover of one of their albums (mc_artist_info.cover_dir). */
 typedef struct picture {
   HBITMAP bmp;
   const uint32_t *pixels;
@@ -81,6 +83,8 @@ typedef struct artist_row {
   wchar_t *name;
   wchar_t sub[64];    /* "12 albums", or "" for one only credited on tracks */
   wchar_t *cover_dir; /* NULL when the artist has no picture */
+  wchar_t *photo;     /* their photo, shown in place of the cover; NULL for none */
+  int64_t photo_mtime;
   picture pic;        /* decoded only near the list's view */
 } artist_row;
 
@@ -129,6 +133,10 @@ static struct {
   char open_uid[MC_UID_STRLEN];
   wchar_t *open_name;
   wchar_t *open_cover_dir; /* its picture's, or NULL */
+  wchar_t *open_photo;     /* its photo, or NULL */
+  int64_t open_photo_mtime;
+  wchar_t *open_credit;    /* the photo's credit (mc_artist_photo_credit()), or NULL */
+  wchar_t *open_source;    /* the photo's page on Commons, which the credit opens */
   picture open_pic;
   wchar_t summary[128]; /* "12 albums · 140 tracks" */
   strip strips[NUM_STRIPS];
@@ -138,7 +146,7 @@ static struct {
   track_list_request req;
 
   /* Layout of the open artist's header, in the client area. */
-  RECT back, picture, tracks_heading;
+  RECT back, picture, credit, tracks_heading; /* credit: empty while there's none */
   int tile_h, header_h;
 
   int hot;     /* the hit under the mouse, or HIT_NONE */
@@ -252,11 +260,25 @@ static void layout(void) {
   /* An artist's header: the back button, their picture, and the name beside it, then the
    * strips that have anything in them, each under its heading, then a heading for the track
    * list beneath. */
-  int name_block = v.title_h + scale(NAME_GAP) + v.text_h;
+  int name_block = v.title_h + scale(NAME_GAP) + v.text_h + (v.open_credit ? scale(NAME_GAP) + v.text_h : 0);
   int top = scale(HEAD_TOP);
   SetRect(&v.back, pad, top + (v.title_h - scale(BACK)) / 2, pad + scale(BACK), top + (v.title_h + scale(BACK)) / 2);
   SetRect(&v.picture, v.back.right + scale(BACK_GAP), top, v.back.right + scale(BACK_GAP) + scale(PAGE_PICTURE),
           top + scale(PAGE_PICTURE));
+  /* The name, the summary and the photo's credit, centred on the picture. */
+  int name_top = v.picture.top + (scale(PAGE_PICTURE) - name_block) / 2;
+  SetRectEmpty(&v.credit);
+  if (v.open_credit) {
+    int cy = name_top + v.title_h + 2 * scale(NAME_GAP) + v.text_h;
+    HDC dc = GetDC(v.wnd);
+    HGDIOBJ old = SelectObject(dc, v.font);
+    RECT measure = {0, 0, w, v.text_h};
+    DrawTextW(dc, v.open_credit, -1, &measure, DT_SINGLELINE | DT_NOPREFIX | DT_CALCRECT);
+    SelectObject(dc, old);
+    ReleaseDC(v.wnd, dc);
+    int left = v.picture.right + scale(PICTURE_GAP);
+    SetRect(&v.credit, left, cy, min(left + measure.right, w - pad), cy + v.text_h);
+  }
   int y = top + max(max(scale(BACK), name_block), scale(PAGE_PICTURE)) + scale(HEAD_BOTTOM);
   v.tile_h = scale(TILE_W) + scale(TEXT_GAP) + 2 * v.text_h;
   for (int sk = 0; sk < NUM_STRIPS; sk++) {
@@ -290,6 +312,9 @@ static void layout(void) {
   if (v.tooltip) { /* Back's is 1, then each strip's arrows, left and right */
     RECT none = {0};
     TTTOOLINFOW ti = {.cbSize = sizeof ti, .hwnd = v.wnd, .uId = 1, .rect = is_open() ? v.back : none};
+    SendMessageW(v.tooltip, TTM_NEWTOOLRECTW, 0, (LPARAM)&ti);
+    ti.uId = 2 + 2 * NUM_STRIPS; /* the credit's, after the arrows' */
+    ti.rect = is_open() ? v.credit : none;
     SendMessageW(v.tooltip, TTM_NEWTOOLRECTW, 0, (LPARAM)&ti);
     for (int sk = 0; sk < NUM_STRIPS; sk++) {
       BOOL arrows = is_open() && strip_max(sk) > 0;
@@ -342,6 +367,7 @@ static void invalidate_hit(int i) {
   RECT r;
   int sk, dir;
   if (i == HIT_BACK) r = v.back;
+  else if (i == HIT_CREDIT) r = v.credit;
   else if (is_arrow(i, &sk, &dir)) r = dir < 0 ? v.strips[sk].left : v.strips[sk].right;
   else if (i >= 0 && is_open() && i < num_tiles()) r = tile_outer(i);
   else if (i >= 0 && !is_open() && i < v.nartists) r = row_rect(i);
@@ -359,6 +385,7 @@ static int hit_at(int x, int y) {
     return PtInRect(&r, pt) ? i : HIT_NONE;
   }
   if (PtInRect(&v.back, pt)) return HIT_BACK;
+  if (PtInRect(&v.credit, pt)) return HIT_CREDIT;
   for (int sk = 0; sk < NUM_STRIPS; sk++) {
     const strip *st = &v.strips[sk];
     if (strip_max(sk) > 0 && PtInRect(&st->left, pt)) return arrow_hit(sk, -1);
@@ -464,8 +491,9 @@ static void free_picture(picture *p) {
   memset(p, 0, sizeof *p);
 }
 
-static BOOL wants_picture(const picture *p, const wchar_t *dir, int size) {
-  return dir && !p->failed && p->size != size;
+/* photo or dir: there's a picture to show, the photo if there is one. */
+static BOOL wants_picture(const picture *p, const wchar_t *dir, const wchar_t *photo, int size) {
+  return (dir || photo) && !p->failed && p->size != size;
 }
 
 /* The list's rows in view, and screens more of them either side; first > last while a page
@@ -481,7 +509,7 @@ static int wanted_row(void) {
   int first, last;
   row_range(0, &first, &last);
   for (int i = first; i <= last; i++)
-    if (wants_picture(&v.artists[i].pic, v.artists[i].cover_dir, scale(ROW_PICTURE))) return i;
+    if (wants_picture(&v.artists[i].pic, v.artists[i].cover_dir, v.artists[i].photo, scale(ROW_PICTURE))) return i;
   return -1;
 }
 
@@ -498,7 +526,7 @@ static void trim_pictures(void) {
 static void request_covers(void) {
   if (v.cover_posted) return;
   trim_pictures();
-  BOOL any = is_open() && wants_picture(&v.open_pic, v.open_cover_dir, scale(PAGE_PICTURE));
+  BOOL any = is_open() && wants_picture(&v.open_pic, v.open_cover_dir, v.open_photo, scale(PAGE_PICTURE));
   for (int i = 0, n = num_tiles(); !any && i < n; i++) any = wants_cover(tile_at(i));
   if (any || wanted_row() >= 0) v.cover_posted = PostMessageW(v.wnd, WM_APP_COVER, 0, 0);
 }
@@ -509,11 +537,13 @@ static BOOL have_wic(void) {
   return v.wic != NULL;
 }
 
-/* Decodes dir's cover into p, size x size and round. */
-static void decode_picture(picture *p, const wchar_t *dir, int size) {
+/* Decodes the photo, or failing that dir's cover, into p, size x size and round. */
+static void decode_picture(picture *p, const wchar_t *dir, const wchar_t *photo, int size) {
   free_picture(p);
   const uint32_t *px = NULL;
-  HBITMAP bmp = have_wic() ? cover_decode(v.wic, dir, size, size / 2, &px) : NULL;
+  HBITMAP bmp = !have_wic() ? NULL
+                : photo     ? cover_decode_file(v.wic, photo, size, size / 2, &px)
+                            : cover_decode(v.wic, dir, size, size / 2, &px);
   if (bmp) {
     p->bmp = bmp;
     p->pixels = px;
@@ -527,8 +557,8 @@ static void decode_picture(picture *p, const wchar_t *dir, int size) {
  * artist's picture, then their tiles; or the rows' pictures in the list's view. */
 static void decode_next_cover(void) {
   v.cover_posted = FALSE;
-  if (is_open() && wants_picture(&v.open_pic, v.open_cover_dir, scale(PAGE_PICTURE))) {
-    decode_picture(&v.open_pic, v.open_cover_dir, scale(PAGE_PICTURE));
+  if (is_open() && wants_picture(&v.open_pic, v.open_cover_dir, v.open_photo, scale(PAGE_PICTURE))) {
+    decode_picture(&v.open_pic, v.open_cover_dir, v.open_photo, scale(PAGE_PICTURE));
     InvalidateRect(v.wnd, &v.picture, FALSE);
     request_covers();
     return;
@@ -538,7 +568,7 @@ static void decode_next_cover(void) {
   if (i == n) {
     int row = wanted_row();
     if (row < 0) return;
-    decode_picture(&v.artists[row].pic, v.artists[row].cover_dir, scale(ROW_PICTURE));
+    decode_picture(&v.artists[row].pic, v.artists[row].cover_dir, v.artists[row].photo, scale(ROW_PICTURE));
     invalidate_hit(row);
     request_covers();
     return;
@@ -571,12 +601,60 @@ void artist_view_art_changed(void) {
   if (v.wnd) InvalidateRect(v.wnd, NULL, FALSE);
 }
 
+/* --- Photos --- */
+
+/* Fetching artists' photos (kithcore/artist_photo.h) for the library shown, unless the
+ * settings turn it off. Outside v, which is cleared when the window goes. */
+static struct {
+  char *config_dir; /* UTF-8; NULL until artist_view_set_config_dir() */
+  mc_artist_photos *worker;
+  char *lib_dir;    /* the library it's for */
+  char lib_uid[MC_UID_STRLEN];
+} photos;
+
+static const char *photos_config_dir(void) {
+  return photos.config_dir;
+}
+
+static void photos_stop(void) {
+  mc_artist_photos_free(photos.worker); /* no callback comes after this */
+  photos.worker = NULL;
+  free(photos.lib_dir);
+  photos.lib_dir = NULL;
+  photos.lib_uid[0] = '\0';
+}
+
+/* On the worker's thread: the view reloads on its own. */
+static void on_photo_changed(void *user, const char *artist_uid) {
+  (void)artist_uid;
+  PostMessageW((HWND)user, WM_APP_PHOTO, 0, 0);
+}
+
+/* The library may be another one now, or changed: starts, restarts or kicks the worker. */
+static void photos_update(void) {
+  mc_library *lib = v.lib;
+  if (lib && photos.worker && photos.lib_dir && !strcmp(photos.lib_dir, mc_library_dir(lib)) &&
+      !strcmp(photos.lib_uid, mc_library_uid(lib))) {
+    mc_artist_photos_kick(photos.worker);
+    return;
+  }
+  photos_stop();
+  if (!lib || !v.wnd || !photos.config_dir) return;
+  mc_settings *settings = NULL;
+  BOOL on = mc_settings_load(photos.config_dir, &settings) == MC_OK && mc_settings_artist_photos(settings);
+  mc_settings_free(settings);
+  if (!on || mc_artist_photos_new(lib, photos.config_dir, on_photo_changed, v.wnd, &photos.worker) != MC_OK) return;
+  photos.lib_dir = _strdup(mc_library_dir(lib));
+  snprintf(photos.lib_uid, sizeof photos.lib_uid, "%s", mc_library_uid(lib));
+}
+
 /* --- Data --- */
 
 static void free_rows(artist_row *rows, int n) {
   for (int i = 0; i < n; i++) {
     free(rows[i].name);
     free(rows[i].cover_dir);
+    free(rows[i].photo);
     free_picture(&rows[i].pic);
   }
   free(rows);
@@ -588,12 +666,54 @@ static void free_artists(void) {
   v.nartists = 0;
 }
 
-/* Sets the open artist's picture's folder, letting go of the picture if it changed. */
-static void set_open_cover(const wchar_t *dir) {
-  if (dir && v.open_cover_dir && !wcscmp(dir, v.open_cover_dir)) return;
-  free(v.open_cover_dir);
-  v.open_cover_dir = dir ? _wcsdup(dir) : NULL;
-  free_picture(&v.open_pic);
+/* When path was last written, or 0 for no file. */
+static int64_t file_time(const wchar_t *path) {
+  WIN32_FILE_ATTRIBUTE_DATA fa;
+  if (!path || !GetFileAttributesExW(path, GetFileExInfoStandard, &fa)) return 0;
+  return (int64_t)(((uint64_t)fa.ftLastWriteTime.dwHighDateTime << 32) | fa.ftLastWriteTime.dwLowDateTime);
+}
+
+static BOOL same_wstr(const wchar_t *a, const wchar_t *b) {
+  return a ? b && !wcscmp(a, b) : !b;
+}
+
+/* The open artist's photo's credit and page (mc_artist_photo_get()), or none. */
+static void load_credit(void) {
+  free(v.open_credit);
+  free(v.open_source);
+  v.open_credit = v.open_source = NULL;
+  mc_artist_photo_info *info = NULL;
+  if (v.lib && photos_config_dir() && mc_artist_photo_get(v.lib, photos_config_dir(), v.open_uid, &info) == MC_OK) {
+    char *credit = mc_artist_photo_credit(info);
+    v.open_credit = wstr_dup_from_utf8(credit);
+    v.open_source = wstr_dup_from_utf8(info->source_url);
+    mc_free(credit);
+    mc_artist_photo_info_free(info);
+  }
+}
+
+/* Sets the open artist's picture: their photo, or failing that their cover's folder, and the
+ * photo's credit, from their row in the list (NULL: none); letting go of the picture if it
+ * changed. */
+static void set_open_cover(const wchar_t *dir, const artist_row *row) {
+  const wchar_t *photo = row ? row->photo : NULL;
+  int64_t mtime = row ? row->photo_mtime : 0;
+  if (!same_wstr(dir, v.open_cover_dir) || !same_wstr(photo, v.open_photo) || mtime != v.open_photo_mtime) {
+    wchar_t *d = dir ? _wcsdup(dir) : NULL, *p = photo ? _wcsdup(photo) : NULL;
+    free(v.open_cover_dir);
+    free(v.open_photo);
+    v.open_cover_dir = d;
+    v.open_photo = p;
+    v.open_photo_mtime = mtime;
+    free_picture(&v.open_pic);
+  }
+  if (row) {
+    load_credit();
+  } else {
+    free(v.open_credit);
+    free(v.open_source);
+    v.open_credit = v.open_source = NULL;
+  }
 }
 
 static void free_tiles(tile *tiles, int n) {
@@ -718,7 +838,7 @@ static void close_artist(void) {
   v.open_uid[0] = '\0';
   free(v.open_name);
   v.open_name = NULL;
-  set_open_cover(NULL);
+  set_open_cover(NULL, NULL);
   free_strips();
   v.hot = v.pressed = HIT_NONE;
   v.focus = v.list_focus;
@@ -748,11 +868,16 @@ static void reload(void) {
     r->name = wstr_dup_from_utf8(a->name && *a->name ? a->name : mc_str(MC_STR_UNKNOWN_ARTIST));
     if (a->album_count > 0) mc_wformat(r->sub, 64, mc_str_plural(MC_STR_COUNT_ALBUMS, a->album_count), MC_D(a->album_count));
     r->cover_dir = wstr_dup_from_utf8(a->cover_dir); /* NULL for none */
+    char *photo = v.lib && photos_config_dir() ? mc_artist_photo_path(v.lib, photos_config_dir(), a->uid) : NULL;
+    r->photo = wstr_dup_from_utf8(photo);
+    r->photo_mtime = file_time(r->photo); /* a photo fetched again keeps its path */
+    mc_free(photo);
     /* The picture it had before, if it's the same, so a reload doesn't flash: the old rows
      * are in the same order, so only a few ahead of the last one taken are looked at. */
     for (int k = j; k < nold && k < j + 8; k++) {
       if (strcmp(old[k].uid, r->uid)) continue;
-      if (old[k].cover_dir && r->cover_dir && !wcscmp(old[k].cover_dir, r->cover_dir)) {
+      if ((old[k].photo || old[k].cover_dir) && same_wstr(old[k].cover_dir, r->cover_dir) &&
+          same_wstr(old[k].photo, r->photo) && old[k].photo_mtime == r->photo_mtime) {
         r->pic = old[k].pic;
         memset(&old[k].pic, 0, sizeof old[k].pic);
       }
@@ -775,7 +900,7 @@ static void reload(void) {
     }
     free(v.open_name);
     v.open_name = _wcsdup(v.artists[i].name);
-    set_open_cover(v.artists[i].cover_dir);
+    set_open_cover(v.artists[i].cover_dir, &v.artists[i]);
     load_tiles();
   }
   layout();
@@ -814,7 +939,9 @@ static void open_tile(int i) {
 static void activate(int i) {
   int sk, dir;
   if (i == HIT_BACK) go_back();
-  else if (is_arrow(i, &sk, &dir)) strip_page(sk, dir);
+  else if (i == HIT_CREDIT) {
+    if (v.open_source) ShellExecuteW(v.wnd, L"open", v.open_source, NULL, NULL, SW_SHOWNORMAL);
+  } else if (is_arrow(i, &sk, &dir)) strip_page(sk, dir);
   else if (is_open()) open_tile(i);
   else open_row(i);
 }
@@ -908,14 +1035,14 @@ static void paint_placeholder_cover(canvas *c, const RECT *art, BOOL glyph) {
 }
 
 /* An artist's picture in r, round; or until it's decoded a faint disc, with the person glyph
- * on it (as Artists) if there's no picture to come. */
-static void paint_picture(canvas *c, const RECT *r, const picture *p, const wchar_t *dir, HFONT glyph) {
+ * on it (as Artists) if there's no picture to come (coming: there's a photo or cover). */
+static void paint_picture(canvas *c, const RECT *r, const picture *p, BOOL coming, HFONT glyph) {
   if (p->pixels) {
     canvas_draw_image(c, r, p->pixels, p->size, p->size);
     return;
   }
   canvas_fill(c, r, (r->right - r->left) / 2, theme.dark ? RGB(255, 255, 255) : RGB(0, 0, 0), 15);
-  if (dir && !p->failed) return;
+  if (coming && !p->failed) return;
   HGDIOBJ old = SelectObject(c->dc, glyph);
   SetTextColor(c->dc, theme.text2);
   DrawTextW(c->dc, L"\xE77B", 1, (RECT *)r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
@@ -934,7 +1061,7 @@ static void paint_row(canvas *c, int i, BOOL last) {
   RECT icon = {rc.left, rc.top, rc.left + scale(ROW_ICON_W), rc.bottom};
   int mid = (rc.top + rc.bottom) / 2, size = scale(ROW_PICTURE), x = rc.left + scale(ROW_PICTURE_X);
   RECT pic = {x, mid - size / 2, x + size, mid - size / 2 + size};
-  paint_picture(c, &pic, &a->pic, a->cover_dir, v.icon_font);
+  paint_picture(c, &pic, &a->pic, a->cover_dir || a->photo, v.icon_font);
 
   UINT one_line = DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX;
   int lines = a->sub[0] ? 2 : 1, top = rc.top + (rc.bottom - rc.top - lines * v.text_h) / 2;
@@ -992,10 +1119,11 @@ static void paint_header(canvas *c, const RECT *dirty) {
   paint_button(c, &v.back, HIT_BACK, 0xE72B, TRUE); /* Back */
   RECT rc;
   GetClientRect(v.wnd, &rc);
-  paint_picture(c, &v.picture, &v.open_pic, v.open_cover_dir, v.glyph_font);
-  /* The name and summary, centred on the picture. */
+  paint_picture(c, &v.picture, &v.open_pic, v.open_cover_dir || v.open_photo, v.glyph_font);
+  /* The name and summary, and the photo's credit, centred on the picture. */
   int left = v.picture.right + scale(PICTURE_GAP), right = rc.right - scale(PAD_X);
-  int top = v.picture.top + (v.picture.bottom - v.picture.top - (v.title_h + scale(NAME_GAP) + v.text_h)) / 2;
+  int block = v.title_h + scale(NAME_GAP) + v.text_h + (v.open_credit ? scale(NAME_GAP) + v.text_h : 0);
+  int top = v.picture.top + (v.picture.bottom - v.picture.top - block) / 2;
   RECT name = {left, top, right, top + v.title_h};
   UINT one_line = DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX;
   HGDIOBJ old = SelectObject(c->dc, v.title_font);
@@ -1005,6 +1133,16 @@ static void paint_header(canvas *c, const RECT *dirty) {
   RECT sub = {left, name.bottom + scale(NAME_GAP), right, name.bottom + scale(NAME_GAP) + v.text_h};
   SetTextColor(c->dc, theme.text2);
   DrawTextW(c->dc, v.summary, -1, &sub, one_line);
+  if (v.open_credit) { /* dim, and underlined under the mouse, as a link */
+    RECT credit = v.credit;
+    credit.right = right;
+    SetTextColor(c->dc, v.hot == HIT_CREDIT ? theme.text2 : theme.text3);
+    DrawTextW(c->dc, v.open_credit, -1, &credit, one_line);
+    if (v.hot == HIT_CREDIT) {
+      RECT line = {v.credit.left, v.credit.bottom - 1, v.credit.right, v.credit.bottom};
+      canvas_clear(c, &line, theme.text2, 255);
+    }
+  }
 
   for (int sk = 0; sk < NUM_STRIPS; sk++) {
     const strip *st = &v.strips[sk];
@@ -1441,6 +1579,16 @@ static LRESULT CALLBACK artist_proc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_APP_COVER:
       decode_next_cover();
       return 0;
+    case WM_SETCURSOR: /* the photo's credit is a link */
+      if (LOWORD(lp) == HTCLIENT && is_open() && v.hot == HIT_CREDIT) {
+        SetCursor(LoadCursorW(NULL, (LPCWSTR)IDC_HAND));
+        return TRUE;
+      }
+      break;
+    case WM_APP_PHOTO:
+      v.stale = TRUE; /* reloaded when next painted: the row's picture, and the page's */
+      InvalidateRect(wnd, NULL, FALSE);
+      return 0;
     case WM_MOUSEWHEEL:
     case WM_MOUSEHWHEEL: {
       int delta = GET_WHEEL_DELTA_WPARAM(wp);
@@ -1555,9 +1703,10 @@ static LRESULT CALLBACK artist_proc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
                                   CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, wnd, NULL,
                                   GetModuleHandleW(NULL), NULL);
       /* Back, then each strip's arrows (see layout()). */
+      /* Back, then each strip's arrows (see layout()), then the photo's credit. */
       const enum mc_str_id tips[] = {MC_STR_BACK, MC_STR_WINDOWS_SCROLL_LEFT, MC_STR_WINDOWS_SCROLL_RIGHT,
-                                     MC_STR_WINDOWS_SCROLL_LEFT, MC_STR_WINDOWS_SCROLL_RIGHT};
-      for (int i = 0; i < 1 + 2 * NUM_STRIPS; i++) {
+                                     MC_STR_WINDOWS_SCROLL_LEFT, MC_STR_WINDOWS_SCROLL_RIGHT, MC_STR_ARTIST_PHOTO_OPEN};
+      for (int i = 0; i < 2 + 2 * NUM_STRIPS; i++) {
         wchar_t back_tip[64]; /* Back's has its shortcut */
         TTTOOLINFOW ti = {.cbSize = sizeof ti, .uFlags = TTF_SUBCLASS, .hwnd = wnd, .uId = (UINT_PTR)i + 1,
                           .lpszText = i == 0 ? wstr_tooltip(back_tip, 64, tips[i], MC_STR_WINDOWS_SHORTCUT_BACK)
@@ -1567,12 +1716,13 @@ static LRESULT CALLBACK artist_proc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
       return 0;
     }
     case WM_DESTROY:
+      photos_stop();
       uia_destroy(&ui);
       strips_stop();
       free_artists();
       free_strips();
       free(v.open_name);
-      set_open_cover(NULL);
+      set_open_cover(NULL, NULL);
       canvas_free(&v.buf);
       if (v.wic) IWICImagingFactory_Release(v.wic);
       if (v.tooltip) DestroyWindow(v.tooltip);
@@ -1634,7 +1784,14 @@ void artist_view_update(UINT dpi, HFONT font) {
 void artist_view_set_library(mc_library *lib) {
   v.lib = lib;
   v.stale = TRUE;
+  photos_update();
   if (v.wnd) InvalidateRect(v.wnd, NULL, FALSE);
+}
+
+void artist_view_set_config_dir(const char *config_dir) {
+  free(photos.config_dir);
+  photos.config_dir = config_dir ? _strdup(config_dir) : NULL;
+  photos_update();
 }
 
 BOOL artist_view_open(const char *uid) {
@@ -1648,7 +1805,7 @@ BOOL artist_view_open(const char *uid) {
   memcpy(v.open_uid, v.artists[i].uid, MC_UID_STRLEN);
   free(v.open_name);
   v.open_name = _wcsdup(v.artists[i].name);
-  set_open_cover(v.artists[i].cover_dir);
+  set_open_cover(v.artists[i].cover_dir, &v.artists[i]);
   v.hot = v.pressed = HIT_NONE;
   v.focus = -1;
   load_tiles();

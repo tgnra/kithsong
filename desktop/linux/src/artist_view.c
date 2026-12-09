@@ -32,6 +32,8 @@ struct _ArtistItem {
   char *sub;  /* "12 albums", or NULL if it's only credited on tracks */
   char *cover_dir; /* the folder of its picture's cover (mc_artist_info), or NULL for none */
   gint64 cover_mtime; /* of that cover (cover_mtime()), as a new one can have its path */
+  char *photo;        /* its photo (mc_artist_photo_path()), shown in place of the cover; or NULL */
+  gint64 photo_mtime;
 };
 
 G_DEFINE_FINAL_TYPE(ArtistItem, artist_item, G_TYPE_OBJECT)
@@ -41,6 +43,7 @@ static void artist_item_finalize(GObject *obj) {
   g_free(self->name);
   g_free(self->sub);
   g_free(self->cover_dir);
+  g_free(self->photo);
   G_OBJECT_CLASS(artist_item_parent_class)->finalize(obj);
 }
 
@@ -52,7 +55,8 @@ static void artist_item_init(ArtistItem *self) {
   (void)self;
 }
 
-static ArtistItem *artist_item_new(const mc_artist_info *info) {
+/* photo: the artist's photo, or NULL. */
+static ArtistItem *artist_item_new(const mc_artist_info *info, const char *photo) {
   ArtistItem *self = g_object_new(ARTIST_TYPE_ITEM, NULL);
   memcpy(self->uid, info->uid, sizeof self->uid);
   self->name = g_strdup(info->name && *info->name ? info->name : mc_str(MC_STR_UNKNOWN_ARTIST));
@@ -65,12 +69,15 @@ static ArtistItem *artist_item_new(const mc_artist_info *info) {
   char *cover = cover_path(info->cover_dir);
   self->cover_mtime = cover_mtime(cover);
   g_free(cover);
+  self->photo = g_strdup(photo);
+  self->photo_mtime = cover_mtime(photo);
   return self;
 }
 
 static gboolean artist_item_equal(const ArtistItem *a, const ArtistItem *b) {
   return !strcmp(a->uid, b->uid) && !strcmp(a->name, b->name) && !g_strcmp0(a->sub, b->sub) &&
-         !g_strcmp0(a->cover_dir, b->cover_dir) && a->cover_mtime == b->cover_mtime;
+         !g_strcmp0(a->cover_dir, b->cover_dir) && a->cover_mtime == b->cover_mtime &&
+         !g_strcmp0(a->photo, b->photo) && a->photo_mtime == b->photo_mtime;
 }
 
 /* --- ArtistTrack: one row of an artist's tracks --- */
@@ -150,7 +157,7 @@ static struct {
 
   /* The open artist's page. */
   char open[MC_UID_STRLEN];
-  GtkWidget *page, *avatar, *name, *summary, *actions, *more;
+  GtkWidget *page, *avatar, *name, *summary, *credit, *actions, *more;
   GtkWidget *backdrop; /* the covers' colours behind the header */
   GtkWidget *list_scroller;
   GtkWidget *albums_heading, *albums_scroller, *albums;
@@ -326,23 +333,24 @@ static void picture_loaded(GdkTexture *texture, gpointer user) {
   g_object_set_data(G_OBJECT(user), "loading", NULL);
 }
 
-/* Shows the cover in dir (an artist's picture, mc_artist_info.cover_dir) on avatar, size
- * across, loading it on the cover thread if it isn't cached; its initials show until then, or
- * for no dir. */
-static void set_picture(GtkWidget *avatar, const char *dir, int size) {
+/* Shows the artist's photo (mc_artist_photo_path()) on avatar, size across, or failing that
+ * the cover in dir (mc_artist_info.cover_dir), loading it on the cover thread if it isn't
+ * cached; its initials show until then, or for neither. */
+static void set_picture(GtkWidget *avatar, const char *photo, const char *dir, int size) {
   g_object_set_data(G_OBJECT(avatar), "loading", NULL); /* cancels one on its way */
   adw_avatar_set_custom_image(ADW_AVATAR(avatar), NULL);
-  if (!dir) return;
+  if (!photo && !dir) return;
   int px = size * gtk_widget_get_scale_factor(avatar);
   GdkTexture *texture = NULL;
-  if (cover_lookup(dir, px, &texture)) {
+  if (photo ? cover_lookup_file(photo, px, &texture) : cover_lookup(dir, px, &texture)) {
     adw_avatar_set_custom_image(ADW_AVATAR(avatar), texture ? GDK_PAINTABLE(texture) : NULL);
     g_clear_object(&texture);
     return;
   }
   GCancellable *loading = g_cancellable_new();
   g_object_set_data_full(G_OBJECT(avatar), "loading", loading, cancel_loading);
-  cover_load(dir, px, loading, picture_loaded, avatar);
+  if (photo) cover_load_file(photo, px, loading, picture_loaded, avatar);
+  else cover_load(dir, px, loading, picture_loaded, avatar);
 }
 
 /* --- The list --- */
@@ -390,7 +398,7 @@ static void artist_bind(GtkSignalListItemFactory *factory, GtkListItem *item, gp
   GtkWidget *text = gtk_widget_get_next_sibling(avatar);
   GtkWidget *name = gtk_widget_get_first_child(text), *sub = gtk_widget_get_next_sibling(name);
   adw_avatar_set_text(ADW_AVATAR(avatar), artist->name);
-  set_picture(avatar, artist->cover_dir, LIST_AVATAR);
+  set_picture(avatar, artist->photo, artist->cover_dir, LIST_AVATAR);
   gtk_label_set_text(GTK_LABEL(name), artist->name);
   gtk_label_set_text(GTK_LABEL(sub), artist->sub ? artist->sub : "");
   gtk_widget_set_visible(sub, artist->sub != NULL);
@@ -401,7 +409,7 @@ static void artist_bind(GtkSignalListItemFactory *factory, GtkListItem *item, gp
 static void artist_unbind(GtkSignalListItemFactory *factory, GtkListItem *item, gpointer user) {
   (void)factory;
   (void)user;
-  set_picture(gtk_widget_get_first_child(gtk_list_item_get_child(item)), NULL, LIST_AVATAR);
+  set_picture(gtk_widget_get_first_child(gtk_list_item_get_child(item)), NULL, NULL, LIST_AVATAR);
 }
 
 static void on_artist_activated(GtkListView *view, guint position, gpointer user) {
@@ -431,7 +439,11 @@ static void reload_list(void) {
   if (st != MC_OK) list = NULL;
   guint n = list ? (guint)list->count : 0;
   ArtistItem **items = g_new0(ArtistItem *, n + 1);
-  for (guint i = 0; i < n; i++) items[i] = artist_item_new(&list->items[i]);
+  for (guint i = 0; i < n; i++) {
+    char *photo = mc_artist_photo_path(v.a->lib, v.a->settings_dir, list->items[i].uid);
+    items[i] = artist_item_new(&list->items[i], photo);
+    mc_free(photo);
+  }
   mc_artist_list_free(list);
   set_artists(items, n);
   for (guint i = 0; i < n; i++) g_object_unref(items[i]);
@@ -837,13 +849,30 @@ static void load_singles(const char *artist) {
   gtk_widget_set_visible(v.singles_scroller, n > 0);
 }
 
+/* The open artist's photo's credit under their name, linked to its page on Commons, which its
+ * licence asks for; hidden while they have no photo. */
+static void load_credit(void) {
+  mc_artist_photo_info *info = NULL;
+  if (!v.a->lib || mc_artist_photo_get(v.a->lib, v.a->settings_dir, v.open, &info) != MC_OK) info = NULL;
+  if (info) {
+    char *credit = mc_artist_photo_credit(info);
+    char *markup = g_markup_printf_escaped("<a href=\"%s\">%s</a>", info->source_url, credit);
+    gtk_label_set_markup(GTK_LABEL(v.credit), markup);
+    g_free(markup);
+    mc_free(credit);
+    mc_artist_photo_info_free(info);
+  }
+  gtk_widget_set_visible(v.credit, info != NULL);
+}
+
 /* Fills the page from the library: the artist's name, albums, singles and tracks. */
 static void load_page(void) {
   const char *name = open_name();
   ArtistItem *artist = find_artist(v.open);
   adw_avatar_set_text(ADW_AVATAR(v.avatar), name);
-  set_picture(v.avatar, artist ? artist->cover_dir : NULL, PAGE_AVATAR);
+  set_picture(v.avatar, artist ? artist->photo : NULL, artist ? artist->cover_dir : NULL, PAGE_AVATAR);
   gtk_label_set_text(GTK_LABEL(v.name), name ? name : "");
+  load_credit();
 
   gtk_flow_box_remove_all(GTK_FLOW_BOX(v.albums));
   mc_album_list *albums = NULL;
@@ -912,7 +941,7 @@ static void go_back(void) {
   g_list_store_remove_all(v.singles);
   gtk_flow_box_remove_all(GTK_FLOW_BOX(v.singles_box));
   art_backdrop_set_files(ART_BACKDROP(v.backdrop), NULL, 0);
-  set_picture(v.avatar, NULL, PAGE_AVATAR);
+  set_picture(v.avatar, NULL, NULL, PAGE_AVATAR);
   gtk_stack_set_visible_child_name(GTK_STACK(v.stack),
                                    g_list_model_get_n_items(G_LIST_MODEL(v.artists)) ? "list" : "none");
   gtk_widget_grab_focus(v.list);
@@ -993,6 +1022,15 @@ static GtkWidget *build_header(void) {
   gtk_label_set_ellipsize(GTK_LABEL(v.summary), PANGO_ELLIPSIZE_END);
   gtk_widget_add_css_class(v.summary, "dim-label");
   gtk_box_append(GTK_BOX(text), v.summary);
+  /* Small and dim: the photo's author and licence, a link to its page (load_credit()). */
+  v.credit = gtk_label_new(NULL);
+  gtk_label_set_xalign(GTK_LABEL(v.credit), 0);
+  gtk_label_set_ellipsize(GTK_LABEL(v.credit), PANGO_ELLIPSIZE_END);
+  gtk_widget_add_css_class(v.credit, "caption");
+  gtk_widget_add_css_class(v.credit, "dim-label");
+  gtk_widget_set_tooltip_text(v.credit, mc_str(MC_STR_ARTIST_PHOTO_OPEN));
+  gtk_widget_set_visible(v.credit, FALSE);
+  gtk_box_append(GTK_BOX(text), v.credit);
 
   v.actions = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
   gtk_widget_set_margin_top(v.actions, 8);
@@ -1143,9 +1181,12 @@ static GtkWidget *build_page(void) {
   return v.page;
 }
 
+static void photos_stop(void);
+
 static void on_destroy(GtkWidget *widget, gpointer user) {
   (void)widget;
   (void)user;
+  photos_stop();
   g_clear_object(&v.artist_selection);
   g_clear_object(&v.track_selection);
   g_clear_object(&v.singles);
@@ -1231,8 +1272,63 @@ GtkWidget *artist_view_new(app *a, const artist_view_callbacks *cb) {
   return v.stack;
 }
 
+/* --- Photos --- */
+
+/* Fetching artists' photos (kithcore/artist_photo.h) for the library open, unless the settings
+ * turn it off: started for each library, kicked whenever it changes. */
+static struct {
+  mc_artist_photos *worker;
+  char *lib_dir;                 /* the library it's for */
+  char lib_uid[MC_UID_STRLEN];
+} photos;
+
+static void photos_stop(void) {
+  mc_artist_photos_free(photos.worker); /* no callback comes after this */
+  photos.worker = NULL;
+  g_clear_pointer(&photos.lib_dir, g_free);
+  photos.lib_uid[0] = '\0';
+}
+
+/* On the UI thread: uid's photo came or went. The list's rows and the open page's picture
+ * change; the rest of the page stays as it is. */
+static void photo_changed_idle(gpointer data) {
+  char *uid = data;
+  if (v.stack && photos.worker) {
+    reload_list();
+    if (!strcmp(v.open, uid)) {
+      ArtistItem *artist = find_artist(v.open);
+      set_picture(v.avatar, artist ? artist->photo : NULL, artist ? artist->cover_dir : NULL, PAGE_AVATAR);
+      load_credit();
+    }
+  }
+  g_free(uid);
+}
+
+static void on_photo_changed(void *user, const char *artist_uid) {
+  (void)user;
+  g_idle_add_once(photo_changed_idle, g_strdup(artist_uid));
+}
+
+/* The library may be another one now, or changed: starts, restarts or kicks the worker. */
+static void photos_update(void) {
+  mc_library *lib = v.a->lib;
+  if (lib && photos.worker && !g_strcmp0(photos.lib_dir, mc_library_dir(lib)) &&
+      !strcmp(photos.lib_uid, mc_library_uid(lib))) {
+    mc_artist_photos_kick(photos.worker);
+    return;
+  }
+  photos_stop();
+  mc_settings *settings = NULL;
+  gboolean on = lib && mc_settings_load(v.a->settings_dir, &settings) == MC_OK && mc_settings_artist_photos(settings);
+  mc_settings_free(settings);
+  if (!on || mc_artist_photos_new(lib, v.a->settings_dir, on_photo_changed, NULL, &photos.worker) != MC_OK) return;
+  photos.lib_dir = g_strdup(mc_library_dir(lib));
+  g_strlcpy(photos.lib_uid, mc_library_uid(lib), sizeof photos.lib_uid);
+}
+
 void artist_view_reload(void) {
   if (!v.stack) return;
+  photos_update();
   reload_list();
   if (v.open[0] && !open_name()) v.open[0] = '\0'; /* it left the library */
   if (v.open[0]) load_page();
@@ -1299,6 +1395,10 @@ void artist_view_play(int start) {
 
 GtkWidget *artist_view_scrolled(void) {
   return v.list_scroller;
+}
+
+void artist_view_stop_photos(void) {
+  photos_stop();
 }
 
 void artist_view_set_playing(const char *uid) {

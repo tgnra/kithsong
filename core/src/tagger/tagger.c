@@ -37,6 +37,7 @@
 #include "tagger/search_keys.h"
 #include "tagger/tagger_internal.h"
 #include "tagger/unzip.h"
+#include "util/pathkey.h"
 #include "util/platform.h"
 
 #define DEFAULT_THRESHOLD 0.9
@@ -190,6 +191,9 @@ struct mc_import {
    * make. Only touched on the import thread once it's started, and by mc_import_free. */
   int holding;
   int swept; /* the sweep after this import has been done, or decided against */
+  /* The key (mc_path_key()) of the library's MC_OTHER_FILES_DIR and a '/', while scanning a
+   * path it's inside of, so its files are passed over; else NULL. Import thread only. */
+  char *other_files;
 };
 
 static void emit(mc_import *imp, mc_import_event ev, int arg) {
@@ -287,9 +291,20 @@ static const char *audio_format(const char *path) {
 static void add_zip_failure(mc_import *imp, const char *path, const char *error);
 static int note_zip(mc_import *imp, const char *path);
 
+/* Whether path, being scanned, is in the library's MC_OTHER_FILES_DIR. */
+static int in_other_files(mc_import *imp, const char *path) {
+  if (!imp->other_files || imp->in_zip) return 0;
+  char *full = mc_full_path(path), *key = full ? mc_path_key(full) : NULL;
+  int in = key && !strncmp(key, imp->other_files, strlen(imp->other_files));
+  free(full);
+  free(key);
+  return in;
+}
+
 static int scan_file(void *user, const char *path) {
   mc_import *imp = user;
   if (cancelled(imp)) return 1;
+  if (in_other_files(imp, path)) return 0;
   if (!audio_format(path)) return !imp->in_zip && mc_unzip_is_zip(path) ? note_zip(imp, path) : 0;
 
   if (imp->file_count == imp->file_cap) {
@@ -603,6 +618,108 @@ static void find_disc_sets(item_list *l) {
     free(titles[i]);
   }
   free(titles);
+}
+
+/* --- Classifying (tagger_internal.h) --- */
+
+/* Whether the importer takes path as music: what scan_file() takes, outside a zip, as long as
+ * it has audio. */
+static int classify_file(mc_import *imp, const char *path) {
+  if (!audio_format(path)) return 0;
+  int64_t size = 0, mtime_ms = 0;
+  if (mc_file_info(path, &size, &mtime_ms) != MC_OK || mc_file_too_big(size)) return 0;
+  if (imp->file_count == imp->file_cap) {
+    int cap = imp->file_cap ? imp->file_cap * 2 : 256;
+    file_entry *grown = realloc(imp->files, (size_t)cap * sizeof *grown);
+    if (!grown) return -1;
+    imp->files = grown;
+    imp->file_cap = cap;
+  }
+  file_entry *f = &imp->files[imp->file_count];
+  memset(f, 0, sizeof *f);
+  if (mc_tags_read(path, &f->tags) != MC_OK) return 0;
+  /* TagLib reads tags from what has none of the audio (a text file named .mp3, say), which an
+   * import would take and fail to play: music has audio properties too. */
+  if (f->tags.sample_rate <= 0 && f->tags.duration_ms <= 0) {
+    mc_tags_clear(&f->tags);
+    return 0;
+  }
+  if (!(f->path = mc_strdup(path))) {
+    mc_tags_clear(&f->tags);
+    return -1;
+  }
+  f->size = size;
+  f->mtime_ms = mtime_ms;
+  imp->file_count++;
+  return 1;
+}
+
+mc_status mc_import_classify(const char *const *paths, int count, int (*stopping)(void *user), void *user,
+                             int *music, mc_music_release **releases, int *release_count) {
+  *releases = NULL;
+  *release_count = 0;
+  mc_import imp;
+  memset(&imp, 0, sizeof imp);
+  item_list l = {0};
+  mc_status st = MC_OK;
+  for (int i = 0; i < count && st == MC_OK; i++) {
+    if (stopping && stopping(user)) st = MC_ERR_CANCELLED;
+    int got = st == MC_OK ? classify_file(&imp, paths[i]) : 0;
+    if (got < 0) st = MC_ERR_NOMEM;
+    music[i] = got > 0;
+  }
+  if (st == MC_OK && imp.file_count) {
+    if (imp.file_count > 1) qsort(imp.files, (size_t)imp.file_count, sizeof *imp.files, compare_paths);
+    st = group_files(&imp, &l);
+  }
+  if (st == MC_OK && l.count) {
+    find_disc_sets(&l);
+    mc_music_release *out = calloc((size_t)l.count, sizeof *out);
+    if (!out) st = MC_ERR_NOMEM;
+    int n = 0, *slot = out ? malloc((size_t)l.count * sizeof *slot) : NULL;
+    if (out && !slot) st = MC_ERR_NOMEM;
+    for (int i = 0; st == MC_OK && i < l.count; i++) {
+      const item *it = &l.items[i];
+      /* A disc of a set counts with the set's first. */
+      if (it->disc_set >= 0 && it->disc_set != i) {
+        slot[i] = slot[it->disc_set];
+        out[slot[i]].file_count += it->file_count;
+        continue;
+      }
+      slot[i] = n;
+      mc_music_release *r = &out[n++];
+      r->folder = mc_strdup(it->folder);
+      r->artist = it->artist ? mc_strdup(it->artist) : NULL;
+      r->album = it->album ? mc_strdup(it->album) : NULL;
+      r->file_count = it->file_count;
+      if (!r->folder) st = MC_ERR_NOMEM;
+    }
+    free(slot);
+    if (st == MC_OK) {
+      *releases = out;
+      *release_count = n;
+    } else if (out) {
+      for (int i = 0; i < n; i++) {
+        free(out[i].folder);
+        free(out[i].artist);
+        free(out[i].album);
+      }
+      free(out);
+    }
+  }
+  for (int i = 0; i < l.count; i++) {
+    free(l.items[i].folder);
+    free(l.items[i].artist);
+    free(l.items[i].album);
+    free(l.items[i].files);
+  }
+  free(l.items);
+  for (int i = 0; i < imp.file_count; i++) {
+    free(imp.files[i].path);
+    mc_tags_clear(&imp.files[i].tags);
+  }
+  free(imp.files);
+  return st;
 }
 
 /* --- Matching --- */
@@ -3105,7 +3222,28 @@ static char *stage_zip(mc_import *imp, const char *path) {
  * within the session's limit doesn't depend on how the folder lists them. One level deep:
  * zips that come out of a zip aren't extracted. */
 static void scan_path(mc_import *imp, const char *path) {
+  /* MC_OTHER_FILES_DIR is passed over in a scan of the library folder or a folder holding it,
+   * not when it's what was given (or inside it). */
+  char *full = mc_full_path(path), *key = full ? mc_path_key(full) : NULL;
+  size_t n = imp->lib_dir ? strlen(imp->lib_dir) : 0;
+  char *other = n ? malloc(n + sizeof MC_OTHER_FILES_DIR + 2) : NULL;
+  if (other) snprintf(other, n + sizeof MC_OTHER_FILES_DIR + 2, "%s/%s", imp->lib_dir, MC_OTHER_FILES_DIR);
+  char *other_full = other ? mc_full_path(other) : NULL, *other_key = other_full ? mc_path_key(other_full) : NULL;
+  if (key && other_key) {
+    size_t k = strlen(key), o = strlen(other_key);
+    int holds = k < o && !strncmp(other_key, key, k) && (other_key[k] == '/' || (k && key[k - 1] == '/'));
+    char *with_sep = holds ? malloc(o + 2) : NULL;
+    if (with_sep) snprintf(with_sep, o + 2, "%s/", other_key);
+    imp->other_files = with_sep;
+  }
+  free(full);
+  free(key);
+  free(other);
+  free(other_full);
+  free(other_key);
   mc_walk(path, scan_file, imp);
+  free(imp->other_files);
+  imp->other_files = NULL;
   if (imp->found_zip_count > 1)
     qsort(imp->found_zips, (size_t)imp->found_zip_count, sizeof *imp->found_zips, compare_strings);
   imp->in_zip = 1;

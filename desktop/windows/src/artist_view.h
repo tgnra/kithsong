@@ -5,8 +5,10 @@
  * strip with nothing in it isn't shown, so the header's height depends on the artist
  * (ARN_RESIZED). The list keeps its place while an artist is open.
  *
- * An artist's picture is the cover of their first own album here that has one
- * (mc_artist_info.cover_dir). Covers are decoded on the UI thread, one per message, as the
+ * An artist's picture is their photo from Wikimedia Commons (kithcore/artist_photo.h), fetched
+ * in the background unless the settings turn it off (mc_settings_artist_photos()), with its
+ * credit under their name on their page, a link to the photo's page; failing that, the cover
+ * of their first own album here that has one (mc_artist_info.cover_dir). Covers are decoded on the UI thread, one per message, as the
  * search page does: the open page's picture, then its tiles; in the list only the rows in
  * view, and rows a few screens away let theirs go. */
 #ifndef KITHSONG_ARTIST_VIEW_H
@@ -58,6 +60,12 @@ void artist_view_update(UINT dpi, HFONT font);
 /* The library to list (NULL shows "Could not open the library"). Call again whenever the
  * library changes; the list and the open artist's albums reload when next painted. */
 void artist_view_set_library(mc_library *lib);
+
+/* The per-device config folder (UTF-8), where artists' photos are kept and settings.json
+ * says whether to fetch them. Call once after creating the page; fetching starts for the
+ * library given to artist_view_set_library(), and each later call there kicks it (an import
+ * or sync may have brought new artists). */
+void artist_view_set_config_dir(const char *config_dir);
 
 /* A cover file was replaced: covers and pictures are decoded again. */
 void artist_view_art_changed(void);

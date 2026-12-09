@@ -46,6 +46,11 @@
 #define TLN_GO_TO_ARTIST 14
 /* The track menu's Edit...: track_uid's tags (edit_dialog.h). */
 #define TLN_EDIT_TRACK 15
+/* The same with several tracks selected (Ctrl+click, Shift+click, Shift+arrows, Ctrl+A): the
+ * tags of track_uids, all track_count of them (edit_dialog_tracks()). TLN_ADD_TO_PLAYLIST and
+ * TLN_DELETE_TRACK from the menu of a selection of several set track_uids and track_count too
+ * (track_uid is the focused one, here if any is); otherwise track_count is 0. */
+#define TLN_EDIT_TRACKS 16
 
 typedef struct track_list_request {
   char track_uid[MC_UID_STRLEN];
@@ -54,7 +59,9 @@ typedef struct track_list_request {
   char playlist_uid[MC_UID_STRLEN];
   char album_uid[MC_UID_STRLEN];
   char artist_uid[MC_UID_STRLEN];
-  BOOL here; /* track_uid has a file on this PC */
+  BOOL here; /* track_uid has a file on this PC; with track_uids, any of them has */
+  const char *const *track_uids; /* the selection's, in order, until the next request */
+  int track_count;
 } track_list_request;
 
 /* The request the last notification was for. */

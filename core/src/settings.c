@@ -234,3 +234,7 @@ mc_status mc_settings_set_volume(mc_settings *s, int volume) {
 int mc_settings_scrobble(const mc_settings *s) { return mc_settings_bool(s, "scrobble", 1); }
 
 mc_status mc_settings_set_scrobble(mc_settings *s, int on) { return mc_settings_set_bool(s, "scrobble", on); }
+
+int mc_settings_artist_photos(const mc_settings *s) { return mc_settings_bool(s, "artist_photos", 1); }
+
+mc_status mc_settings_set_artist_photos(mc_settings *s, int on) { return mc_settings_set_bool(s, "artist_photos", on); }

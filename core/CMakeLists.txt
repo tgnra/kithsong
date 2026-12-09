@@ -64,6 +64,7 @@ add_library(kithcore STATIC
   src/util/fracindex.c
   src/util/i18n.c
   src/util/pathkey.c
+  src/util/dir_watch.c
   src/util/text.c
   src/util/perf.c
   "${_strings_out}/mc_strings_gen.h"
@@ -89,6 +90,7 @@ add_library(kithcore STATIC
   src/playback/up_next_add.c
   src/playback/shuffle.c
   src/art/art_colors.c
+  src/art/artist_photo.c
   src/tagger/tag_io.cpp
   src/tagger/musicbrainz.c
   src/tagger/match.c
@@ -128,6 +130,7 @@ add_library(kithcore STATIC
   src/sync/version.c
   src/sync/plan.c
   src/sync/orphans.c
+  src/library/tidy.c
   src/sync/transfer.c
   src/sync/encode.c
   src/sync/hashahead.c

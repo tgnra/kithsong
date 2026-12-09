@@ -164,10 +164,12 @@ typedef struct mc_sync_result {
   int files_received;    /* fetched and verified */
   int files_missing;     /* wanted tracks it still has no file for in the right format */
   int files_corrupt;     /* failed their checksum twice in this session */
-  int files_deleted;     /* removed by reconcile, the sweep or the fast check */
+  int files_deleted;     /* removed by reconcile, the fast check, or on Android the sweep */
   int files_unknown;     /* files in the library folder that nothing explains, found by the
-                          * sweep: trashed (deleted on Android), or only reported on an
-                          * archive. 0 if the sweep didn't get as far as counting */
+                          * sweep: music left to offer for importing and the rest moved to
+                          * MC_OTHER_FILES_DIR (library_tidy.h); on Android deleted, or only
+                          * reported on an archive. 0 if the sweep didn't get as far as
+                          * counting */
   int files_sent;        /* served to the peer */
   int64_t bytes_received;
   int64_t bytes_sent;
@@ -829,7 +831,8 @@ typedef enum mc_sync_issue_kind {
   MC_ISSUE_FILES_BUSY,        /* no longer reported; keeps its place so later values don't
                                * shift (the Android binding maps by order) */
   MC_ISSUE_FAILED_FILES,      /* count files here failed a check (mc_sync_problems.failed) */
-  MC_ISSUE_UNKNOWN_FILES,     /* count files the archive's sweep couldn't place */
+  MC_ISSUE_UNKNOWN_FILES,     /* count files the archive's sweep left where they were: it
+                               * refused, or couldn't move them (music to offer aside) */
   /* Tracks this device wants that it doesn't get. */
   MC_ISSUE_NO_TRANSCODER,     /* device holds them as originals but doesn't convert for others
                                * now, and nobody else can */

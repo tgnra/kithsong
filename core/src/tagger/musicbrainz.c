@@ -868,3 +868,91 @@ mc_status mb_lookup_recording(const char *id, mb_release *out, mb_call *call) {
   if (st == MC_OK && n == 0) st = MC_ERR_NOT_FOUND;
   return st;
 }
+
+/* --- Artists' links --- */
+
+static mb_artist_links_fn g_links_fake;
+
+void mb_set_artist_links_fake(mb_artist_links_fn fn) {
+  g_links_fake = fn;
+}
+
+static int hex_digit(char c) {
+  if (c >= '0' && c <= '9') return c - '0';
+  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+  return -1;
+}
+
+/* The file name of a Commons file page's address ("https://commons.wikimedia.org/wiki/
+ * File:A_b.jpg" -> "A_b.jpg"), percent-decoded, into out; 0 if url isn't one or it won't fit. */
+static int commons_file_of(const char *url, char *out, size_t cap) {
+  static const char *const prefixes[] = {"https://commons.wikimedia.org/wiki/File:",
+                                         "http://commons.wikimedia.org/wiki/File:"};
+  const char *s = NULL;
+  for (size_t i = 0; !s && i < sizeof prefixes / sizeof prefixes[0]; i++)
+    if (!strncmp(url, prefixes[i], strlen(prefixes[i]))) s = url + strlen(prefixes[i]);
+  if (!s || !*s) return 0;
+  size_t n = 0;
+  for (; *s && *s != '?' && *s != '#'; s++) {
+    char c = *s;
+    if (c == '%' && hex_digit(s[1]) >= 0 && hex_digit(s[2]) >= 0) {
+      c = (char)(hex_digit(s[1]) * 16 + hex_digit(s[2]));
+      s += 2;
+    }
+    if (c == '\0' || c == '/' || n + 1 >= cap) return 0;
+    out[n++] = c;
+  }
+  out[n] = '\0';
+  return n > 0;
+}
+
+/* "https://www.wikidata.org/wiki/Q44190" -> "Q44190" into out; 0 if it isn't an item's page. */
+static int wikidata_item_of(const char *url, char *out, size_t cap) {
+  const char *q = strrchr(url, '/');
+  if (!q || !strstr(url, "wikidata.org/") || q[1] != 'Q') return 0;
+  q++;
+  size_t n = 1;
+  while (q[n] >= '0' && q[n] <= '9') n++;
+  if (n < 2 || q[n] != '\0' || n + 1 > cap) return 0;
+  memcpy(out, q, n);
+  out[n] = '\0';
+  return 1;
+}
+
+static void links_from(yyjson_val *root, mb_artist_links *out) {
+  size_t idx, max;
+  yyjson_val *r;
+  yyjson_arr_foreach(yyjson_obj_get(root, "relations"), idx, max, r) {
+    const char *type = yyjson_get_str(yyjson_obj_get(r, "type"));
+    const char *url = yyjson_get_str(yyjson_obj_get(yyjson_obj_get(r, "url"), "resource"));
+    if (!type || !url || yyjson_get_bool(yyjson_obj_get(r, "ended"))) continue;
+    if (!strcmp(type, "wikidata") && !out->wikidata[0])
+      wikidata_item_of(url, out->wikidata, sizeof out->wikidata);
+    else if (!strcmp(type, "image") && !out->commons_file[0])
+      commons_file_of(url, out->commons_file, sizeof out->commons_file);
+  }
+}
+
+mc_status mb_artist_links_parse(const char *json, size_t len, mb_artist_links *out) {
+  memset(out, 0, sizeof *out);
+  yyjson_doc *doc = yyjson_read(json, len, 0);
+  if (!doc) return MC_ERR_FORMAT;
+  links_from(yyjson_doc_get_root(doc), out);
+  yyjson_doc_free(doc);
+  return MC_OK;
+}
+
+mc_status mb_lookup_artist_links(const char *mbid, mb_artist_links *out, mb_call *call) {
+  memset(out, 0, sizeof *out);
+  if (!is_mbid(mbid)) return MC_ERR_INVALID_ARG;
+  if (g_links_fake) return g_links_fake(mbid, out);
+  char path[96];
+  snprintf(path, sizeof path, "/artist/%s?inc=url-rels", mbid);
+  yyjson_doc *doc;
+  mc_status st = mb_get_json(path, &doc, call);
+  if (st != MC_OK) return st;
+  links_from(yyjson_doc_get_root(doc), out);
+  yyjson_doc_free(doc);
+  return MC_OK;
+}

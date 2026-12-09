@@ -1021,12 +1021,13 @@ void mc_playlist_list_free(mc_playlist_list *list) {
 
 /* A file of artist ar's picture's album (see mc_artist_info.cover_dir): of their first own
  * album with art and a file here, by year then title, as the album listings take the folder
- * (ALBUM_COLS); NULL if there's none. */
+ * (ALBUM_COLS), else of their first such single, as mc_library_list_artist_singles() takes
+ * its cover; NULL if there's none. */
 #define ARTIST_COVER_FILE \
   "(SELECT (SELECT f.path FROM tracks t JOIN files f ON f.track_uid = t.uid WHERE t.album_uid = a.uid LIMIT 1)" \
-  " FROM albums a WHERE a.artist_uid = ar.uid AND a.art_hash IS NOT NULL AND NOT " ALBUM_IS_SINGLE \
+  " FROM albums a WHERE a.artist_uid = ar.uid AND a.art_hash IS NOT NULL" \
   "  AND EXISTS (SELECT 1 FROM tracks t JOIN files f ON f.track_uid = t.uid WHERE t.album_uid = a.uid)" \
-  " ORDER BY a.year, a.title COLLATE NOCASE, a.uid LIMIT 1)"
+  " ORDER BY " ALBUM_IS_SINGLE ", a.year, a.title COLLATE NOCASE, a.uid LIMIT 1)"
 
 /* Runs sql (uid, name, sort name, album count, ARTIST_COVER_FILE, then a track count if it has
  * six columns, and credit_only if seven) into a list. */

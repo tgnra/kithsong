@@ -5,6 +5,7 @@
 
 #include <curl/curl.h>
 
+#include "art/artist_photo_internal.h"
 #include "config.h"
 #include "library/edit_internal.h"
 #include "net/http.h"
@@ -50,6 +51,7 @@ mc_status mc_init(void) {
   mc_http_global_init();
   mc_musicbrainz_global_init();
   mc_coverart_global_init();
+  mc_artist_photo_global_init();
   mc_edit_global_init();
   return MC_OK;
 }

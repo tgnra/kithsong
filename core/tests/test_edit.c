@@ -11,7 +11,9 @@
  *     every step: rows and files as they were, nothing left behind;
  *   - releases: searching, the form's tags, matching an album to another release;
  *   - covers: what an image must be, what a chosen one replaces, failures and crashes as above,
- *     and that an import or a new release leaves it alone.
+ *     and that an import or a new release leaves it alone;
+ *   - albums: picking an album or artist as the user types, a track put on another album by
+ *     uid or by name (found or made), several at once, a single's album as its release.
  */
 #include <stdint.h>
 #include <stdio.h>
@@ -2030,6 +2032,412 @@ static void test_watch(const char *base) {
   lib_close(&l);
 }
 
+/* --- Choosing an album or an artist, and putting tracks on one --- */
+
+static int choice_has(const mc_edit_choices *c, const char *uid) {
+  for (int i = 0; c && i < c->count; i++)
+    if (!strcmp(c->items[i].uid, uid)) return 1;
+  return 0;
+}
+
+/* Same-named albums told apart by artist; prefixes before the rest; a word of each; singles
+ * among them; artists with their counts. */
+static void test_choices(const char *base) {
+  lib_dir l;
+  lib_open(&l, base, "choices");
+  char ann_road[MC_UID_STRLEN], bob_road[MC_UID_STRLEN], trip[MC_UID_STRLEN];
+  album_spec s1 = {"Abbey Road", "Ann", ANN, NULL, 1969, 2, k_titles};
+  album_spec s2 = {"Abbey Road", "Bob", BOB, NULL, 2019, 1, k_titles};
+  album_spec s3 = {"Road Trip", "Ann", ANN, NULL, 2000, 3, k_titles};
+  add_album(&l, &s1, ann_road);
+  add_album(&l, &s2, bob_road);
+  add_album(&l, &s3, trip);
+  write_bytes(abs_of(&l, "Ann/Abbey Road (1969)/cover.jpg"), "a cover");
+  CHECK(q_int(&l, "UPDATE albums SET art_hash = 'h' WHERE uid = ?1 RETURNING 1", ann_road, NULL) == 1);
+
+  mc_edit_choices *c = NULL;
+  CHECK(mc_album_choices(l.lib, "ABBEY", 0, &c) == MC_OK && c && c->count == 2);
+  if (c && c->count == 2) {
+    CHECK_STR(c->items[0].uid, ann_road);
+    CHECK_STR(c->items[0].artist, "Ann");
+    CHECK(c->items[0].year == 1969 && c->items[0].track_count == 2 && !c->items[0].is_single);
+    CHECK(c->items[0].cover_dir && strstr(c->items[0].cover_dir, "Abbey Road (1969)"));
+    CHECK_STR(c->items[1].uid, bob_road);
+    CHECK(c->items[1].is_single && !c->items[1].cover_dir);
+  }
+  mc_edit_choices_free(c);
+  /* Starting with it comes first; "trip road" isn't in a title, but each word is. */
+  CHECK(mc_album_choices(l.lib, "road", 0, &c) == MC_OK && c && c->count == 3);
+  if (c && c->count == 3) CHECK_STR(c->items[0].uid, trip);
+  mc_edit_choices_free(c);
+  CHECK(mc_album_choices(l.lib, "road", 1, &c) == MC_OK && c && c->count == 1);
+  mc_edit_choices_free(c);
+  CHECK(mc_album_choices(l.lib, "abbey bob", 0, &c) == MC_OK && c && c->count == 1 && choice_has(c, bob_road));
+  mc_edit_choices_free(c);
+  CHECK(mc_album_choices(l.lib, "?!", 0, &c) == MC_OK && c && c->count == 0);
+  mc_edit_choices_free(c);
+  CHECK(mc_album_choices(l.lib, "", 0, &c) == MC_OK && c && c->count == 0);
+  mc_edit_choices_free(c);
+
+  CHECK(mc_artist_choices(l.lib, "an", 0, &c) == MC_OK && c && c->count == 1);
+  if (c && c->count == 1) {
+    CHECK_STR(c->items[0].name, "Ann");
+    CHECK(c->items[0].album_count == 2 && c->items[0].track_count == 5);
+    CHECK(c->items[0].artist == NULL);
+  }
+  mc_edit_choices_free(c);
+  CHECK(mc_artist_choices(l.lib, "zz", 0, &c) == MC_OK && c && c->count == 0);
+  mc_edit_choices_free(c);
+  lib_close(&l);
+}
+
+/* A track's album changed: picked by uid, typed (found whatever its case, or made), left; the
+ * album it leaves empty goes; files, tags, credits and the changelog follow. */
+static void test_track_album(const char *base) {
+  lib_dir l, peer;
+  lib_open(&l, base, "track-album");
+  lib_open(&peer, base, "track-album-peer");
+  char album[MC_UID_STRLEN], other[MC_UID_STRLEN];
+  album_spec s = {"Album", "Ann", ANN, NULL, 2000, 3, k_titles};
+  static const char *const solo[] = {"Solo"};
+  album_spec s2 = {"Other", "Bob", BOB, NULL, 2001, 1, solo};
+  add_album(&l, &s, album);
+  add_album(&l, &s2, other);
+  write_bytes(abs_of(&l, "Ann/Album (2000)/cover.jpg"), "Album's cover");
+  char ann[MC_UID_STRLEN], one[MC_UID_STRLEN], two[MC_UID_STRLEN], three[MC_UID_STRLEN];
+  snprintf(ann, sizeof ann, "%s", q_str(&l, "SELECT uid FROM artists WHERE name = 'Ann'", NULL, NULL));
+  snprintf(one, sizeof one, "%s", track_at(&l, album, 1));
+  snprintf(two, sizeof two, "%s", track_at(&l, album, 2));
+  snprintf(three, sizeof three, "%s", track_at(&l, album, 3));
+
+  mc_track_tags t;
+  CHECK(mc_track_tags_get(l.lib, one, &t) == MC_OK);
+  CHECK_STR(t.album, "Album");
+  CHECK_STR(t.album_artist, "Ann");
+  CHECK_STR(t.album_uid, album);
+  CHECK_STR(t.album_artist_uid, ann);
+  CHECK(t.album_tracks == 3);
+  /* As it was: nothing changes. */
+  int rows = q_int(&l, "SELECT count(*) FROM changelog", NULL, NULL);
+  CHECK(mc_track_tags_set(l.lib, one, &t) == MC_OK);
+  CHECK(q_int(&l, "SELECT count(*) FROM changelog", NULL, NULL) == rows);
+
+  /* Picked: onto Other, by uid. Credited as Album was, it's credited as Other is now, and the
+   * release it was on isn't its any more. */
+  CHECK(q_int(&l, "UPDATE tracks SET mb_albumid = '" REL_A "', mb_releasetrackid = 'rt1', mb_trackid = 'rec1'"
+                  " WHERE uid = ?1 RETURNING 1", one, NULL) == 1);
+  snprintf(t.album_uid, sizeof t.album_uid, "%s", other);
+  CHECK(mc_track_tags_set(l.lib, one, &t) == MC_OK);
+  mc_track_tags_clear(&t);
+  CHECK_STR(q_str(&l, "SELECT album_uid FROM tracks WHERE uid = ?1", one, NULL), other);
+  CHECK(q_int(&l, "SELECT artist_uid IS NULL FROM tracks WHERE uid = ?1", one, NULL) == 1);
+  CHECK(q_int(&l, "SELECT count(*) FROM track_artists WHERE track_uid = ?1", one, NULL) == 0);
+  CHECK(q_int(&l, "SELECT mb_albumid IS NULL AND mb_releasetrackid IS NULL FROM tracks WHERE uid = ?1", one, NULL) == 1);
+  CHECK_STR(q_str(&l, "SELECT mb_trackid FROM tracks WHERE uid = ?1", one, NULL), "rec1");
+  CHECK_STR(path_of(&l, one), "Bob/Other (2001)/01 One.wav");
+  mc_tags tags;
+  CHECK(mc_tags_read(abs_of(&l, path_of(&l, one)), &tags) == MC_OK);
+  CHECK_STR(tags.album, "Other");
+  CHECK_STR(tags.album_artist, "Bob");
+  CHECK_STR(tags.artist, "Bob");
+  mc_tags_clear(&tags);
+  /* Album's cover isn't Other's: it stays behind. */
+  CHECK(!mc_file_exists(abs_of(&l, "Bob/Other (2001)/cover.jpg")));
+  CHECK(mc_file_exists(abs_of(&l, "Ann/Album (2000)/cover.jpg")));
+  CHECK(q_int(&l, "SELECT art_hash IS NULL FROM albums WHERE uid = ?1", other, NULL) == 1);
+  CHECK(files_check_out(&l));
+
+  /* Typed, and no such album: a new one, by the track's artist, of its year. */
+  CHECK(mc_track_tags_get(l.lib, two, &t) == MC_OK);
+  t.album_uid[0] = '\0';
+  free(t.album);
+  t.album = mc_strdup("Brand New");
+  free(t.album_artist);
+  t.album_artist = mc_strdup("");
+  CHECK(mc_track_tags_set(l.lib, two, &t) == MC_OK);
+  mc_track_tags_clear(&t);
+  char made[MC_UID_STRLEN];
+  snprintf(made, sizeof made, "%s", q_str(&l, "SELECT album_uid FROM tracks WHERE uid = ?1", two, NULL));
+  CHECK(made[0] && strcmp(made, album) && strcmp(made, other));
+  CHECK_STR(q_str(&l, "SELECT title FROM albums WHERE uid = ?1", made, NULL), "Brand New");
+  CHECK_STR(q_str(&l, "SELECT artist_uid FROM albums WHERE uid = ?1", made, NULL), ann);
+  CHECK(q_int(&l, "SELECT year FROM albums WHERE uid = ?1", made, NULL) == 2000);
+  CHECK(logged(&l, "albums", made, "title") == 1);
+  CHECK(q_int(&l, "SELECT count(*) FROM album_artists WHERE album_uid = ?1", made, NULL) == 1);
+  CHECK_STR(path_of(&l, two), "Ann/Brand New (2000)/02 Two.wav");
+  CHECK(!mc_file_exists(abs_of(&l, "Ann/Brand New (2000)/cover.jpg")));
+  CHECK(q_int(&l, "SELECT count(*) FROM tracks WHERE album_uid = ?1", album, NULL) == 1);
+
+  /* Typed in another case, with its artist so: that album. Album, left empty, goes. */
+  CHECK(mc_track_tags_get(l.lib, three, &t) == MC_OK);
+  t.album_uid[0] = '\0';
+  free(t.album);
+  t.album = mc_strdup("brand NEW");
+  free(t.album_artist);
+  t.album_artist = mc_strdup("ann");
+  CHECK(mc_track_tags_set(l.lib, three, &t) == MC_OK);
+  mc_track_tags_clear(&t);
+  CHECK_STR(q_str(&l, "SELECT album_uid FROM tracks WHERE uid = ?1", three, NULL), made);
+  CHECK(q_int(&l, "SELECT count(*) FROM albums WHERE uid = ?1", album, NULL) == 0);
+  CHECK(logged(&l, "albums", album, "_deleted") == 1);
+  CHECK(q_int(&l, "SELECT count(*) FROM album_artists WHERE album_uid = ?1", album, NULL) == 0);
+  CHECK(!mc_file_exists(abs_of(&l, "Ann/Album (2000)")));
+  CHECK(q_int(&l, "SELECT count(*) FROM artists WHERE uid = ?1", ann, NULL) == 1);
+  CHECK(files_check_out(&l));
+  /* Two tracks now, and both files say so. */
+  CHECK(mc_tags_read(abs_of(&l, path_of(&l, two)), &tags) == MC_OK);
+  CHECK(tags.track_total == 0 || tags.track_total == 2);
+  mc_tags_clear(&tags);
+
+  /* Another device has it all from the rows. */
+  sync_rows(&l, &peer);
+  CHECK_STR(q_str(&peer, "SELECT title FROM albums WHERE uid = ?1", made, NULL), "Brand New");
+  CHECK_STR(q_str(&peer, "SELECT album_uid FROM tracks WHERE uid = ?1", three, NULL), made);
+  CHECK_STR(q_str(&peer, "SELECT album_uid FROM tracks WHERE uid = ?1", one, NULL), other);
+  CHECK(q_int(&peer, "SELECT count(*) FROM albums WHERE uid = ?1", album, NULL) == 0);
+
+  /* Off its album: Other keeps Solo, the track keeps the credit it showed, needing one, and goes
+   * to its artist's folder. */
+  CHECK(mc_track_tags_get(l.lib, one, &t) == MC_OK);
+  t.album_uid[0] = '\0';
+  free(t.album);
+  t.album = mc_strdup("");
+  CHECK(mc_track_tags_set(l.lib, one, &t) == MC_OK);
+  mc_track_tags_clear(&t);
+  CHECK(q_int(&l, "SELECT album_uid IS NULL FROM tracks WHERE uid = ?1", one, NULL) == 1);
+  CHECK_STR(path_of(&l, one), "Bob/One.wav");
+  CHECK(q_int(&l, "SELECT artist_uid IS NOT NULL FROM tracks WHERE uid = ?1", one, NULL) == 1);
+  CHECK(q_int(&l, "SELECT count(*) FROM albums WHERE uid = ?1", other, NULL) == 1);
+
+  /* A gone album picked: said so, nothing changed. */
+  CHECK(mc_track_tags_get(l.lib, two, &t) == MC_OK);
+  snprintf(t.album_uid, sizeof t.album_uid, "%s", "00000000-0000-0000-0000-000000000000");
+  CHECK(mc_track_tags_set(l.lib, two, &t) == MC_ERR_NOT_FOUND);
+  mc_track_tags_clear(&t);
+  CHECK_STR(q_str(&l, "SELECT album_uid FROM tracks WHERE uid = ?1", two, NULL), made);
+  CHECK(count_strays(l.path) == 0);
+  lib_close(&l);
+  lib_close(&peer);
+}
+
+/* A single's album is its release: a new title renames it, keeping its cover; a new year is
+ * its year too; an artist picked by uid is that very artist; several tracks go onto one album. */
+static void test_single_release(const char *base) {
+  lib_dir l;
+  lib_open(&l, base, "single-release");
+  char single[MC_UID_STRLEN], album[MC_UID_STRLEN];
+  static const char *const hit[] = {"Hit"};
+  album_spec s = {"Hit", "Bob", BOB, REL_A, 2001, 1, hit};
+  album_spec s2 = {"Album", "Ann", ANN, NULL, 2000, 3, k_titles};
+  add_album(&l, &s, single);
+  CHECK(q_int(&l, "UPDATE albums SET mb_releasegroupid = '" RG_NEW "' WHERE uid = ?1 RETURNING 1", single, NULL) == 1);
+  add_album(&l, &s2, album);
+  test_image jpg = test_image_make(0, 1, 32);
+  CHECK(mc_album_art_set(l.lib, single, jpg.data, jpg.len) == MC_OK);
+  char track[MC_UID_STRLEN];
+  snprintf(track, sizeof track, "%s", track_at(&l, single, 1));
+
+  mc_track_tags t;
+  CHECK(mc_track_tags_get(l.lib, track, &t) == MC_OK);
+  CHECK(t.album_tracks == 1);
+  t.album_uid[0] = '\0';
+  free(t.album);
+  t.album = mc_strdup("Hit (Radio Edit)");
+  t.year = 2002;
+  CHECK(mc_track_tags_set(l.lib, track, &t) == MC_OK);
+  mc_track_tags_clear(&t);
+  CHECK_STR(q_str(&l, "SELECT album_uid FROM tracks WHERE uid = ?1", track, NULL), single);
+  CHECK_STR(q_str(&l, "SELECT title FROM albums WHERE uid = ?1", single, NULL), "Hit (Radio Edit)");
+  CHECK(q_int(&l, "SELECT year FROM albums WHERE uid = ?1", single, NULL) == 2002);
+  CHECK(q_int(&l, "SELECT art_chosen IS NOT NULL FROM albums WHERE uid = ?1", single, NULL) == 1);
+  /* Renamed by hand, it isn't that MusicBrainz release any more, nor its track that one's. */
+  CHECK(q_int(&l, "SELECT mb_albumid IS NULL AND mb_releasegroupid IS NULL FROM albums WHERE uid = ?1", single, NULL) == 1);
+  CHECK(q_int(&l, "SELECT mb_albumid IS NULL FROM tracks WHERE uid = ?1", track, NULL) == 1);
+  CHECK(logged(&l, "albums", single, "mb_albumid") == 2);
+  CHECK_STR(path_of(&l, track), "Bob/Hit (Radio Edit) (2002)/01 Hit.wav");
+  CHECK(mc_file_exists(abs_of(&l, "Bob/Hit (Radio Edit) (2002)/cover.jpg")));
+  char *shown = NULL;
+  CHECK(mc_track_art_get(l.lib, track, &shown) == MC_OK && shown);
+  mc_free(shown);
+
+  /* Two artists called Ann: the one picked is the one credited. */
+  char ann2[MC_UID_STRLEN];
+  CHECK(mc_uid_new(ann2) == MC_OK);
+  CHECK(q_int(&l, "INSERT INTO artists (uid, name) VALUES (?1, 'Ann') RETURNING 1", ann2, NULL) == 1);
+  CHECK(mc_track_tags_get(l.lib, track, &t) == MC_OK);
+  free(t.artist);
+  t.artist = mc_strdup("ann");
+  snprintf(t.artist_uid, sizeof t.artist_uid, "%s", ann2);
+  CHECK(mc_track_tags_set(l.lib, track, &t) == MC_OK);
+  mc_track_tags_clear(&t);
+  CHECK_STR(q_str(&l, "SELECT artist_uid FROM tracks WHERE uid = ?1", track, NULL), ann2);
+  CHECK_STR(q_str(&l, "SELECT artist_credit FROM tracks WHERE uid = ?1", track, NULL), "ann");
+  CHECK_STR(q_str(&l, "SELECT artist_uid FROM track_artists WHERE track_uid = ?1 AND position = 0", track, NULL), ann2);
+  /* And for an album's artist. */
+  mc_album_tags a;
+  CHECK(mc_album_tags_get(l.lib, album, &a) == MC_OK);
+  CHECK(strcmp(a.artist_uid, ann2) != 0);
+  snprintf(a.artist_uid, sizeof a.artist_uid, "%s", ann2);
+  CHECK(mc_album_tags_set(l.lib, album, &a) == MC_OK);
+  mc_album_tags_clear(&a);
+  CHECK_STR(q_str(&l, "SELECT artist_uid FROM albums WHERE uid = ?1", album, NULL), ann2);
+  CHECK(q_int(&l, "SELECT artist_credit IS NULL FROM albums WHERE uid = ?1", album, NULL) == 1);
+  /* The first Ann now has nothing, and goes. */
+  CHECK(q_int(&l, "SELECT count(*) FROM artists WHERE name = 'Ann'", NULL, NULL) == 1);
+
+  /* Several at once, onto a new album: one album, made once. */
+  const char *two[2];
+  char a1[MC_UID_STRLEN], a2[MC_UID_STRLEN];
+  snprintf(a1, sizeof a1, "%s", track_at(&l, album, 1));
+  snprintf(a2, sizeof a2, "%s", track_at(&l, album, 2));
+  two[0] = a1;
+  two[1] = a2;
+  CHECK(mc_tracks_album_set(l.lib, two, 2, NULL, "Together", "Ann", NULL) == MC_OK);
+  char together[MC_UID_STRLEN];
+  snprintf(together, sizeof together, "%s", q_str(&l, "SELECT album_uid FROM tracks WHERE uid = ?1", a1, NULL));
+  CHECK_STR(q_str(&l, "SELECT album_uid FROM tracks WHERE uid = ?1", a2, NULL), together);
+  CHECK(strcmp(together, album) != 0);
+  CHECK(q_int(&l, "SELECT count(*) FROM albums WHERE title = 'Together'", NULL, NULL) == 1);
+  CHECK(q_int(&l, "SELECT count(*) FROM tracks WHERE album_uid = ?1", album, NULL) == 1);
+  /* The rest of Album joins them by uid; Album is all moved, so it goes. */
+  const char *rest[1];
+  char a3[MC_UID_STRLEN];
+  snprintf(a3, sizeof a3, "%s", track_at(&l, album, 3));
+  rest[0] = a3;
+  CHECK(mc_tracks_album_set(l.lib, rest, 1, together, NULL, NULL, NULL) == MC_OK);
+  CHECK(q_int(&l, "SELECT count(*) FROM albums WHERE uid = ?1", album, NULL) == 0);
+  CHECK(q_int(&l, "SELECT count(*) FROM tracks WHERE album_uid = ?1", together, NULL) == 3);
+  /* All of an album's tracks under a new title: it's renamed, not made again. */
+  const char *all[3] = {a1, a2, a3};
+  CHECK(mc_tracks_album_set(l.lib, all, 3, NULL, "Together Again", "", NULL) == MC_OK);
+  CHECK_STR(q_str(&l, "SELECT album_uid FROM tracks WHERE uid = ?1", a1, NULL), together);
+  CHECK_STR(q_str(&l, "SELECT title FROM albums WHERE uid = ?1", together, NULL), "Together Again");
+  CHECK(mc_tracks_album_set(l.lib, all, 3, "00000000-0000-0000-0000-000000000000", NULL, NULL, NULL) ==
+        MC_ERR_NOT_FOUND);
+  CHECK(files_check_out(&l));
+  CHECK(count_strays(l.path) == 0);
+  free(jpg.data);
+  lib_close(&l);
+}
+
+/* A single with no album gets a cover: it's filed on an album of its own, which stays when
+ * it's made no mix, its cover being the user's. */
+static void test_single_art(const char *base) {
+  lib_dir l;
+  lib_open(&l, base, "single-art");
+  char album[MC_UID_STRLEN];
+  static const char *const loose[] = {"Loose"};
+  album_spec s = {"Tmp", "Bob", BOB, NULL, 2001, 1, loose};
+  add_album(&l, &s, album);
+  char track[MC_UID_STRLEN];
+  snprintf(track, sizeof track, "%s", track_at(&l, album, 1));
+  mc_track_tags t;
+  CHECK(mc_track_tags_get(l.lib, track, &t) == MC_OK);
+  t.album_uid[0] = '\0';
+  free(t.album);
+  t.album = mc_strdup("");
+  CHECK(mc_track_tags_set(l.lib, track, &t) == MC_OK);
+  mc_track_tags_clear(&t);
+  CHECK(q_int(&l, "SELECT album_uid IS NULL FROM tracks WHERE uid = ?1", track, NULL) == 1);
+  CHECK(q_int(&l, "SELECT count(*) FROM albums", NULL, NULL) == 0);
+
+  char *shown = (char *)"unset";
+  CHECK(mc_track_art_get(l.lib, track, &shown) == MC_OK && shown == NULL);
+  CHECK(mc_track_art_set(l.lib, track, "not an image", 12) == MC_ERR_FORMAT);
+  CHECK(q_int(&l, "SELECT count(*) FROM albums", NULL, NULL) == 0);
+  test_image png = test_image_make(1, 2, 32);
+  CHECK(mc_track_art_set(l.lib, track, png.data, png.len) == MC_OK);
+  char filed[MC_UID_STRLEN];
+  snprintf(filed, sizeof filed, "%s", q_str(&l, "SELECT album_uid FROM tracks WHERE uid = ?1", track, NULL));
+  CHECK(filed[0]);
+  CHECK_STR(q_str(&l, "SELECT title FROM albums WHERE uid = ?1", filed, NULL), "Loose");
+  CHECK(q_int(&l, "SELECT art_chosen IS NOT NULL FROM albums WHERE uid = ?1", filed, NULL) == 1);
+  CHECK(mc_track_art_get(l.lib, track, &shown) == MC_OK && shown);
+  mc_free(shown);
+  mc_track_mix m;
+  CHECK(mc_track_mix_get(l.lib, track, &m) == MC_OK && m.can_set && !m.mix);
+  CHECK(mc_track_mix_set(l.lib, track, 0) == MC_OK);
+  CHECK_STR(q_str(&l, "SELECT album_uid FROM tracks WHERE uid = ?1", track, NULL), filed);
+  CHECK(mc_track_art_get(l.lib, "00000000-0000-0000-0000-000000000000", &shown) == MC_ERR_NOT_FOUND);
+  CHECK(files_check_out(&l));
+  free(png.data);
+  lib_close(&l);
+}
+
+/* Several tracks in one form: what they share and what differs; a batch sets only the fields
+ * asked for, the rest staying each track's, and onto one album at once. A credit of a track's
+ * own stays when it moves; one that was its album's becomes the new album's. */
+static void test_batch(const char *base) {
+  lib_dir l;
+  lib_open(&l, base, "batch");
+  char album[MC_UID_STRLEN], other[MC_UID_STRLEN];
+  album_spec s = {"Album", "Ann", ANN, NULL, 2000, 3, k_titles};
+  static const char *const solo[] = {"Solo"};
+  album_spec s2 = {"Other", "Bob", BOB, NULL, 2001, 1, solo};
+  add_album(&l, &s, album);
+  add_album(&l, &s2, other);
+  char a[3][MC_UID_STRLEN];
+  for (int i = 0; i < 3; i++) snprintf(a[i], sizeof a[i], "%s", track_at(&l, album, i + 1));
+  const char *all[3] = {a[0], a[1], a[2]};
+  mc_track_tags t;
+  CHECK(mc_track_tags_get(l.lib, a[0], &t) == MC_OK);
+  free(t.genre);
+  t.genre = mc_strdup("Rock");
+  free(t.artist);
+  t.artist = mc_strdup("Ann feat. Cat");
+  CHECK(mc_track_tags_set(l.lib, a[0], &t) == MC_OK);
+  mc_track_tags_clear(&t);
+
+  unsigned mixed = 0;
+  CHECK(mc_tracks_tags_get(l.lib, all, 3, &t, &mixed) == MC_OK);
+  CHECK(mixed == (MC_TRACK_TITLE | MC_TRACK_NUMBER | MC_TRACK_GENRE | MC_TRACK_ARTIST));
+  CHECK(t.year == 2000 && t.disc_no == 1);
+  CHECK_STR(t.album, "Album");
+  CHECK_STR(t.album_uid, album);
+  mc_track_tags_clear(&t);
+  CHECK(mc_tracks_tags_get(l.lib, all, 0, &t, &mixed) == MC_ERR_INVALID_ARG);
+
+  /* A year for all, onto Other: genres and credits as each had them, but for those credited as
+   * Album was, which are Other's now. */
+  mc_track_tags set = {0};
+  set.year = 1999;
+  set.genre = "Ignored";
+  snprintf(set.album_uid, sizeof set.album_uid, "%s", other);
+  CHECK(mc_tracks_tags_set(l.lib, all, 3, &set, MC_TRACK_YEAR | MC_TRACK_ALBUM) == MC_OK);
+  for (int i = 0; i < 3; i++) {
+    CHECK_STR(q_str(&l, "SELECT album_uid FROM tracks WHERE uid = ?1", a[i], NULL), other);
+    CHECK(q_int(&l, "SELECT year FROM tracks WHERE uid = ?1", a[i], NULL) == 1999);
+  }
+  CHECK_STR(q_str(&l, "SELECT genre FROM tracks WHERE uid = ?1", a[0], NULL), "Rock");
+  CHECK_STR(q_str(&l, "SELECT genre FROM tracks WHERE uid = ?1", a[1], NULL), "Noise");
+  CHECK_STR(q_str(&l, "SELECT artist_credit FROM tracks WHERE uid = ?1", a[0], NULL), "Ann feat. Cat");
+  CHECK(q_int(&l, "SELECT artist_uid IS NULL FROM tracks WHERE uid = ?1", a[1], NULL) == 1);
+  CHECK(q_int(&l, "SELECT count(*) FROM albums WHERE uid = ?1", album, NULL) == 0);
+  CHECK(q_int(&l, "SELECT disc_total FROM albums WHERE uid = ?1", other, NULL) == 1);
+  /* Their numbers stay: 1, 2 and 3 beside Solo's 1. */
+  CHECK_STR(path_of(&l, a[1]), "Bob/Other (2001)/02 Two.wav");
+  mc_tags tags;
+  CHECK(mc_tags_read(abs_of(&l, path_of(&l, a[2])), &tags) == MC_OK);
+  CHECK_STR(tags.album, "Other");
+  CHECK_STR(tags.artist, "Bob");
+  CHECK(tags.year == 1999);
+  mc_tags_clear(&tags);
+
+  /* One field only: the genre, every one. */
+  set.genre = "Pop";
+  CHECK(mc_tracks_tags_set(l.lib, all, 3, &set, MC_TRACK_GENRE) == MC_OK);
+  CHECK(q_int(&l, "SELECT count(*) FROM tracks WHERE genre = 'Pop'", NULL, NULL) == 3);
+  CHECK(q_int(&l, "SELECT count(*) FROM tracks WHERE year = 1999", NULL, NULL) == 3);
+  CHECK(mc_tracks_tags_get(l.lib, all, 3, &t, &mixed) == MC_OK);
+  CHECK(!(mixed & (MC_TRACK_GENRE | MC_TRACK_YEAR | MC_TRACK_ALBUM)));
+  mc_track_tags_clear(&t);
+  const char *gone[2] = {a[0], "00000000-0000-0000-0000-000000000000"};
+  CHECK(mc_tracks_tags_set(l.lib, gone, 2, &set, MC_TRACK_GENRE) == MC_ERR_NOT_FOUND);
+  CHECK(files_check_out(&l));
+  CHECK(count_strays(l.path) == 0);
+  lib_close(&l);
+}
+
 int main(int argc, char **argv) {
   const char *base = argc > 1 ? argv[1] : ".";
   CHECK(mc_init() == MC_OK);
@@ -2058,6 +2466,11 @@ int main(int argc, char **argv) {
   test_folder_case(base);
   test_artist_merge(base);
   test_watch(base);
+  test_choices(base);
+  test_track_album(base);
+  test_single_release(base);
+  test_single_art(base);
+  test_batch(base);
   mb_set_fake(NULL);
   mc_shutdown();
   return TEST_RESULT();

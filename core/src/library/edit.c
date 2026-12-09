@@ -39,6 +39,7 @@
 #include "tagger/musicbrainz.h"
 #include "tagger/organize.h"
 #include "util/platform.h"
+#include "util/text.h"
 
 #define KEY_SWAP MC_EDIT_SWAP_META
 #define RELEASE_LOOKUPS 5 /* a search looks up this many; each costs a second */
@@ -571,6 +572,9 @@ static int plans_equal(const plan *a, const plan *b) {
 typedef struct edit_ops {
   mc_status (*scope)(mc_library *lib, void *user, uids *tracks);
   mc_status (*apply)(mc_library *lib, void *user);
+  /* Files go to another album's folder, not their own album's new one: the old folder's
+   * cover isn't theirs to take along (carry_cover()). */
+  int no_carry;
 } edit_ops;
 
 /* Changes the rows and works out the plan. With no files to touch the edit is committed and
@@ -954,7 +958,7 @@ static void discard_copies(mc_library *lib, const plan *p) {
 }
 
 /* The swap, in the transaction plan_edit() left open. */
-static mc_status swap_and_commit(mc_library *lib, plan *p) {
+static mc_status swap_and_commit(mc_library *lib, plan *p, int carry) {
   mc_status st = swap_files(lib, p);
   if (st == ABANDONED) {
     mc_library_rollback(lib);
@@ -968,7 +972,7 @@ static mc_status swap_and_commit(mc_library *lib, plan *p) {
     discard_copies(lib, p);
     return st;
   }
-  if (finish_jobs(lib, p, 1)) mc_library_meta_set(lib, KEY_SWAP, NULL);
+  if (finish_jobs(lib, p, carry)) mc_library_meta_set(lib, KEY_SWAP, NULL);
   follow_folder_covers(lib, p);
   return MC_OK;
 }
@@ -1012,7 +1016,7 @@ static mc_status attempt_edit(mc_library *lib, const edit_ops *ops, void *user, 
     discard_copies(lib, &first);
     *again = 1;
   } else {
-    st = swap_and_commit(lib, &first);
+    st = swap_and_commit(lib, &first, !ops->no_carry);
   }
   plan_clear(&first);
   plan_clear(&second);
@@ -1187,11 +1191,99 @@ static mc_status delete_unused_artists(mc_library *lib, const uids *artists) {
   return st;
 }
 
+/* Whether artist_uid, picked from mc_artist_choices(), is what credit text names: an artist
+ * of that name, as mc_name_key() has names. */
+static int pick_applies(mc_library *lib, const char *artist_uid, const char *text) {
+  if (!artist_uid || !*artist_uid || !text || !*text) return 0;
+  sqlite3_stmt *stmt = prepare(lib, "SELECT 1 FROM artists WHERE uid = ?1 AND mc_name_key(name) = mc_name_key(?2)");
+  if (!stmt) return 0;
+  bind_str(stmt, 1, artist_uid);
+  bind_str(stmt, 2, text);
+  int yes = sqlite3_step(stmt) == SQLITE_ROW;
+  sqlite3_finalize(stmt);
+  return yes;
+}
+
+/* The artist_uid of album (is_album) or track uid now, or "". */
+static void owner_artist(mc_library *lib, int is_album, const char *uid, char out[MC_UID_STRLEN]) {
+  sqlite3_stmt *stmt = prepare(lib, is_album ? "SELECT artist_uid FROM albums WHERE uid = ?1"
+                                             : "SELECT artist_uid FROM tracks WHERE uid = ?1");
+  out[0] = '\0';
+  if (!stmt) return;
+  bind_str(stmt, 1, uid);
+  if (sqlite3_step(stmt) == SQLITE_ROW && sqlite3_column_text(stmt, 0))
+    snprintf(out, MC_UID_STRLEN, "%s", (const char *)sqlite3_column_text(stmt, 0));
+  sqlite3_finalize(stmt);
+}
+
+/* The album track uid is on now, or "". */
+static void owner_album(mc_library *lib, const char *uid, char out[MC_UID_STRLEN]) {
+  sqlite3_stmt *stmt = prepare(lib, "SELECT album_uid FROM tracks WHERE uid = ?1");
+  out[0] = '\0';
+  if (!stmt) return;
+  bind_str(stmt, 1, uid);
+  if (sqlite3_step(stmt) == SQLITE_ROW && sqlite3_column_text(stmt, 0))
+    snprintf(out, MC_UID_STRLEN, "%s", (const char *)sqlite3_column_text(stmt, 0));
+  sqlite3_finalize(stmt);
+}
+
+/* Whether a pick would change owner's credit: it applies, and isn't its artist already. */
+static int pick_changes(mc_library *lib, int is_album, const char *uid, const char *artist_uid, const char *text) {
+  if (!pick_applies(lib, artist_uid, text)) return 0;
+  char now[MC_UID_STRLEN];
+  owner_artist(lib, is_album, uid, now);
+  return strcmp(now, artist_uid) != 0;
+}
+
+/* Owner's credit is artist_uid alone, the very row picked rather than one found by name,
+ * credited as text says (its name, or as typed if that's spelled otherwise). Rows as an
+ * import writes them (write_credit() in import_db.c). */
+static mc_status bind_credit(mc_library *lib, int is_album, const char *owner, const char *artist_uid,
+                             const char *text) {
+  static const char *const album_sql[] = {
+    "UPDATE albums SET artist_uid = ?2, artist_credit = CASE WHEN ?3 = (SELECT name FROM artists"
+    " WHERE uid = ?2) THEN NULL ELSE ?3 END WHERE uid = ?1",
+    "INSERT INTO album_artists (uid, album_uid, artist_uid, position, joinphrase)"
+    " VALUES (mc_credit_uid(?1, 0), ?1, ?2, 0, '') ON CONFLICT (uid) DO UPDATE SET"
+    " album_uid = excluded.album_uid, artist_uid = excluded.artist_uid, position = 0, joinphrase = ''",
+    "DELETE FROM album_artists WHERE album_uid = ?1 AND position >= 1",
+  };
+  static const char *const track_sql[] = {
+    "UPDATE tracks SET artist_uid = ?2, artist_credit = CASE WHEN ?3 = (SELECT name FROM artists"
+    " WHERE uid = ?2) THEN NULL ELSE ?3 END WHERE uid = ?1",
+    "INSERT INTO track_artists (uid, track_uid, artist_uid, position, joinphrase)"
+    " VALUES (mc_credit_uid(?1, 0), ?1, ?2, 0, '') ON CONFLICT (uid) DO UPDATE SET"
+    " track_uid = excluded.track_uid, artist_uid = excluded.artist_uid, position = 0, joinphrase = ''",
+    "DELETE FROM track_artists WHERE track_uid = ?1 AND position >= 1",
+  };
+  const char *const *sql = is_album ? album_sql : track_sql;
+  mc_status st = MC_OK;
+  for (int i = 0; st == MC_OK && i < 3; i++) {
+    sqlite3_stmt *stmt = prepare(lib, sql[i]);
+    if (stmt) {
+      bind_str(stmt, 1, owner);
+      bind_str(stmt, 2, artist_uid);
+      bind_str(stmt, 3, text);
+    }
+    st = step_done(stmt);
+    if (st == MC_OK && i == 0 && sqlite3_changes(mc_library_db(lib)) != 1) st = MC_ERR_NOT_FOUND;
+  }
+  return st;
+}
+
+/* Owner's credit as text says, with artist_uid if it was picked for it. */
+static mc_status set_credit(mc_library *lib, int is_album, const char *owner, const char *text,
+                            const char *artist_uid) {
+  return pick_applies(lib, artist_uid, text) ? bind_credit(lib, is_album, owner, artist_uid, text)
+                                             : set_credit_text(lib, is_album, owner, text);
+}
+
 /* --- Albums --- */
 
 typedef struct album_row {
   char *title, *artist, *mb_albumid, *mb_releasegroupid;
   int year, original_year;
+  char artist_uid[MC_UID_STRLEN];
 } album_row;
 
 static void album_row_clear(album_row *a) {
@@ -1205,7 +1297,7 @@ static void album_row_clear(album_row *a) {
 static mc_status album_row_read(mc_library *lib, const char *uid, album_row *out) {
   memset(out, 0, sizeof *out);
   sqlite3_stmt *stmt = prepare(lib, "SELECT a.title, coalesce(a.artist_credit, ar.name), a.mb_albumid,"
-                                    " a.mb_releasegroupid, a.year, a.original_year"
+                                    " a.mb_releasegroupid, a.year, a.original_year, a.artist_uid"
                                     " FROM albums a LEFT JOIN artists ar ON ar.uid = a.artist_uid"
                                     " WHERE a.uid = ?1");
   if (!stmt) return MC_ERR_DB;
@@ -1218,6 +1310,8 @@ static mc_status album_row_read(mc_library *lib, const char *uid, album_row *out
     out->mb_releasegroupid = col_dup(stmt, 3);
     out->year = sqlite3_column_int(stmt, 4);
     out->original_year = sqlite3_column_int(stmt, 5);
+    const char *ar = (const char *)sqlite3_column_text(stmt, 6);
+    if (ar && strlen(ar) < MC_UID_STRLEN) strcpy(out->artist_uid, ar);
     st = out->title && out->artist && out->mb_albumid && out->mb_releasegroupid ? MC_OK : MC_ERR_NOMEM;
   }
   sqlite3_finalize(stmt);
@@ -1236,6 +1330,7 @@ mc_status mc_album_tags_get(mc_library *lib, const char *album_uid, mc_album_tag
   out->mb_albumid = a.mb_albumid;
   out->year = a.year;
   out->original_year = a.original_year;
+  memcpy(out->artist_uid, a.artist_uid, sizeof out->artist_uid);
   free(a.mb_releasegroupid);
   return MC_OK;
 }
@@ -1302,7 +1397,8 @@ static mc_status album_apply(mc_library *lib, void *user) {
   int original_year = t->original_year;
   if (rel && original_year == cur.original_year && rel->original_year) original_year = rel->original_year;
   const char *credit = or_empty(t->artist);
-  int credit_changed = strcmp(credit, cur.artist) != 0;
+  int picked = pick_changes(lib, 1, e->uid, t->artist_uid, credit);
+  int credit_changed = strcmp(credit, cur.artist) != 0 || picked;
 
   int rel_credit = rel && (rel->artist || rel->credit.count) && (!credit_changed || same(credit, rel->artist));
   if (st == MC_OK && rel_credit) {
@@ -1321,8 +1417,8 @@ static mc_status album_apply(mc_library *lib, void *user) {
         if (!uids_add(&tracks, (const char *)sqlite3_column_text(stmt, 0))) st = MC_ERR_NOMEM;
       sqlite3_finalize(stmt);
     }
-    if (st == MC_OK) st = set_credit_text(lib, 1, e->uid, credit);
-    for (int i = 0; st == MC_OK && i < tracks.count; i++) st = set_credit_text(lib, 0, tracks.items[i], credit);
+    if (st == MC_OK) st = set_credit(lib, 1, e->uid, credit, t->artist_uid);
+    for (int i = 0; st == MC_OK && i < tracks.count; i++) st = set_credit(lib, 0, tracks.items[i], credit, t->artist_uid);
   }
 
   if (st == MC_OK) {
@@ -1527,7 +1623,7 @@ mc_status mc_album_tags_set(mc_library *lib, const char *album_uid, const mc_alb
       st = match_album(lib, &cur, &e);
     }
   }
-  static const edit_ops ops = {album_scope, album_apply};
+  static const edit_ops ops = {album_scope, album_apply, 0};
   if (st == MC_OK) st = run_edit(lib, &ops, &e);
   if (st == MC_OK && e.rel) {
     mc_library *own = NULL;
@@ -1702,7 +1798,7 @@ static mc_status art_attempt(mc_library *lib, const char *album_uid, const mc_bu
     discard_copies(lib, &p);
     goto done;
   }
-  st = swap_and_commit(lib, &p);
+  st = swap_and_commit(lib, &p, 1);
   for (int i = 0; st == MC_OK && i < folders.count; i++) {
     char *dir = mc_library_abspath(lib, folders.items[i]);
     const char *slash = strrchr(p.jobs[i].dest, '/');
@@ -2071,7 +2167,7 @@ mc_status mc_artist_tags_set(mc_library *lib, const char *artist_uid, const mc_a
   if (st != MC_OK) return st;
   mc_artist_tags_clear(&cur);
   artist_edit e = {artist_uid, tags};
-  static const edit_ops ops = {artist_scope, artist_apply};
+  static const edit_ops ops = {artist_scope, artist_apply, 0};
   return run_edit(lib, &ops, &e);
 }
 
@@ -2162,7 +2258,7 @@ mc_status mc_artist_merge(mc_library *lib, const char *artist_uid, const char *o
   int swap = artist_has_id(lib, artist_uid) && !artist_has_id(lib, other_uid);
   snprintf(m.keep, sizeof m.keep, "%s", swap ? artist_uid : other_uid);
   snprintf(m.gone, sizeof m.gone, "%s", swap ? other_uid : artist_uid);
-  static const edit_ops ops = {merge_scope, merge_apply};
+  static const edit_ops ops = {merge_scope, merge_apply, 0};
   st = run_edit(lib, &ops, &m);
   mc_artist_tags_clear(&m.tags);
   return st;
@@ -2181,6 +2277,12 @@ static void track_row_clear(track_row *t) {
   t->album_uid = NULL;
 }
 
+static void copy_uid_col(sqlite3_stmt *stmt, int col, char out[MC_UID_STRLEN]) {
+  const char *v = (const char *)sqlite3_column_text(stmt, col);
+  if (v && strlen(v) < MC_UID_STRLEN) strcpy(out, v);
+  else out[0] = '\0';
+}
+
 /* The artist is "" when the track has none of its own, or says what its album does. */
 static mc_status track_row_read(mc_library *lib, const char *uid, track_row *out) {
   memset(out, 0, sizeof *out);
@@ -2188,7 +2290,9 @@ static mc_status track_row_read(mc_library *lib, const char *uid, track_row *out
                                     "  WHEN coalesce(t.artist_credit, ar.name)"
                                     "   IS coalesce(al.artist_credit, aar.name) THEN ''"
                                     "  ELSE coalesce(t.artist_credit, ar.name) END,"
-                                    " t.track_no, t.disc_no, coalesce(t.year, al.year), t.genre, t.album_uid"
+                                    " t.track_no, t.disc_no, coalesce(t.year, al.year), t.genre, t.album_uid,"
+                                    " al.title, coalesce(al.artist_credit, aar.name), t.artist_uid, al.artist_uid,"
+                                    " (SELECT count(*) FROM tracks st WHERE st.album_uid = t.album_uid)"
                                     " FROM tracks t LEFT JOIN artists ar ON ar.uid = t.artist_uid"
                                     " LEFT JOIN albums al ON al.uid = t.album_uid"
                                     " LEFT JOIN artists aar ON aar.uid = al.artist_uid WHERE t.uid = ?1");
@@ -2203,7 +2307,14 @@ static mc_status track_row_read(mc_library *lib, const char *uid, track_row *out
     out->tags.year = sqlite3_column_int(stmt, 4);
     out->tags.genre = col_dup(stmt, 5);
     out->album_uid = col_dup(stmt, 6);
-    st = out->tags.title && out->tags.artist && out->tags.genre && out->album_uid ? MC_OK : MC_ERR_NOMEM;
+    out->tags.album = col_dup(stmt, 7);
+    out->tags.album_artist = col_dup(stmt, 8);
+    copy_uid_col(stmt, 9, out->tags.artist_uid);
+    copy_uid_col(stmt, 10, out->tags.album_artist_uid);
+    copy_uid_col(stmt, 6, out->tags.album_uid);
+    out->tags.album_tracks = sqlite3_column_int(stmt, 11);
+    st = out->tags.title && out->tags.artist && out->tags.genre && out->album_uid && out->tags.album &&
+             out->tags.album_artist ? MC_OK : MC_ERR_NOMEM;
   }
   sqlite3_finalize(stmt);
   if (st != MC_OK) track_row_clear(out);
@@ -2226,12 +2337,21 @@ void mc_track_tags_clear(mc_track_tags *tags) {
   free(tags->title);
   free(tags->artist);
   free(tags->genre);
+  free(tags->album);
+  free(tags->album_artist);
   memset(tags, 0, sizeof *tags);
 }
+
+/* Where an edit puts tracks: an album picked (uid), or one by title and artist, found or made
+ * (mc_track_tags.album). */
+typedef struct album_target {
+  const char *uid, *title, *artist, *artist_uid;
+} album_target;
 
 typedef struct track_edit {
   const char *uid;
   const mc_track_tags *tags;
+  album_target to;
 } track_edit;
 
 mc_status mc_track_mix_get(mc_library *lib, const char *track_uid, mc_track_mix *out) {
@@ -2298,7 +2418,10 @@ static mc_status unfile_apply(mc_library *lib, void *user) {
 mc_status mc_mix_unfile(mc_library *lib, const char *album_uid) {
   mix_unfiling m = {"", album_uid};
   if (!mc_mix_album_of_track(lib, album_uid, m.track)) return MC_OK;
-  static const edit_ops ops = {unfile_scope, unfile_apply};
+  /* Its cover is the user's (mc_track_art_set()), which needs the album to stay. */
+  mc_album_flags flags;
+  if (mc_album_flags_get(lib, album_uid, &flags) == MC_OK && flags.art_chosen) return MC_OK;
+  static const edit_ops ops = {unfile_scope, unfile_apply, 0};
   return run_edit(lib, &ops, &m);
 }
 
@@ -2313,7 +2436,7 @@ mc_status mc_track_mix_set(mc_library *lib, const char *track_uid, int mix) {
   snprintf(album, sizeof album, "%s", t.album_uid);
   track_row_clear(&t);
   if (!*album) {
-    static const edit_ops ops = {mix_scope, mix_apply};
+    static const edit_ops ops = {mix_scope, mix_apply, 0};
     return mix ? run_edit(lib, &ops, (void *)track_uid) : MC_OK;
   }
   mc_album_flags flags;
@@ -2322,35 +2445,395 @@ mc_status mc_track_mix_set(mc_library *lib, const char *track_uid, int mix) {
   return mc_album_flags_set(lib, album, &flags);
 }
 
+/* --- Putting tracks on another album --- */
+
+enum { TARGET_STAY, TARGET_NONE, TARGET_FOUND, TARGET_MAKE };
+
+/* What to.title and to.artist come to for tracks, the first being first: whether they stay,
+ * leave their album, go to an album there is (*uid), or to one to make, credited *artist
+ * (malloc'd, for TARGET_MAKE only). The album found is the first track's own if it's one of
+ * those that fit, else the one with the most tracks. */
+static mc_status target_find(mc_library *lib, const album_target *to, const char *first, int *kind,
+                             char uid[MC_UID_STRLEN], char **artist) {
+  *kind = TARGET_STAY;
+  uid[0] = '\0';
+  if (artist) *artist = NULL;
+  if (to->uid && *to->uid) {
+    sqlite3_stmt *stmt = prepare(lib, "SELECT 1 FROM albums WHERE uid = ?1");
+    if (!stmt) return MC_ERR_DB;
+    bind_str(stmt, 1, to->uid);
+    int rc = sqlite3_step(stmt);
+    sqlite3_finalize(stmt);
+    if (rc != SQLITE_ROW) return rc == SQLITE_DONE ? MC_ERR_NOT_FOUND : MC_ERR_DB;
+    snprintf(uid, MC_UID_STRLEN, "%s", to->uid);
+    *kind = TARGET_FOUND;
+    return MC_OK;
+  }
+  if (!to->title) return MC_OK;
+  if (!*to->title) {
+    *kind = TARGET_NONE;
+    return MC_OK;
+  }
+  /* The album artist, or the first track's as it shows. */
+  char *credit = NULL;
+  if (to->artist && *to->artist) {
+    credit = mc_strdup(to->artist);
+  } else {
+    sqlite3_stmt *stmt = prepare(lib, "SELECT coalesce(t.artist_credit, ar.name, al.artist_credit, aar.name)"
+                                      " FROM tracks t LEFT JOIN artists ar ON ar.uid = t.artist_uid"
+                                      " LEFT JOIN albums al ON al.uid = t.album_uid"
+                                      " LEFT JOIN artists aar ON aar.uid = al.artist_uid WHERE t.uid = ?1");
+    if (!stmt) return MC_ERR_DB;
+    bind_str(stmt, 1, first);
+    int rc = sqlite3_step(stmt);
+    if (rc == SQLITE_ROW) credit = col_dup(stmt, 0);
+    sqlite3_finalize(stmt);
+    if (rc != SQLITE_ROW) return rc == SQLITE_DONE ? MC_ERR_NOT_FOUND : MC_ERR_DB;
+  }
+  if (!credit) return MC_ERR_NOMEM;
+  const char *picked = pick_applies(lib, to->artist_uid, credit) ? to->artist_uid : "";
+  sqlite3_stmt *stmt = prepare(lib, "SELECT a.uid FROM albums a LEFT JOIN artists ar ON ar.uid = a.artist_uid"
+                                    " WHERE a.title = ?1 COLLATE NOCASE AND CASE WHEN ?3 <> '' THEN a.artist_uid IS ?3"
+                                    "  ELSE coalesce(a.artist_credit, ar.name, '') = ?2 COLLATE NOCASE END"
+                                    " ORDER BY a.uid IS (SELECT album_uid FROM tracks WHERE uid = ?4) DESC,"
+                                    " (SELECT count(*) FROM tracks st WHERE st.album_uid = a.uid) DESC, a.uid LIMIT 1");
+  if (!stmt) {
+    free(credit);
+    return MC_ERR_DB;
+  }
+  bind_str(stmt, 1, to->title);
+  bind_str(stmt, 2, credit);
+  bind_str(stmt, 3, picked);
+  bind_str(stmt, 4, first);
+  int rc = sqlite3_step(stmt);
+  if (rc == SQLITE_ROW) copy_uid_col(stmt, 0, uid);
+  sqlite3_finalize(stmt);
+  if (rc != SQLITE_ROW && rc != SQLITE_DONE) {
+    free(credit);
+    return MC_ERR_DB;
+  }
+  *kind = rc == SQLITE_ROW ? TARGET_FOUND : TARGET_MAKE;
+  if (*kind == TARGET_MAKE && artist) *artist = credit;
+  else free(credit);
+  return MC_OK;
+}
+
+/* The albums tracks are on now, each once. */
+static mc_status source_albums(mc_library *lib, const uids *tracks, uids *out) {
+  mc_status st = MC_OK;
+  for (int i = 0; st == MC_OK && i < tracks->count; i++)
+    st = uids_query(lib, out, "SELECT album_uid FROM tracks WHERE uid = ?1 AND album_uid IS NOT NULL",
+                    tracks->items[i]);
+  return st;
+}
+
+/* The one album all of tracks came from and all it has, which a new title renames rather than
+ * leaving empty: into *uid, if there's such an album. */
+static int whole_album(mc_library *lib, const uids *tracks, char uid[MC_UID_STRLEN]) {
+  uids from = {0};
+  int yes = source_albums(lib, tracks, &from) == MC_OK && from.count == 1;
+  for (int i = 0; yes && i < tracks->count; i++) {
+    sqlite3_stmt *stmt = prepare(lib, "SELECT 1 FROM tracks WHERE uid = ?1 AND album_uid = ?2");
+    if (stmt) {
+      bind_str(stmt, 1, tracks->items[i]);
+      bind_str(stmt, 2, from.items[0]);
+    }
+    yes = stmt && sqlite3_step(stmt) == SQLITE_ROW;
+    sqlite3_finalize(stmt);
+  }
+  if (yes) {
+    sqlite3_stmt *stmt = prepare(lib, "SELECT count(*) FROM tracks WHERE album_uid = ?1");
+    if (stmt) bind_str(stmt, 1, from.items[0]);
+    yes = stmt && sqlite3_step(stmt) == SQLITE_ROW && sqlite3_column_int(stmt, 0) == tracks->count;
+    sqlite3_finalize(stmt);
+  }
+  if (yes) strcpy(uid, from.items[0]);
+  free(from.items);
+  return yes;
+}
+
+/* Whether putting tracks where to says takes any to another album's row, so the files go to a
+ * folder that isn't their own album's (edit_ops.no_carry). A rename doesn't. */
+static int moves_rows(mc_library *lib, const uids *tracks, const album_target *to) {
+  if (!tracks->count) return 0;
+  int kind;
+  char uid[MC_UID_STRLEN], whole[MC_UID_STRLEN];
+  if (target_find(lib, to, tracks->items[0], &kind, uid, NULL) != MC_OK || kind == TARGET_STAY) return 0;
+  if (kind == TARGET_MAKE) return !whole_album(lib, tracks, whole);
+  if (kind == TARGET_NONE) return 1;
+  for (int i = 0; i < tracks->count; i++) {
+    sqlite3_stmt *stmt = prepare(lib, "SELECT 1 FROM tracks WHERE uid = ?1 AND album_uid IS ?2");
+    if (stmt) {
+      bind_str(stmt, 1, tracks->items[i]);
+      bind_str(stmt, 2, uid);
+    }
+    int there = stmt && sqlite3_step(stmt) == SQLITE_ROW;
+    sqlite3_finalize(stmt);
+    if (!there) return 1;
+  }
+  return 0;
+}
+
+/* The tracks an edit putting tracks on another album changes: those, the albums they leave (a
+ * number's total is in every file) and the one they go to. */
+static mc_status move_scope(mc_library *lib, const uids *moving, const album_target *to, uids *tracks) {
+  mc_status st = MC_OK;
+  for (int i = 0; st == MC_OK && i < moving->count; i++)
+    st = uids_query(lib, tracks, "SELECT uid FROM tracks WHERE uid = ?1", moving->items[i]);
+  for (int i = 0; st == MC_OK && i < moving->count; i++)
+    st = uids_query(lib, tracks, "SELECT uid FROM tracks WHERE album_uid ="
+                                 " (SELECT album_uid FROM tracks WHERE uid = ?1)"
+                                 " ORDER BY coalesce(disc_no, 1), coalesce(track_no, 0), uid", moving->items[i]);
+  int kind;
+  char uid[MC_UID_STRLEN];
+  if (st == MC_OK && moving->count) st = target_find(lib, to, moving->items[0], &kind, uid, NULL);
+  if (st == MC_OK && moving->count && kind == TARGET_FOUND)
+    st = uids_query(lib, tracks, "SELECT uid FROM tracks WHERE album_uid = ?1"
+                                 " ORDER BY coalesce(disc_no, 1), coalesce(track_no, 0), uid", uid);
+  return st;
+}
+
+static mc_status run_sql_uid(mc_library *lib, const char *sql, const char *a, const char *b) {
+  sqlite3_stmt *stmt = prepare(lib, sql);
+  if (stmt) {
+    bind_str(stmt, 1, a);
+    if (b) bind_str(stmt, 2, b);
+  }
+  return step_done(stmt);
+}
+
+/* A track credited as its album is, leaving it for another album, is credited as that one is:
+ * its own credit goes (clear_track_credit()), its artists noted. One credited otherwise ("A
+ * feat. B" on an album of A's) keeps that. */
+static mc_status take_album_credit(mc_library *lib, const char *track, uids *artists) {
+  sqlite3_stmt *stmt = prepare(lib, "SELECT 1 FROM tracks t JOIN artists ar ON ar.uid = t.artist_uid"
+                                    " JOIN albums al ON al.uid = t.album_uid LEFT JOIN artists aar ON aar.uid = al.artist_uid"
+                                    " WHERE t.uid = ?1 AND coalesce(t.artist_credit, ar.name) IS coalesce(al.artist_credit, aar.name)");
+  if (!stmt) return MC_ERR_DB;
+  bind_str(stmt, 1, track);
+  int rc = sqlite3_step(stmt);
+  sqlite3_finalize(stmt);
+  if (rc == SQLITE_DONE) return MC_OK;
+  if (rc != SQLITE_ROW) return MC_ERR_DB;
+  mc_status st = note_track_artists(lib, track, artists);
+  return st == MC_OK ? clear_track_credit(lib, track) : st;
+}
+
+/* The release's ids, which a hand edit of what identifies it makes untrue: of album uid's row
+ * and its tracks, or of track uid alone (is_album 0). The recordings stay theirs. */
+static mc_status drop_release_ids(mc_library *lib, int is_album, const char *uid) {
+  mc_status st = MC_OK;
+  if (is_album) st = run_sql_uid(lib, "UPDATE albums SET mb_albumid = NULL, mb_releasegroupid = NULL WHERE uid = ?1"
+                                      " AND (mb_albumid IS NOT NULL OR mb_releasegroupid IS NOT NULL)", uid, NULL);
+  if (st == MC_OK)
+    st = run_sql_uid(lib, is_album ? "UPDATE tracks SET mb_albumid = NULL, mb_releasetrackid = NULL WHERE album_uid = ?1"
+                                     " AND (mb_albumid IS NOT NULL OR mb_releasetrackid IS NOT NULL)"
+                                   : "UPDATE tracks SET mb_albumid = NULL, mb_releasetrackid = NULL WHERE uid = ?1"
+                                     " AND (mb_albumid IS NOT NULL OR mb_releasetrackid IS NOT NULL)", uid, NULL);
+  return st;
+}
+
+/* A track with no credit of its own shows its album's: before it leaves for no album at all it
+ * takes a copy, as it needs an artist of its own then. */
+static mc_status keep_album_credit(mc_library *lib, const char *track) {
+  static const char *const steps[] = {
+    "DELETE FROM track_artists WHERE track_uid = ?1 AND (SELECT artist_uid FROM tracks WHERE uid = ?1) IS NULL"
+    " AND (SELECT al.artist_uid FROM tracks t JOIN albums al ON al.uid = t.album_uid WHERE t.uid = ?1) IS NOT NULL",
+    "INSERT INTO track_artists (uid, track_uid, artist_uid, position, joinphrase)"
+    " SELECT mc_credit_uid(t.uid, c.position), t.uid, c.artist_uid, c.position, c.joinphrase"
+    " FROM tracks t JOIN album_artists c ON c.album_uid = t.album_uid"
+    " WHERE t.uid = ?1 AND t.artist_uid IS NULL",
+    "UPDATE tracks AS t SET artist_uid = al.artist_uid, artist_credit = al.artist_credit"
+    " FROM albums al WHERE t.uid = ?1 AND t.artist_uid IS NULL AND al.uid = t.album_uid",
+  };
+  mc_status st = MC_OK;
+  for (size_t i = 0; st == MC_OK && i < sizeof steps / sizeof steps[0]; i++)
+    st = run_sql_uid(lib, steps[i], track, NULL);
+  return st;
+}
+
+/* Deletes album uid if it has no tracks left, as a delete does (delete_rows() in delete.c),
+ * having noted its artists for delete_unused_artists(). */
+static mc_status drop_if_empty(mc_library *lib, const char *uid, uids *artists) {
+  sqlite3_stmt *stmt = prepare(lib, "SELECT 1 FROM tracks WHERE album_uid = ?1");
+  if (!stmt) return MC_ERR_DB;
+  bind_str(stmt, 1, uid);
+  int rc = sqlite3_step(stmt);
+  sqlite3_finalize(stmt);
+  if (rc == SQLITE_ROW) return MC_OK;
+  if (rc != SQLITE_DONE) return MC_ERR_DB;
+  mc_status st = note_album_artists(lib, uid, artists);
+  static const char *const gone[] = {
+    "DELETE FROM album_group_entries WHERE album_uid = ?1",
+    "DELETE FROM album_artists WHERE album_uid = ?1",
+    "DELETE FROM albums WHERE uid = ?1",
+  };
+  for (size_t i = 0; st == MC_OK && i < sizeof gone / sizeof gone[0]; i++) st = run_sql_uid(lib, gone[i], uid, NULL);
+  return st;
+}
+
+/* Puts moving where to says, inside the edit's transaction. The album they end up on is
+ * *dest ("" for none) if dest isn't NULL. Artists left with nothing are noted. */
+static mc_status move_apply(mc_library *lib, const uids *moving, const album_target *to, uids *artists,
+                            char *dest) {
+  if (dest) dest[0] = '\0';
+  if (!moving->count) return MC_OK;
+  int kind;
+  char uid[MC_UID_STRLEN];
+  char *credit = NULL;
+  mc_status st = target_find(lib, to, moving->items[0], &kind, uid, &credit);
+  if (st != MC_OK || kind == TARGET_STAY) {
+    if (st == MC_OK && dest) owner_album(lib, moving->items[0], dest);
+    return st;
+  }
+  if (kind == TARGET_MAKE && whole_album(lib, moving, uid)) {
+    /* All an album has: it's renamed, keeping its cover and flags but not its release, which
+     * the hand edit has made another. */
+    album_row cur;
+    if ((st = album_row_read(lib, uid, &cur)) == MC_OK) {
+      if (strcmp(cur.artist, credit) || pick_changes(lib, 1, uid, to->artist_uid, credit)) {
+        if ((st = note_album_artists(lib, uid, artists)) == MC_OK) st = set_credit(lib, 1, uid, credit, to->artist_uid);
+      }
+      if (st == MC_OK) st = run_sql_uid(lib, "UPDATE albums SET title = ?2 WHERE uid = ?1", uid, to->title);
+      if (st == MC_OK) st = drop_release_ids(lib, 1, uid);
+      album_row_clear(&cur);
+    }
+    free(credit);
+    if (st == MC_OK && dest) strcpy(dest, uid);
+    return st;
+  }
+  if (kind == TARGET_MAKE) {
+    if ((st = mc_uid_new(uid)) == MC_OK) {
+      sqlite3_stmt *stmt = prepare(lib, "INSERT INTO albums (uid, title, year) SELECT ?1, ?2,"
+                                        " coalesce(t.year, al.year) FROM tracks t"
+                                        " LEFT JOIN albums al ON al.uid = t.album_uid WHERE t.uid = ?3");
+      if (stmt) {
+        bind_str(stmt, 1, uid);
+        bind_str(stmt, 2, to->title);
+        bind_str(stmt, 3, moving->items[0]);
+      }
+      st = step_done(stmt);
+    }
+    if (st == MC_OK) st = set_credit(lib, 1, uid, credit, to->artist_uid);
+  }
+  free(credit);
+  uids from = {0};
+  if (st == MC_OK) st = source_albums(lib, moving, &from);
+  const char *into = kind == TARGET_NONE ? NULL : uid;
+  for (int i = 0; st == MC_OK && i < moving->count; i++) {
+    const char *t = moving->items[i];
+    sqlite3_stmt *stmt = prepare(lib, "SELECT 1 FROM tracks WHERE uid = ?1 AND album_uid IS ?2");
+    if (stmt) {
+      bind_str(stmt, 1, t);
+      bind_str(stmt, 2, into);
+    }
+    int there = stmt && sqlite3_step(stmt) == SQLITE_ROW;
+    sqlite3_finalize(stmt);
+    if (there) continue;
+    st = into ? take_album_credit(lib, t, artists) : keep_album_credit(lib, t);
+    if (st == MC_OK) st = drop_release_ids(lib, 0, t); /* it's on another release, or none */
+    if (st != MC_OK) break;
+    stmt = prepare(lib, "UPDATE tracks SET album_uid = ?2 WHERE uid = ?1");
+    if (stmt) {
+      bind_str(stmt, 1, t);
+      bind_str(stmt, 2, into);
+    }
+    st = step_done(stmt);
+  }
+  /* A disc past the album's last: it has more, which its file names say. */
+  if (st == MC_OK && into)
+    st = run_sql_uid(lib, "UPDATE albums SET disc_total = (SELECT max(disc_no) FROM tracks WHERE album_uid = ?1)"
+                          " WHERE uid = ?1 AND coalesce(disc_total, 1) <"
+                          " (SELECT coalesce(max(disc_no), 1) FROM tracks WHERE album_uid = ?1)", into, NULL);
+  for (int i = 0; st == MC_OK && i < from.count; i++)
+    if (!into || strcmp(from.items[i], into)) st = drop_if_empty(lib, from.items[i], artists);
+  free(from.items);
+  if (st == MC_OK && dest && into) strcpy(dest, into);
+  return st;
+}
+
+typedef struct tracks_move {
+  uids tracks;
+  album_target to;
+} tracks_move;
+
+static mc_status tracks_move_scope(mc_library *lib, void *user, uids *tracks) {
+  const tracks_move *m = user;
+  return move_scope(lib, &m->tracks, &m->to, tracks);
+}
+
+static mc_status tracks_move_apply(mc_library *lib, void *user) {
+  const tracks_move *m = user;
+  uids artists = {0};
+  mc_status st = move_apply(lib, &m->tracks, &m->to, &artists, NULL);
+  if (st == MC_OK) st = delete_unused_artists(lib, &artists);
+  free(artists.items);
+  return st;
+}
+
+mc_status mc_tracks_album_set(mc_library *lib, const char *const *track_uids, int count, const char *album_uid,
+                              const char *album, const char *album_artist, const char *album_artist_uid) {
+  if (!lib || count < 0 || (count && !track_uids)) return MC_ERR_INVALID_ARG;
+  tracks_move m = {{0}, {album_uid, album, album_artist, album_artist_uid}};
+  mc_status st = MC_OK;
+  for (int i = 0; st == MC_OK && i < count; i++) {
+    sqlite3_stmt *stmt = prepare(lib, "SELECT 1 FROM tracks WHERE uid = ?1");
+    if (!stmt) {
+      st = MC_ERR_DB;
+      break;
+    }
+    bind_str(stmt, 1, track_uids[i]);
+    if (sqlite3_step(stmt) != SQLITE_ROW) st = MC_ERR_NOT_FOUND;
+    sqlite3_finalize(stmt);
+    if (st == MC_OK && !uids_add(&m.tracks, track_uids[i])) st = MC_ERR_NOMEM;
+  }
+  if (st == MC_OK && m.tracks.count) {
+    int kind;
+    char uid[MC_UID_STRLEN];
+    st = target_find(lib, &m.to, m.tracks.items[0], &kind, uid, NULL); /* a gone album_uid says so now */
+    if (st == MC_OK) {
+      edit_ops ops = {tracks_move_scope, tracks_move_apply, moves_rows(lib, &m.tracks, &m.to)};
+      st = run_edit(lib, &ops, &m);
+    }
+  }
+  free(m.tracks.items);
+  return st;
+}
+
 /* The whole album: a number changes the track totals in its other files, and a disc may make
  * the album one of several, which all its file names show. */
 static mc_status track_scope(mc_library *lib, void *user, uids *tracks) {
   const track_edit *e = user;
-  mc_status st = uids_query(lib, tracks, "SELECT uid FROM tracks WHERE uid = ?1", e->uid);
-  if (st != MC_OK) return st;
-  return uids_query(lib, tracks, "SELECT uid FROM tracks WHERE album_uid ="
-                                 " (SELECT album_uid FROM tracks WHERE uid = ?1)"
-                                 " ORDER BY coalesce(disc_no, 1), coalesce(track_no, 0), uid", e->uid);
+  uids one = {0};
+  mc_status st = uids_add(&one, e->uid) ? move_scope(lib, &one, &e->to, tracks) : MC_ERR_NOMEM;
+  free(one.items);
+  return st;
 }
 
-static mc_status track_apply(mc_library *lib, void *user) {
-  const track_edit *e = user;
-  const mc_track_tags *t = e->tags;
+/* Track uid's tags as t has them, after putting it where to says; artists left with nothing are
+ * noted in artists. */
+static mc_status track_apply_one(mc_library *lib, const char *uid, const mc_track_tags *t, const album_target *to,
+                                 uids *artists) {
   track_row cur;
-  mc_status st = track_row_read(lib, e->uid, &cur);
+  mc_status st = track_row_read(lib, uid, &cur);
   if (st != MC_OK) return st;
-  uids artists = {0};
+  uids one = {0};
+  /* The album first: a track that moves takes its new album's credit, or for none keeps the one
+   * it showed, which the artist below is then measured against. */
+  char album[MC_UID_STRLEN];
+  if (!uids_add(&one, uid)) st = MC_ERR_NOMEM;
+  if (st == MC_OK) st = move_apply(lib, &one, to, artists, album);
+  free(one.items);
   const char *credit = or_empty(t->artist);
-  if (strcmp(credit, cur.tags.artist)) {
-    if ((st = note_track_artists(lib, e->uid, &artists)) == MC_OK)
-      st = *credit || !*cur.album_uid ? set_credit_text(lib, 0, e->uid, credit)
-                                      : clear_track_credit(lib, e->uid);
+  if (st == MC_OK && (strcmp(credit, cur.tags.artist) || pick_changes(lib, 0, uid, t->artist_uid, credit))) {
+    if ((st = note_track_artists(lib, uid, artists)) == MC_OK)
+      st = *credit || !*album ? set_credit(lib, 0, uid, credit, t->artist_uid) : clear_track_credit(lib, uid);
   }
   if (st == MC_OK) {
     sqlite3_stmt *stmt = prepare(lib, "UPDATE tracks SET title = ?2, track_no = ?3, disc_no = ?4, genre = ?5"
                                       " WHERE uid = ?1");
     if (stmt) {
-      bind_str(stmt, 1, e->uid);
+      bind_str(stmt, 1, uid);
       bind_str(stmt, 2, t->title && *t->title ? t->title : "Untitled");
       bind_num(stmt, 3, t->track_no);
       bind_num(stmt, 4, t->disc_no);
@@ -2362,30 +2845,35 @@ static mc_status track_apply(mc_library *lib, void *user) {
   if (st == MC_OK && t->year != cur.tags.year) {
     sqlite3_stmt *stmt = prepare(lib, "UPDATE tracks SET year = ?2 WHERE uid = ?1");
     if (stmt) {
-      bind_str(stmt, 1, e->uid);
+      bind_str(stmt, 1, uid);
       bind_num(stmt, 2, t->year);
     }
     st = step_done(stmt);
+    /* A single's album is its release, whose year it is too. */
+    if (st == MC_OK && *album)
+      st = run_sql_uid(lib, "UPDATE albums SET year = (SELECT year FROM tracks WHERE uid = ?2) WHERE uid = ?1"
+                            " AND (SELECT count(*) FROM tracks WHERE album_uid = ?1) = 1", album, uid);
   }
   /* A disc past the album's last: it has one more, and its file names say so. */
-  if (st == MC_OK && *cur.album_uid && t->disc_no > 1) {
+  if (st == MC_OK && *album && t->disc_no > 1) {
     sqlite3_stmt *stmt = prepare(lib, "UPDATE albums SET disc_total = ?2 WHERE uid = ?1"
                                       " AND coalesce(disc_total, 1) < ?2");
     if (stmt) {
-      bind_str(stmt, 1, cur.album_uid);
+      bind_str(stmt, 1, album);
       sqlite3_bind_int(stmt, 2, t->disc_no);
     }
     st = step_done(stmt);
     /* Tracks with no number are on the first, and their names and tags say so now. */
     if (st == MC_OK) {
       stmt = prepare(lib, "UPDATE tracks SET disc_no = 1 WHERE album_uid = ?1 AND disc_no IS NULL");
-      if (stmt) bind_str(stmt, 1, cur.album_uid);
+      if (stmt) bind_str(stmt, 1, album);
       st = step_done(stmt);
     }
   }
   /* And the last track gone from its last disc: it has fewer, down to the last with a track. A
    * release's total above the discs that are here isn't touched, as the edit didn't empty it. */
-  if (st == MC_OK && *cur.album_uid && cur.tags.disc_no > 1 && t->disc_no < cur.tags.disc_no) {
+  if (st == MC_OK && *cur.album_uid && !strcmp(album, cur.album_uid) && cur.tags.disc_no > 1 &&
+      t->disc_no < cur.tags.disc_no) {
     sqlite3_stmt *stmt = prepare(lib, "UPDATE albums SET disc_total ="
                                       " (SELECT max(1, coalesce(max(disc_no), 1)) FROM tracks WHERE album_uid = ?1)"
                                       " WHERE uid = ?1 AND disc_total = ?2 AND NOT EXISTS"
@@ -2396,9 +2884,16 @@ static mc_status track_apply(mc_library *lib, void *user) {
     }
     st = step_done(stmt);
   }
+  track_row_clear(&cur);
+  return st;
+}
+
+static mc_status track_apply(mc_library *lib, void *user) {
+  const track_edit *e = user;
+  uids artists = {0};
+  mc_status st = track_apply_one(lib, e->uid, e->tags, &e->to, &artists);
   if (st == MC_OK) st = delete_unused_artists(lib, &artists);
   free(artists.items);
-  track_row_clear(&cur);
   return st;
 }
 
@@ -2407,10 +2902,302 @@ mc_status mc_track_tags_set(mc_library *lib, const char *track_uid, const mc_tra
   track_row cur;
   mc_status st = track_row_read(lib, track_uid, &cur);
   if (st != MC_OK) return st;
+  track_edit e = {track_uid, tags, {tags->album_uid, tags->album, tags->album_artist, tags->album_artist_uid}};
+  /* The album the track is on, picked again, is where it stays. */
+  if (*tags->album_uid && !strcmp(tags->album_uid, cur.album_uid)) e.to.uid = NULL, e.to.title = NULL;
   track_row_clear(&cur);
-  track_edit e = {track_uid, tags};
-  static const edit_ops ops = {track_scope, track_apply};
+  int kind;
+  char uid[MC_UID_STRLEN];
+  if ((st = target_find(lib, &e.to, track_uid, &kind, uid, NULL)) != MC_OK) return st;
+  uids one = {0};
+  if (!uids_add(&one, track_uid)) return MC_ERR_NOMEM;
+  edit_ops ops = {track_scope, track_apply, moves_rows(lib, &one, &e.to)};
+  free(one.items);
   return run_edit(lib, &ops, &e);
+}
+
+/* --- Several tracks at once --- */
+
+/* Whether a and b say the same for the fields of mask (MC_TRACK_*). */
+static unsigned tags_differ(const mc_track_tags *a, const mc_track_tags *b) {
+  unsigned d = 0;
+  if (!same(a->title, b->title)) d |= MC_TRACK_TITLE;
+  if (!same(a->artist, b->artist) || strcmp(a->artist_uid, b->artist_uid)) d |= MC_TRACK_ARTIST;
+  if (a->track_no != b->track_no) d |= MC_TRACK_NUMBER;
+  if (a->disc_no != b->disc_no) d |= MC_TRACK_DISC;
+  if (a->year != b->year) d |= MC_TRACK_YEAR;
+  if (!same(a->genre, b->genre)) d |= MC_TRACK_GENRE;
+  if (strcmp(a->album_uid, b->album_uid)) d |= MC_TRACK_ALBUM;
+  return d;
+}
+
+mc_status mc_tracks_tags_get(mc_library *lib, const char *const *track_uids, int count, mc_track_tags *out,
+                             unsigned *mixed) {
+  if (!lib || !track_uids || count < 1 || !out || !mixed) return MC_ERR_INVALID_ARG;
+  memset(out, 0, sizeof *out);
+  *mixed = 0;
+  mc_status st = mc_track_tags_get(lib, track_uids[0], out);
+  for (int i = 1; st == MC_OK && i < count; i++) {
+    mc_track_tags other;
+    if ((st = mc_track_tags_get(lib, track_uids[i], &other)) != MC_OK) break;
+    *mixed |= tags_differ(out, &other);
+    mc_track_tags_clear(&other);
+  }
+  if (st != MC_OK) mc_track_tags_clear(out);
+  return st;
+}
+
+typedef struct tracks_edit {
+  uids tracks;
+  const mc_track_tags *tags;
+  unsigned fields;
+  album_target to;
+} tracks_edit;
+
+static mc_status tracks_edit_scope(mc_library *lib, void *user, uids *tracks) {
+  const tracks_edit *e = user;
+  return move_scope(lib, &e->tracks, &e->to, tracks);
+}
+
+/* All of them onto their album at once, so one made is made once; then each track's own tags,
+ * those not in fields as it has them. */
+static mc_status tracks_edit_apply(mc_library *lib, void *user) {
+  const tracks_edit *e = user;
+  const mc_track_tags *t = e->tags;
+  uids artists = {0};
+  mc_status st = move_apply(lib, &e->tracks, &e->to, &artists, NULL);
+  static const album_target stay = {NULL, NULL, NULL, NULL};
+  for (int i = 0; st == MC_OK && i < e->tracks.count; i++) {
+    track_row cur;
+    if ((st = track_row_read(lib, e->tracks.items[i], &cur)) != MC_OK) break;
+    mc_track_tags m = cur.tags;
+    if (e->fields & MC_TRACK_TITLE) m.title = t->title;
+    if (e->fields & MC_TRACK_ARTIST) {
+      m.artist = t->artist;
+      memcpy(m.artist_uid, t->artist_uid, sizeof m.artist_uid);
+    }
+    if (e->fields & MC_TRACK_NUMBER) m.track_no = t->track_no;
+    if (e->fields & MC_TRACK_DISC) m.disc_no = t->disc_no;
+    if (e->fields & MC_TRACK_YEAR) m.year = t->year;
+    if (e->fields & MC_TRACK_GENRE) m.genre = t->genre;
+    st = track_apply_one(lib, e->tracks.items[i], &m, &stay, &artists);
+    track_row_clear(&cur);
+  }
+  if (st == MC_OK) st = delete_unused_artists(lib, &artists);
+  free(artists.items);
+  return st;
+}
+
+mc_status mc_tracks_tags_set(mc_library *lib, const char *const *track_uids, int count, const mc_track_tags *tags,
+                             unsigned fields) {
+  if (!lib || count < 0 || (count && !track_uids) || !tags) return MC_ERR_INVALID_ARG;
+  tracks_edit e = {{0}, tags, fields, {NULL, NULL, NULL, NULL}};
+  if (fields & MC_TRACK_ALBUM) e.to = (album_target){tags->album_uid, tags->album, tags->album_artist, tags->album_artist_uid};
+  mc_status st = MC_OK;
+  for (int i = 0; st == MC_OK && i < count; i++) {
+    sqlite3_stmt *stmt = prepare(lib, "SELECT 1 FROM tracks WHERE uid = ?1");
+    if (!stmt) {
+      st = MC_ERR_DB;
+      break;
+    }
+    bind_str(stmt, 1, track_uids[i]);
+    if (sqlite3_step(stmt) != SQLITE_ROW) st = MC_ERR_NOT_FOUND;
+    sqlite3_finalize(stmt);
+    if (st == MC_OK && !uids_add(&e.tracks, track_uids[i])) st = MC_ERR_NOMEM;
+  }
+  if (st == MC_OK && e.tracks.count) {
+    int kind;
+    char uid[MC_UID_STRLEN];
+    st = target_find(lib, &e.to, e.tracks.items[0], &kind, uid, NULL);
+    if (st == MC_OK) {
+      edit_ops ops = {tracks_edit_scope, tracks_edit_apply, moves_rows(lib, &e.tracks, &e.to)};
+      st = run_edit(lib, &ops, &e);
+    }
+  }
+  free(e.tracks.items);
+  return st;
+}
+
+/* --- Choosing an album or an artist --- */
+
+/* How well a name's key k holds query key ?1: 0 the whole of it, 1 its start, 2 elsewhere. */
+#define CHOICE_RANK(k) "CASE WHEN " k " = ?1 THEN 0 WHEN substr(" k ", 1, length(?1)) = ?1 THEN 1 ELSE 2 END"
+#define CHOICE_WORDS 8 /* words of a query matched one by one against title and artist, ?3 on */
+
+/* sql has %s for the condition each word ?3, ?4... adds on albums (title key k, artist key ak). */
+static mc_status choices_run(mc_library *lib, const char *sql, const char *query, int limit, int albums,
+                             mc_edit_choices **out) {
+  if (!lib || !out) return MC_ERR_INVALID_ARG;
+  *out = calloc(1, sizeof **out);
+  if (!*out) return MC_ERR_NOMEM;
+  char *key = query ? mc_name_key(query) : NULL;
+  if (!key) return MC_OK;
+  /* The words, each then needing to be in the title or the artist. */
+  char *words[CHOICE_WORDS];
+  int n = 0;
+  char *copy = mc_strdup(key);
+  for (char *w = copy ? strtok(copy, " ") : NULL; w && n < CHOICE_WORDS; w = strtok(NULL, " ")) words[n++] = w;
+  char cond[CHOICE_WORDS * 48 + 1] = "";
+  for (int i = 0; albums && i < n; i++) {
+    size_t len = strlen(cond);
+    snprintf(cond + len, sizeof cond - len, " AND instr(a.k || ' ' || a.ak, ?%d) > 0", i + 3);
+  }
+  size_t len = strlen(sql) + strlen(cond) + 1;
+  char *text = malloc(len);
+  if (text) snprintf(text, len, sql, cond);
+  sqlite3_stmt *stmt = text ? prepare(lib, text) : NULL;
+  free(text);
+  if (!stmt || !copy) {
+    sqlite3_finalize(stmt);
+    free(copy);
+    free(key);
+    return stmt ? MC_ERR_NOMEM : MC_ERR_DB;
+  }
+  sqlite3_bind_text(stmt, 1, key, -1, SQLITE_TRANSIENT);
+  sqlite3_bind_int(stmt, 2, limit > 0 ? limit : -1);
+  for (int i = 0; albums && i < n; i++) sqlite3_bind_text(stmt, i + 3, words[i], -1, SQLITE_TRANSIENT);
+  free(copy);
+  free(key);
+  mc_status st = MC_OK;
+  int rc = SQLITE_DONE, cap = 0;
+  while (st == MC_OK && (rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+    mc_edit_choices *l = *out;
+    if (l->count == cap) {
+      int grown = cap ? cap * 2 : 16;
+      mc_edit_choice *more = realloc(l->items, (size_t)grown * sizeof *more);
+      if (!more) {
+        st = MC_ERR_NOMEM;
+        break;
+      }
+      l->items = more;
+      cap = grown;
+    }
+    mc_edit_choice *c = &l->items[l->count++];
+    memset(c, 0, sizeof *c);
+    copy_uid_col(stmt, 0, c->uid);
+    c->name = col_dup(stmt, 1);
+    if (!c->name) st = MC_ERR_NOMEM;
+    if (albums) {
+      if (sqlite3_column_text(stmt, 2) && !(c->artist = col_dup(stmt, 2))) st = MC_ERR_NOMEM;
+      c->year = sqlite3_column_int(stmt, 3);
+      c->track_count = sqlite3_column_int(stmt, 4);
+      c->is_single = sqlite3_column_int(stmt, 5);
+      const char *file = (const char *)sqlite3_column_text(stmt, 6);
+      if (file && (c->cover_dir = mc_library_abspath(lib, file))) {
+        char *sep = strrchr(c->cover_dir, MC_PATH_SEP);
+        if (sep) *sep = '\0';
+      }
+    } else {
+      c->track_count = sqlite3_column_int(stmt, 2);
+      c->album_count = sqlite3_column_int(stmt, 3);
+    }
+  }
+  if (st == MC_OK && rc != SQLITE_DONE) st = MC_ERR_DB;
+  sqlite3_finalize(stmt);
+  if (st != MC_OK) {
+    mc_edit_choices_free(*out);
+    *out = NULL;
+  }
+  return st;
+}
+
+mc_status mc_album_choices(mc_library *lib, const char *query, int limit, mc_edit_choices **out) {
+  /* ALBUM_IS_SINGLE and ALBUM_COLS' folder, of a with the keys of its title (k) and artist
+   * (ak): the whole query in the title, or each word in one or the other. */
+  static const char sql[] =
+    "SELECT a.uid, a.title, a.credit, a.year,"
+    " (SELECT count(*) FROM tracks st WHERE st.album_uid = a.uid), " ALBUM_IS_SINGLE ","
+    " CASE WHEN a.art_hash IS NOT NULL THEN (SELECT f.path FROM tracks t JOIN files f ON f.track_uid = t.uid"
+    "  WHERE t.album_uid = a.uid LIMIT 1) END"
+    " FROM (SELECT al.*, coalesce(al.artist_credit, ar.name) AS credit, mc_name_key(al.title) AS k,"
+    "  coalesce(mc_name_key(coalesce(al.artist_credit, ar.name)), '') AS ak,"
+    "  coalesce(ar.sort_name, ar.name) AS artist_sort"
+    "  FROM albums al LEFT JOIN artists ar ON ar.uid = al.artist_uid) a"
+    " WHERE instr(a.k, ?1) > 0 OR (1%s)"
+    " ORDER BY CASE WHEN instr(a.k, ?1) > 0 THEN " CHOICE_RANK("a.k") " ELSE 3 END,"
+    " a.title COLLATE NOCASE, a.artist_sort COLLATE NOCASE, a.year, a.uid LIMIT ?2";
+  return choices_run(lib, sql, query, limit, 1, out);
+}
+
+mc_status mc_artist_choices(mc_library *lib, const char *query, int limit, mc_edit_choices **out) {
+  static const char sql[] =
+    "SELECT ar.uid, ar.name,"
+    " (SELECT count(*) FROM tracks t WHERE t.artist_uid = ar.uid OR EXISTS (SELECT 1 FROM track_artists c"
+    "  WHERE c.track_uid = t.uid AND c.artist_uid = ar.uid)),"
+    " (SELECT count(*) FROM albums al WHERE al.artist_uid = ar.uid OR EXISTS (SELECT 1 FROM album_artists c"
+    "  WHERE c.album_uid = al.uid AND c.artist_uid = ar.uid))"
+    " FROM (SELECT *, mc_name_key(name) AS k FROM artists) ar WHERE instr(ar.k, ?1) > 0%s"
+    " ORDER BY " CHOICE_RANK("ar.k") ", coalesce(ar.sort_name, ar.name) COLLATE NOCASE, ar.uid LIMIT ?2";
+  return choices_run(lib, sql, query, limit, 0, out);
+}
+
+void mc_edit_choices_free(mc_edit_choices *choices) {
+  if (!choices) return;
+  for (int i = 0; i < choices->count; i++) {
+    free(choices->items[i].name);
+    free(choices->items[i].artist);
+    free(choices->items[i].cover_dir);
+  }
+  free(choices->items);
+  free(choices);
+}
+
+/* --- A single's cover --- */
+
+static mc_status track_has_file(mc_library *lib, const char *track_uid, char album[MC_UID_STRLEN]) {
+  sqlite3_stmt *stmt = prepare(lib, "SELECT album_uid FROM tracks WHERE uid = ?1");
+  if (!stmt) return MC_ERR_DB;
+  bind_str(stmt, 1, track_uid);
+  int rc = sqlite3_step(stmt);
+  if (rc == SQLITE_ROW) copy_uid_col(stmt, 0, album);
+  sqlite3_finalize(stmt);
+  if (rc != SQLITE_ROW) return rc == SQLITE_DONE ? MC_ERR_NOT_FOUND : MC_ERR_DB;
+  if (*album) return MC_OK;
+  if (!(stmt = prepare(lib, "SELECT 1 FROM files WHERE track_uid = ?1"))) return MC_ERR_DB;
+  bind_str(stmt, 1, track_uid);
+  rc = sqlite3_step(stmt);
+  sqlite3_finalize(stmt);
+  return rc == SQLITE_ROW ? MC_OK : rc == SQLITE_DONE ? MC_ERR_NOT_FOUND : MC_ERR_DB;
+}
+
+mc_status mc_track_art_get(mc_library *lib, const char *track_uid, char **path) {
+  if (!lib || !track_uid || !path) return MC_ERR_INVALID_ARG;
+  *path = NULL;
+  char album[MC_UID_STRLEN] = "";
+  mc_status st = track_has_file(lib, track_uid, album);
+  if (st != MC_OK || !*album) return st;
+  return mc_album_art_get(lib, album, path);
+}
+
+static mc_status release_apply(mc_library *lib, void *user) {
+  return mc_mix_file_tracks(lib, "t.uid = ?1", user);
+}
+
+/* The album holding track_uid's cover, filing a track with none on one as a mix is filed. */
+static mc_status track_release(mc_library *lib, const char *track_uid, char album[MC_UID_STRLEN]) {
+  album[0] = '\0';
+  mc_status st = track_has_file(lib, track_uid, album);
+  if (st != MC_OK || *album) return st;
+  static const edit_ops ops = {mix_scope, release_apply, 0};
+  if ((st = run_edit(lib, &ops, (void *)track_uid)) != MC_OK) return st;
+  owner_album(lib, track_uid, album);
+  return *album ? MC_OK : MC_ERR_DB;
+}
+
+mc_status mc_track_art_set(mc_library *lib, const char *track_uid, const void *image, size_t len) {
+  if (!lib || !track_uid || (!image && len)) return MC_ERR_INVALID_ARG;
+  mc_status st = mc_album_art_check(image, len); /* before an album is made for it */
+  char album[MC_UID_STRLEN];
+  if (st == MC_OK) st = track_release(lib, track_uid, album);
+  return st == MC_OK ? mc_album_art_set(lib, album, image, len) : st;
+}
+
+mc_status mc_track_art_set_file(mc_library *lib, const char *track_uid, const char *path) {
+  if (!lib || !track_uid || !path) return MC_ERR_INVALID_ARG;
+  mc_status st = mc_album_art_check_file(path);
+  char album[MC_UID_STRLEN];
+  if (st == MC_OK) st = track_release(lib, track_uid, album);
+  return st == MC_OK ? mc_album_art_set_file(lib, album, path) : st;
 }
 
 /* --- Releases --- */

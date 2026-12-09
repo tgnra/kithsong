@@ -28,6 +28,11 @@ HMENU add_to_playlist_menu(mc_library *lib, UINT first_id, UINT new_id, mc_playl
  * says to ("Already in playlist"). Reports failures itself. Returns TRUE if the library changed. */
 BOOL add_to_playlist(HWND owner, mc_library *lib, const char *track_uid, BOOL here, const char *playlist_uid);
 
+/* The same for count tracks, in order: here if any of them is, and one question for them all if
+ * any is in the playlist already. */
+BOOL add_to_playlist_tracks(HWND owner, mc_library *lib, const char *const *track_uids, int count, BOOL here,
+                            const char *playlist_uid);
+
 /* The same for album groups: the submenu (free *groups with mc_album_group_list_free()),
  * and adding album_uid to the end of group_uid, or for NULL to a new group. */
 HMENU add_to_album_group_menu(mc_library *lib, UINT first_id, UINT new_id, mc_album_group_list **groups);

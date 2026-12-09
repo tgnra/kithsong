@@ -30,6 +30,7 @@ add_executable(kithsong WIN32
   src/home_view.c
   src/import_view.c
   src/issue_dialog.c
+  src/tidy_prompt.c
   src/item_menu.c
   src/log_file.c
   src/media_controls.c

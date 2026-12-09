@@ -19,11 +19,18 @@ typedef enum edit_kind {
   EDIT_ALBUM,
   EDIT_ARTIST,
   EDIT_TRACK,
+  EDIT_TRACKS, /* several tracks at once: edit_dialog_present_tracks() */
 } edit_kind;
 
 /* Shows the dialog for the album, artist or track with uid (copied), over the main window. One
  * shows at a time. */
 void edit_dialog_present(app *a, edit_kind kind, const char *uid);
+
+/* Shows the dialog for several tracks at once (uids copied): their artist, album, album artist,
+ * disc, year and genre. A field where they differ starts empty, and left empty each keeps its
+ * own; Save changes only the fields that were changed, on every track (mc_tracks_tags_set()).
+ * One track opens the single track's dialog. */
+void edit_dialog_present_tracks(app *a, const char *const *uids, int count);
 
 /* Whether Save is running, which closing the main window waits for. */
 gboolean edit_dialog_saving(void);

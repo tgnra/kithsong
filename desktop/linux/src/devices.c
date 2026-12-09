@@ -4,6 +4,7 @@
 
 #include "add_device.h"
 #include "issue_dialog.h"
+#include "tidy_prompt.h"
 #include "pair_dialog.h"
 #include "playback.h"
 #include "settings_view.h"
@@ -404,6 +405,7 @@ void devices_start(app *a) {
   if (!d.network_handler)
     d.network_handler = g_signal_connect(g_network_monitor_get_default(), "network-changed", G_CALLBACK(on_network_changed), NULL);
   issue_dialog_start(a);
+  tidy_prompt_start(a);
   refresh_devices();
   app_update_waiting(a); /* the old sync's banner goes; the new one's comes with its event */
 }
@@ -413,6 +415,7 @@ void devices_stop(app *a) {
   pair_dialog_close_all();
   sync_view_open(NULL, NULL);
   issue_dialog_stop();
+  tidy_prompt_stop();
   if (d.network_handler) g_signal_handler_disconnect(g_network_monitor_get_default(), d.network_handler);
   d.network_handler = 0;
   g_clear_handle_id(&d.network_source, g_source_remove);

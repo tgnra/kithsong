@@ -74,6 +74,7 @@ typedef struct row {
   wchar_t duration[16];
   int duration_ms;
   char *path;
+  BOOL picked; /* in the selection */
 } row;
 
 static struct {
@@ -112,13 +113,17 @@ static struct {
   int actions_top; /* the Play and Shuffle buttons' */
   int action_hot, action_pressed; /* 0 Play, 1 Shuffle, or -1 */
   int focus_action; /* the header button (FA_*) with the keyboard focus, else -1 (the rows) */
-  int hot, selected;
+  int hot, selected; /* selected: the focused row, which plays, and the selection's if it's one */
+  int anchor;        /* where Shift+click and Shift+arrows select from */
+  int picked;        /* how many rows are in the selection */
   BOOL tracking;
   BOOL more_hot, more_open; /* the playlist menu's button */
   BOOL reshuffle_hot;       /* a random smart playlist's Reshuffle */
   int play_index; /* the track TLN_PLAY was last sent for */
   char playing_uid[MC_UID_STRLEN];
   track_list_request req;
+  char (*req_uids)[MC_UID_STRLEN]; /* req's track_uids */
+  const char **req_list;
 
   /* Dragging a track: pressed on drag_row at drag_from, and once it has moved far enough,
    * dragging. Over a playlist's own tracks, drop_at is the place it would go (0 to count);
@@ -393,14 +398,58 @@ static void reveal_row(int i) {
 
 static int ui_row(int i);
 
-static void select_row(int i) {
+/* Moves the focus to row i, leaving the selection as it is. */
+static void focus_row(int i) {
   if (i < 0 || i >= s.count) return;
   invalidate_row(s.selected);
   invalidate_row(i);
   s.selected = i;
   reveal_row(i);
-  uia_selected(&ui, ui_row(i));
+  if (s.picked <= 1) uia_selected(&ui, ui_row(i));
   uia_focus(&ui);
+}
+
+static void set_picked(int i, BOOL on) {
+  if (!s.rows[i].picked == !on) return;
+  s.rows[i].picked = on;
+  s.picked += on ? 1 : -1;
+  invalidate_row(i);
+}
+
+/* Rows a to b, either way round, and only them, are the selection. */
+static void pick_range(int a, int b) {
+  int lo = a < b ? a : b, hi = a < b ? b : a;
+  for (int k = 0; k < s.count; k++) set_picked(k, k >= lo && k <= hi);
+}
+
+/* Row i alone is the selection, and has the focus: a click, or the arrow keys. */
+static void select_row(int i) {
+  if (i < 0 || i >= s.count) return;
+  pick_range(i, i);
+  s.anchor = i;
+  focus_row(i);
+}
+
+/* Shift: from the anchor to row i. */
+static void extend_to(int i) {
+  if (i < 0 || i >= s.count) return;
+  if (s.anchor < 0 || s.anchor >= s.count) s.anchor = s.selected >= 0 ? s.selected : i;
+  pick_range(s.anchor, i);
+  focus_row(i);
+}
+
+/* Ctrl: row i in or out of the selection, and where Shift goes from next. */
+static void toggle_row(int i) {
+  if (i < 0 || i >= s.count) return;
+  set_picked(i, !s.rows[i].picked);
+  s.anchor = i;
+  focus_row(i);
+}
+
+static void pick_all(void) {
+  if (!s.count) return;
+  pick_range(0, s.count - 1);
+  if (s.selected < 0) focus_row(0);
 }
 
 /* Moves the keyboard focus to header button i (FA_*), or back to the rows (-1). */
@@ -511,6 +560,12 @@ static void show(mc_library *lib, const char *uid, const wchar_t *title, BOOL pl
   int was = s.selected;
   if (same && s.selected >= 0 && s.selected < s.count)
     strcpy(keep, playlist ? s.rows[s.selected].entry_uid : s.rows[s.selected].uid);
+  /* And the rest of a selection of several, likewise. */
+  char (*kept)[MC_UID_STRLEN] = NULL;
+  int nkept = 0;
+  if (same && s.picked > 1 && (kept = malloc((size_t)s.picked * sizeof *kept)))
+    for (int i = 0; i < s.count && nkept < s.picked; i++)
+      if (s.rows[i].picked) strcpy(kept[nkept++], playlist ? s.rows[i].entry_uid : s.rows[i].uid);
 
   end_drag();
   clear_rows();
@@ -522,7 +577,8 @@ static void show(mc_library *lib, const char *uid, const wchar_t *title, BOOL pl
   s.by_artist = artist;
   s.smart = smart;
   s.random = random;
-  s.hot = s.selected = s.action_hot = -1;
+  s.hot = s.selected = s.anchor = s.action_hot = -1;
+  s.picked = 0;
   s.more_hot = s.reshuffle_hot = FALSE;
   free(s.rule);
   s.rule = smart && lib && uid ? smart_describe(lib, uid) : NULL;
@@ -563,11 +619,22 @@ static void show(mc_library *lib, const char *uid, const wchar_t *title, BOOL pl
     s.has_playable |= r->path != NULL;
     total_ms += t->duration_ms > 0 ? t->duration_ms : 0;
     if (keep[0] && s.selected < 0 && !strcmp(playlist ? r->entry_uid : r->uid, keep)) s.selected = i;
+    for (int k = 0; k < nkept && !r->picked; k++)
+      if (!strcmp(playlist ? r->entry_uid : r->uid, kept[k])) {
+        r->picked = TRUE;
+        s.picked++;
+      }
   }
+  free(kept);
   s.count = n;
   mc_track_list_free(list);
   /* A track taken out of a playlist leaves the selection where it was, on the next one. */
   if (playlist && keep[0] && s.selected < 0 && n) s.selected = was < n ? was : n - 1;
+  s.anchor = s.selected;
+  if (s.selected >= 0 && !s.picked) { /* the focused row is the selection */
+    s.rows[s.selected].picked = TRUE;
+    s.picked = 1;
+  }
 
   s.total_ms = total_ms;
   if (!same) { /* until track_list_set_details */
@@ -725,24 +792,59 @@ static BOOL artist_to_go_to(int i) {
 }
 
 /* The menu for the selected track, at pt (screen coordinates). */
+/* The selection's tracks, in order, into the request; how many. */
+static int request_tracks(void) {
+  free(s.req_uids);
+  free(s.req_list);
+  s.req_uids = s.picked > 0 ? malloc((size_t)s.picked * sizeof *s.req_uids) : NULL;
+  s.req_list = s.picked > 0 ? malloc((size_t)s.picked * sizeof *s.req_list) : NULL;
+  int n = 0;
+  if (s.req_uids && s.req_list)
+    for (int i = 0; i < s.count && n < s.picked; i++) {
+      if (!s.rows[i].picked) continue;
+      strcpy(s.req_uids[n], s.rows[i].uid);
+      s.req_list[n] = s.req_uids[n];
+      s.req.here |= s.rows[i].path != NULL;
+      n++;
+    }
+  s.req.track_uids = s.req_list;
+  s.req.track_count = n;
+  return n;
+}
+
 static void show_menu(POINT pt) {
   int i = s.selected;
   if (i < 0 || i >= s.count) return;
+  /* The menu of several: what it does, it does to them all, where it can. */
+  BOOL several = s.picked > 1 && s.rows[i].picked;
   char uid[MC_UID_STRLEN]; /* the menu runs messages, and the rows can change */
   strcpy(uid, s.rows[i].uid);
   track_menu_options options = {.lib = s.lib, .track_uid = uid, .go_to_album = album_to_go_to(i), .go_to_artist = artist_to_go_to(i),
                                 .in_playlist = in_playlist(i), .can_move_up = i > 0, .can_move_down = i + 1 < s.count};
   char playlist[MC_UID_STRLEN];
+  /* The selection, copied now likewise. */
+  int n = 0;
+  BOOL here = FALSE;
+  if (several) {
+    memset(&s.req, 0, sizeof s.req);
+    options.queue_count = n = request_tracks();
+    options.queue_uids = s.req.track_uids;
+    here = s.req.here;
+  }
   track_menu_pick pick = track_menu_show(s.wnd, pt, &options, playlist);
 
   memset(&s.req, 0, sizeof s.req);
+  if (n > 1) { /* the selection's, for what does them all */
+    s.req.track_uids = s.req_list;
+    s.req.track_count = n;
+  }
   switch (pick) {
     case TRACK_MENU_ADD_TO_PLAYLIST:
       strcpy(s.req.playlist_uid, playlist);
       /* fall through */
     case TRACK_MENU_NEW_PLAYLIST:
       strcpy(s.req.track_uid, s.rows[i].uid);
-      s.req.here = s.rows[i].path != NULL;
+      s.req.here = s.rows[i].path != NULL || (n > 1 && here);
       notify(TLN_ADD_TO_PLAYLIST);
       break;
     case TRACK_MENU_MOVE_UP: request_move(i, i - 1); break;
@@ -754,7 +856,8 @@ static void show_menu(POINT pt) {
       break;
     case TRACK_MENU_EDIT:
       strcpy(s.req.track_uid, s.rows[i].uid);
-      notify(TLN_EDIT_TRACK);
+      if (n > 1) notify(TLN_EDIT_TRACKS);
+      else notify(TLN_EDIT_TRACK);
       break;
     case TRACK_MENU_GO_TO_ALBUM:
       strcpy(s.req.track_uid, s.rows[i].uid);
@@ -898,7 +1001,7 @@ static void paint_row(canvas *c, int i, BOOL focused) {
     text = dim = theme.on_accent;
   } else {
     control_state state = s.dragging && i == s.drag_row ? STATE_PRESSED
-                          : i == s.selected            ? STATE_SELECTED
+                          : r->picked                  ? STATE_SELECTED
                           : i == s.hot                 ? STATE_HOT
                                                        : STATE_NORMAL;
     text = theme_draw_state(c, &fill, scale(RADIUS), state);
@@ -1202,6 +1305,25 @@ static void on_key(WPARAM key) {
   if (s.focus_action >= 0 && on_action_key(key)) return;
   int page = (s.scroll.view.bottom - s.scroll.view.top) / scale(ROW_H);
   int cur = s.selected;
+  if (GetKeyState(VK_CONTROL) < 0 && key == 'A') {
+    pick_all();
+    return;
+  }
+  if (GetKeyState(VK_SHIFT) < 0 && s.count) { /* Shift and a move: the selection grows with it */
+    int to = -1;
+    switch (key) {
+      case VK_UP: to = cur > 0 ? cur - 1 : 0; break;
+      case VK_DOWN: to = cur < s.count - 1 ? cur + 1 : s.count - 1; break;
+      case VK_PRIOR: to = cur - page > 0 ? cur - page : 0; break;
+      case VK_NEXT: to = cur + page < s.count ? cur + page : s.count - 1; break;
+      case VK_HOME: to = 0; break;
+      case VK_END: to = s.count - 1; break;
+    }
+    if (to >= 0) {
+      extend_to(to);
+      return;
+    }
+  }
   switch (key) {
     case VK_UP: /* from the first row up to Play, or the first header button there is */
       if (cur <= 0 && next_target(FA_ROWS, FALSE) < FA_ROWS) focus_action(next_target(FA_ROWS, FALSE));
@@ -1288,7 +1410,7 @@ static BOOL ui_node(int i, uia_node *n) {
     BOOL playing = s.playing_uid[0] && !strcmp(rw->uid, s.playing_uid);
     n->parent = list;
     n->type = UIA_ListItemControlTypeId;
-    n->flags = UIA_FOCUSABLE | UIA_SELECTABLE | UIA_INVOKABLE | (r == s.selected ? UIA_SELECTED : 0);
+    n->flags = UIA_FOCUSABLE | UIA_SELECTABLE | UIA_INVOKABLE | (s.rows[r].picked ? UIA_SELECTED : 0);
     RECT fill = row_rect(r);
     IntersectRect(&n->rect, &fill, &s.scroll.view);
     /* As it shows: the number, the title, an artist's list's album, and the length. A
@@ -1541,8 +1663,15 @@ static LRESULT CALLBACK track_list_proc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp
       if (msg == WM_RBUTTONDOWN || !scroller_mouse_down(&s.scroll, x, y)) {
         int i = row_at(x, y);
         if (i >= 0) focus_action(-1);
-        select_row(i);
-        if (msg == WM_LBUTTONDOWN && i >= 0) { /* maybe the start of a drag */
+        /* Ctrl adds or takes away a row, Shift selects up to it; the right button keeps a
+         * selection it's in, for the menu of them all. */
+        BOOL ctrl = (wp & MK_CONTROL) != 0, shift = (wp & MK_SHIFT) != 0;
+        if (i < 0) ;
+        else if (msg == WM_RBUTTONDOWN && s.rows[i].picked) focus_row(i);
+        else if (msg == WM_LBUTTONDOWN && shift) extend_to(i);
+        else if (msg == WM_LBUTTONDOWN && ctrl) toggle_row(i);
+        else select_row(i);
+        if (msg == WM_LBUTTONDOWN && i >= 0 && !ctrl && !shift) { /* maybe the start of a drag */
           s.drag_row = i;
           s.drag_from = (POINT){x, y};
           SetCapture(wnd);
@@ -1671,7 +1800,7 @@ HWND track_list_create(HWND parent, int id) {
 
   memset(&s, 0, sizeof s);
   s.dpi = USER_DEFAULT_SCREEN_DPI;
-  s.hot = s.selected = s.drag_row = s.drop_at = s.action_hot = s.action_pressed = -1;
+  s.hot = s.selected = s.anchor = s.drag_row = s.drop_at = s.action_hot = s.action_pressed = -1;
   s.scroll.moved = on_scrolled;
   s.scroll.perf_name = "tracks";
   return CreateWindowExW(0, L"kithsong_tracklist", NULL, WS_CHILD, 0, 0, 0, 0, parent,

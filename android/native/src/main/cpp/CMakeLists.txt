@@ -42,6 +42,9 @@ target_sources(kithsong_jni PRIVATE jni_up_next.c)
 # Sync issues, notices, network changes and archive takeover (CoreSync), apart from jni_bridge.c.
 target_sources(kithsong_jni PRIVATE jni_sync_issues.c)
 
+# Artists' photos from Wikimedia Commons (CoreArtistPhotos), apart from jni_bridge.c.
+target_sources(kithsong_jni PRIVATE jni_artist_photo.c)
+
 # The native libraries' license texts, for the apps' licence screens (build.gradle.kts).
 if(KITHSONG_LICENSES_DIR)
   include("${KITHSONG_ROOT}/cmake/Licenses.cmake")

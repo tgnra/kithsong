@@ -1,5 +1,6 @@
 #include "add_to_playlist.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
@@ -76,6 +77,53 @@ BOOL add_to_playlist(HWND owner, mc_library *lib, const char *track_uid, BOOL he
     return created;
   }
   return TRUE;
+}
+
+BOOL add_to_playlist_tracks(HWND owner, mc_library *lib, const char *const *track_uids, int count, BOOL here,
+                            const char *playlist_uid) {
+  if (!lib || !track_uids || count < 1) return FALSE;
+  if (count == 1) return add_to_playlist(owner, lib, track_uids[0], here, playlist_uid);
+  /* Copies: the dialogs' message loops repaint the window, which may reload what they're in. */
+  char uid[MC_UID_STRLEN];
+  char (*tracks)[MC_UID_STRLEN] = malloc((size_t)count * sizeof *tracks);
+  if (!tracks) return FALSE;
+  for (int i = 0; i < count; i++) snprintf(tracks[i], MC_UID_STRLEN, "%s", track_uids[i]);
+  BOOL created = FALSE;
+  if (!playlist_uid) {
+    if (!playlist_create_dialog(owner, lib, here, uid)) {
+      free(tracks);
+      return FALSE;
+    }
+    created = TRUE;
+  } else { /* asks the once, if any is there already */
+    snprintf(uid, sizeof uid, "%s", playlist_uid);
+    mc_track_list *list = NULL;
+    if (mc_library_list_playlist_tracks(lib, uid, &list) != MC_OK) {
+      message_dialog(owner, mc_wstr(MC_STR_ADD_TO_PLAYLIST), mc_wstr(MC_STR_PLAYLIST_ADD_FAILED), MB_ICONERROR);
+      free(tracks);
+      return FALSE;
+    }
+    BOOL there = FALSE;
+    for (int i = 0; list && i < list->count && !there; i++)
+      for (int k = 0; k < count && !there; k++) there = !strcmp(list->items[i].uid, tracks[k]);
+    mc_track_list_free(list);
+    if (there && !confirm_dialog(owner, mc_wstr(MC_STR_PLAYLIST_DUPLICATE_TITLE), mc_wstr(MC_STR_PLAYLIST_DUPLICATE_TEXT),
+                                 MB_ICONQUESTION, mc_wstr_mnemonic(MC_STR_ADD_ANYWAY), mc_wstr_mnemonic(MC_STR_CANCEL),
+                                 TRUE)) {
+      free(tracks);
+      return FALSE;
+    }
+  }
+  BOOL added = FALSE;
+  for (int i = 0; i < count; i++) {
+    if (mc_playlist_append(lib, uid, tracks[i], NULL) != MC_OK) {
+      message_dialog(owner, mc_wstr(MC_STR_ADD_TO_PLAYLIST), mc_wstr(MC_STR_PLAYLIST_ADD_FAILED), MB_ICONERROR);
+      break;
+    }
+    added = TRUE;
+  }
+  free(tracks);
+  return added || created;
 }
 
 HMENU add_to_album_group_menu(mc_library *lib, UINT first_id, UINT new_id, mc_album_group_list **groups) {

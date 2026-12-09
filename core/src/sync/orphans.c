@@ -17,12 +17,18 @@
  *    deleted loses a track;
  *  - the config folder, should the user have put it inside: sync.db, deleted.db, settings.json,
  *    transcode-cache, playlist art and the rest. Sitting at the library
- *    folder itself it's refused outright, since those names could then be anywhere at the top.
+ *    folder itself it's refused outright, since those names could then be anywhere at the top;
+ *  - MC_OTHER_FILES_DIR at the top, where the sweep itself puts what it moves.
  * Nothing else is the app's: logs go to stderr, and thumbnails and art caches live in the config
  * or cache folder. In-flight files need no name of their own: a ".part" being received, a
  * "cover.jpg.tmp" being written and an import's copy all belong to someone holding the folder
  * (library/folder_gate.h), so no sweep runs beside them, and they're too young for one anyway.
  * One left by a crash is an orphan like any other.
+ *
+ * Of the orphans, on desktops, audio files the importer can take (mc_import_classify()) are
+ * music: left where they are and offered for importing, with any cover in a folder that has
+ * music in or under it, as the import takes the cover from there. The rest are moved into
+ * MC_OTHER_FILES_DIR. Android deletes them all, music too.
  *
  * What isn't the app's or the user's to lose, so it's left alone: desktop.ini, KDE's .directory,
  * whatever has Windows' system attribute, and at the top a volume's own folders ($RECYCLE.BIN, System Volume
@@ -55,7 +61,9 @@
 #include "sync/sync_db.h"
 #include "sync/sync_internal.h"
 #include "sync/transfer.h"
+#include "library/tidy_internal.h"
 #include "tagger/coverart.h"
+#include "tagger/tagger_internal.h"
 #include "util/db_open.h"
 #include "util/pathkey.h"
 #include "util/platform.h"
@@ -71,6 +79,15 @@ int mc_orphans_permanent = 1;
 int mc_orphans_permanent = 0;
 #endif
 int mc_orphans_test_mtime_only = 0;
+
+static mc_status rename_aside(const char *src, const char *dst) {
+  return mc_rename(src, dst, 0);
+}
+mc_status (*mc_orphans_move)(const char *src, const char *dst) = rename_aside;
+
+static const char *log_name(void) {
+  return mc_orphans_permanent ? MC_ORPHANS_LOG_REMOVED : MC_ORPHANS_LOG_MOVED;
+}
 
 /* A line of the sweep's, on stderr with the rest of core's and, on Android, where stderr goes
  * nowhere, in logcat. */
@@ -169,6 +186,17 @@ static int volume_folder(const char *name) {
          !strcmp(name, "lost+found") || !strcmp(name, ".trash") || starts_with(name, ".trash-");
 }
 
+int mc_orphans_passed_over(const char *key, int is_dir) {
+  const char *slash = strrchr(key, '/');
+  const char *name = slash ? slash + 1 : key;
+  int top = !slash;
+  if (starts_with(name, ".kithsong-")) return 1;
+  if (is_dir) return top && (volume_folder(name) || !strcmp(name, OLD_MERGE_RESTORE_DIR) || mc_tidy_is_other_files(name));
+  return !strcmp(name, "desktop.ini") || !strcmp(name, ".directory") ||
+         (top && (starts_with(name, OLD_MERGE_PREFIX) || !strcmp(name, MC_LIBRARY_DB_NAME) ||
+                  starts_with(name, MC_LIBRARY_DB_NAME "-")));
+}
+
 static int on_entry(void *user, const mc_tree_entry *e) {
   scan *s = user;
   if (s->args->stopping && s->args->stopping(s->args->user)) {
@@ -187,9 +215,7 @@ static int on_entry(void *user, const mc_tree_entry *e) {
   const char *name = slash ? slash + 1 : key;
   int top = !slash, leave = 0;
   if (e->is_dir) {
-    leave = mc_same_path(e->path, s->args->config_dir) ||
-            (top && (volume_folder(name) || !strcmp(name, OLD_MERGE_RESTORE_DIR))) ||
-            starts_with(name, ".kithsong-");
+    leave = mc_same_path(e->path, s->args->config_dir) || mc_orphans_passed_over(key, 1);
     free(rel);
     free(key);
     return leave;
@@ -204,9 +230,7 @@ static int on_entry(void *user, const mc_tree_entry *e) {
     }
     leave = 1;
   }
-  leave = leave || !strcmp(name, "desktop.ini") || !strcmp(name, ".directory") ||
-          starts_with(name, ".kithsong-") ||
-          (top && (!strcmp(name, MC_LIBRARY_DB_NAME) || starts_with(name, MC_LIBRARY_DB_NAME "-")));
+  leave = leave || mc_orphans_passed_over(key, 0);
   if (leave) {
     free(rel);
     free(key);
@@ -309,13 +333,13 @@ static mc_status known_snapshot(mc_library *lib, const char *name, known *k) {
 
 /* --- What's kept of it ---
  * stderr is gone with a desktop app's window and never reaches the user, and a sweep's first run
- * on an old install can take a lot. So two files in the config folder: orphans-removed.log, a
- * line for each file removed, for finding them in the Recycle Bin (on Android, for knowing what
- * was lost); and orphans-found.txt, written afresh by each sweep that got as far as judging,
- * whether it then removed them, only reported them or refused, so what a sweep would take can
- * be read before it does. */
+ * on an old install can take a lot. So two files in the config folder: orphans-moved.log, a line
+ * for each file moved, from where to where (on Android orphans-removed.log, for knowing what was
+ * lost); and orphans-found.txt, written afresh by each sweep that got as far as judging, whether
+ * it then moved them, only reported them or refused, with the music it left to offer, so what a
+ * sweep would take can be read before it does. */
 
-/* Past this the log becomes orphans-removed.log.old, replacing the one before. */
+/* Past this the log becomes its name and .old, replacing the one before. */
 #define RECORD_MAX_BYTES ((int64_t)1 << 20)
 
 static char *record_path(const char *config_dir, const char *name) {
@@ -331,8 +355,10 @@ static void stamp(char out[24]) {
   if (!t || !strftime(out, 24, "%Y-%m-%dT%H:%M:%SZ", t)) snprintf(out, 24, "?");
 }
 
-static void record_removal(const char *config_dir, const char *how, const char *abs) {
-  char *path = record_path(config_dir, MC_ORPHANS_LOG), *old = record_path(config_dir, MC_ORPHANS_LOG ".old");
+static void record_removal(const char *config_dir, const char *how, const char *abs, const char *to) {
+  char old_name[64];
+  snprintf(old_name, sizeof old_name, "%s.old", log_name());
+  char *path = record_path(config_dir, log_name()), *old = record_path(config_dir, old_name);
   int64_t size = 0, mtime = 0;
   if (path && old && mc_file_info(path, &size, &mtime) == MC_OK && size > RECORD_MAX_BYTES)
     mc_rename(path, old, 1);
@@ -340,12 +366,16 @@ static void record_removal(const char *config_dir, const char *how, const char *
   if (f) {
     char when[24];
     stamp(when);
-    fprintf(f, "%s\t%s\t%s\n", when, how, abs);
+    if (to) fprintf(f, "%s\t%s\t%s\t%s\n", when, how, abs, to);
+    else fprintf(f, "%s\t%s\t%s\n", when, how, abs);
     fclose(f);
   }
   free(path);
   free(old);
 }
+
+/* What each file found turned out to be. */
+enum { ORPHAN_NOT = 0, ORPHAN_OTHER, ORPHAN_MUSIC, ORPHAN_COVER };
 
 static void record_found(const char *config_dir, const char *dir, const char *verdict, const scan *s,
                          const int *orphan, const mc_orphans_result *r) {
@@ -354,10 +384,13 @@ static void record_found(const char *config_dir, const char *dir, const char *ve
   if (f) {
     char when[24];
     stamp(when);
-    fprintf(f, "%s\t%s\n%s: %d known, %d orphans, %d too new\n", when, dir, verdict, r->known,
-            r->orphans, r->young);
+    fprintf(f, "%s\t%s\n%s: %d known, %d orphans, %d music, %d too new\n", when, dir, verdict, r->known,
+            r->orphans, r->music, r->young);
     for (int i = 0; i < s->count; i++)
-      if (orphan[i]) fprintf(f, "%s\n", s->files[i].rel);
+      if (orphan[i] == ORPHAN_OTHER) fprintf(f, "%s\n", s->files[i].rel);
+    if (r->music) fprintf(f, "music, left to import:\n");
+    for (int i = 0; i < s->count; i++)
+      if (orphan[i] == ORPHAN_MUSIC || orphan[i] == ORPHAN_COVER) fprintf(f, "%s\n", s->files[i].rel);
     fclose(f);
   }
   free(path);
@@ -389,42 +422,66 @@ static void prune_up(mc_library *lib, char *abs) {
   }
 }
 
-/* mc_transfer_trash(), but in a debug build KITHSONG_TEST_TRASH_DIR takes the place of the real
- * trash, so a run of the app on a scratch library leaves the Recycle Bin alone. */
-static mc_status to_trash(const char *abs) {
-#ifndef NDEBUG
-  const char *dir = getenv("KITHSONG_TEST_TRASH_DIR");
-  if (dir && *dir) {
-    static int n;
-    const char *name = strrchr(abs, MC_PATH_SEP);
-    char to[2300];
-    snprintf(to, sizeof to, "%s%c%d-%s", dir, MC_PATH_SEP, __atomic_add_fetch(&n, 1, __ATOMIC_RELAXED),
-             name ? name + 1 : abs);
-    return mc_mkdirs(dir) == MC_OK ? mc_rename(abs, to, 0) : MC_ERR_IO;
-  }
+/* Where a file at rel goes in MC_OTHER_FILES_DIR: there at rel, or with " (n)" before its
+ * extension if that's taken. malloc'd, or NULL. */
+static char *aside_path(const char *library_dir, const char *rel, int n) {
+  const char *name = strrchr(rel, '/');
+  name = name ? name + 1 : rel;
+  const char *dot = strrchr(name, '.');
+  if (!dot || dot == name) dot = name + strlen(name);
+  size_t stem = (size_t)(dot - rel), len = strlen(library_dir) + sizeof MC_OTHER_FILES_DIR + strlen(rel) + 24;
+  char *out = malloc(len);
+  if (!out) return NULL;
+  if (n < 2) snprintf(out, len, "%s/%s/%s", library_dir, MC_OTHER_FILES_DIR, rel);
+  else snprintf(out, len, "%s/%s/%.*s (%d)%s", library_dir, MC_OTHER_FILES_DIR, (int)stem, rel, n, dot);
+#ifdef _WIN32
+  for (char *p = out; *p; p++)
+    if (*p == '/') *p = '\\';
 #endif
-  return mc_transfer_trash(abs);
+  return out;
 }
 
-/* 1 if f went, 0 if it's still there and that's fine, -1 if it couldn't be removed. */
+char *mc_orphans_move_aside(const char *library_dir, const char *abs, const char *rel) {
+  for (int n = 1; n < 1000; n++) {
+    char *to = aside_path(library_dir, rel, n);
+    if (!to) return NULL;
+    if (mc_file_exists(to)) {
+      free(to);
+      continue;
+    }
+    char *dir = mc_strdup(to), *sep = dir ? strrchr(dir, MC_PATH_SEP) : NULL;
+    if (sep) *sep = '\0';
+    mc_status st = dir && mc_mkdirs(dir) == MC_OK ? mc_orphans_move(abs, to) : MC_ERR_IO;
+    free(dir);
+    if (st == MC_OK) return to;
+    int taken = mc_file_exists(to); /* someone else took the name meanwhile: try the next */
+    free(to);
+    if (!taken) return NULL;
+  }
+  return NULL;
+}
+
+/* 1 if f went, 0 if it's still there and that's fine, -1 if it couldn't be moved or removed. */
 static int remove_one(mc_library *lib, const char *config_dir, const found *f) {
   char *abs = mc_transfer_deletable_path(lib, f->rel);
   if (!abs) return -1;
   int64_t size = 0, mtime = 0;
   int went = 0;
+  char *to = NULL;
   if (row_names(lib, f->rel) || mc_file_info(abs, &size, &mtime) != MC_OK || mtime != f->mtime_ms) {
     say("left %s: it changed during the sweep", f->rel);
-  } else if ((mc_orphans_permanent ? mc_remove(abs) : to_trash(abs)) == MC_OK) {
-    const char *how = mc_orphans_permanent ? "deleted" : "moved to the trash";
+  } else if (mc_orphans_permanent ? mc_remove(abs) == MC_OK : (to = mc_orphans_move_aside(mc_library_dir(lib), abs, f->rel)) != NULL) {
+    const char *how = mc_orphans_permanent ? "deleted" : "moved to " MC_OTHER_FILES_DIR;
     say("%s: %s", how, f->rel);
-    record_removal(config_dir, how, abs);
+    record_removal(config_dir, how, abs, to);
     prune_up(lib, abs);
     went = 1;
   } else {
-    /* Never deleted instead: where there's a trash, this was to be recoverable. */
-    say("couldn't remove %s; it stays until the next sweep", f->rel);
+    /* Never deleted instead: on a desktop nothing of the user's is. */
+    say("couldn't %s %s; it stays until the next sweep", mc_orphans_permanent ? "remove" : "move", f->rel);
     went = -1;
   }
+  free(to);
   free(abs);
   return went;
 }
@@ -465,6 +522,89 @@ static int is_orphan(const known *k, const found *f) {
   return !kept;
 }
 
+static int stopping_of(void *user) {
+  const mc_orphans_args *a = user;
+  return a->stopping && a->stopping(a->user);
+}
+
+/* Sorts the orphans (ORPHAN_OTHER on entry) into music, covers kept beside it, and the rest;
+ * *found gets the music. Desktops only. */
+static mc_status classify(const mc_orphans_args *a, const scan *s, int *orphan, mc_music_scan **music_out) {
+  *music_out = NULL;
+  int n = 0;
+  for (int i = 0; i < s->count; i++) n += orphan[i] == ORPHAN_OTHER;
+  if (!n) return MC_OK;
+  char **paths = calloc((size_t)n, sizeof *paths);
+  int *at = calloc((size_t)n, sizeof *at), *music = calloc((size_t)n, sizeof *music);
+  mc_status st = paths && at && music ? MC_OK : MC_ERR_NOMEM;
+  int k = 0;
+  for (int i = 0; i < s->count && st == MC_OK; i++) {
+    if (orphan[i] != ORPHAN_OTHER) continue;
+    at[k] = i;
+    if (!(paths[k++] = mc_library_abspath(a->lib, s->files[i].rel))) st = MC_ERR_NOMEM;
+  }
+  mc_music_release *releases = NULL;
+  int release_count = 0;
+  if (st == MC_OK)
+    st = mc_import_classify((const char *const *)paths, n, stopping_of, (void *)a, music, &releases, &release_count);
+  if (st == MC_ERR_CANCELLED) st = MC_ERR_IN_USE;
+  /* The folders music is in, and every folder above them: a cover in one stays for the import. */
+  known dirs = {0};
+  int count = 0;
+  for (int j = 0; j < n && st == MC_OK; j++) {
+    if (!music[j]) continue;
+    orphan[at[j]] = ORPHAN_MUSIC;
+    count++;
+    if (!add_dirs(&dirs, s->files[at[j]].key)) st = MC_ERR_NOMEM;
+  }
+  if (st == MC_OK && count) {
+    strs_sort(&dirs.dirs);
+    for (int j = 0; j < n; j++) {
+      char *key = s->files[at[j]].key, *slash = strrchr(key, '/');
+      if (music[j] || !slash || !mc_coverart_is_name(slash + 1)) continue;
+      *slash = '\0';
+      if (strs_has(&dirs.dirs, key)) orphan[at[j]] = ORPHAN_COVER;
+      *slash = '/';
+    }
+  }
+  known_clear(&dirs);
+  mc_music_scan *out = st == MC_OK && count ? calloc(1, sizeof *out) : NULL;
+  if (out && !(out->music = calloc((size_t)count, sizeof *out->music))) {
+    free(out);
+    out = NULL;
+  }
+  if (st == MC_OK && count && !out) st = MC_ERR_NOMEM;
+  if (out) {
+    for (int j = 0; j < n; j++)
+      if (music[j]) out->music[out->music_count++] = paths[j], paths[j] = NULL;
+    out->releases = releases;
+    out->release_count = release_count;
+    releases = NULL;
+    *music_out = out;
+  }
+  for (int j = 0; j < release_count && releases; j++) {
+    free(releases[j].folder);
+    free(releases[j].artist);
+    free(releases[j].album);
+  }
+  free(releases);
+  for (int j = 0; paths && j < n; j++) free(paths[j]);
+  free(paths);
+  free(at);
+  free(music);
+  return st;
+}
+
+/* Whether f has settled enough to be dealt with: by its age, or by the caller's say. */
+static int settled(const mc_orphans_args *a, const found *f, int64_t cutoff) {
+  if (!a->settled) return (mc_orphans_test_mtime_only ? f->mtime_ms : f->newest_ms) < cutoff;
+  char *abs = mc_library_abspath(a->lib, f->rel);
+  int64_t size = 0, mtime = 0;
+  int ok = abs && mc_file_info(abs, &size, &mtime) == MC_OK && a->settled(a->user, f->key, size, mtime);
+  free(abs);
+  return ok;
+}
+
 static mc_status sweep_watched(const mc_orphans_args *a, mc_folder_watch *w, mc_orphans_result *r) {
   mc_library *lib = a->lib;
   const char *dir = mc_library_dir(lib);
@@ -477,6 +617,7 @@ static mc_status sweep_watched(const mc_orphans_args *a, mc_folder_watch *w, mc_
   int64_t cutoff = (int64_t)mc_wall_ms() - MC_ORPHANS_GRACE_MS;
   scan s = {.lib = lib, .args = a, .st = MC_OK};
   known k = {0};
+  int *orphan = NULL;
   mc_status st = mc_tree_walk(dir, on_entry, &s);
   if (st != MC_OK || s.st != MC_OK) {
     if (s.st != MC_OK) st = s.st;
@@ -488,13 +629,7 @@ static mc_status sweep_watched(const mc_orphans_args *a, mc_folder_watch *w, mc_
     refuse(st, st == MC_ERR_LOCKED ? "an edit is unfinished, or it's a stress library" : "the library couldn't be read", dir);
     goto done;
   }
-  if (!k.rows.count) {
-    st = refuse(MC_ERR_INVALID_ARG, "the library knows no files", dir);
-    goto done;
-  }
-
-  int *orphan = calloc((size_t)s.count + 1, sizeof *orphan);
-  if (!orphan) {
+  if (!(orphan = calloc((size_t)s.count + 1, sizeof *orphan))) {
     st = MC_ERR_NOMEM;
     goto done;
   }
@@ -502,24 +637,39 @@ static mc_status sweep_watched(const mc_orphans_args *a, mc_folder_watch *w, mc_
     const found *f = &s.files[i];
     if (strs_has(&k.rows, f->key)) r->known++;
     if (!is_orphan(&k, f)) continue;
-    int64_t age = mc_orphans_test_mtime_only ? f->mtime_ms : f->newest_ms;
-    if (age >= cutoff) r->young++;
-    else orphan[i] = 1, r->orphans++;
+    if (!settled(a, f, cutoff)) r->young++;
+    else orphan[i] = ORPHAN_OTHER, r->orphans++;
   }
-  int too_many = (int64_t)r->orphans > (int64_t)r->known * MC_ORPHANS_MAX_PER_KNOWN;
-  record_found(a->config_dir, dir,
-               !r->known || too_many ? "refused, nothing removed"
-               : a->report_only      ? "reported only, nothing removed"
-                                     : "being removed",
-               &s, orphan, r);
-  if (!r->known) {
+  /* Music first: what's offered is offered whatever the guards then say of moving. */
+  mc_music_scan *music = NULL;
+  if (!mc_orphans_permanent && (st = classify(a, &s, orphan, &music)) != MC_OK) {
+    if (st != MC_ERR_IN_USE) refuse(st, "its files couldn't be sorted", dir);
+    goto done;
+  }
+  int others = 0;
+  for (int i = 0; i < s.count; i++) {
+    r->music += orphan[i] == ORPHAN_MUSIC || orphan[i] == ORPHAN_COVER;
+    others += orphan[i] == ORPHAN_OTHER;
+  }
+  int too_many = (int64_t)others > (int64_t)r->known * MC_ORPHANS_MAX_PER_KNOWN;
+  const char *verb = mc_orphans_permanent ? "removed" : "moved";
+  char verdict[64];
+  if (!k.rows.count || !r->known || too_many) snprintf(verdict, sizeof verdict, "refused, nothing %s", verb);
+  else if (a->report_only) snprintf(verdict, sizeof verdict, "reported only, nothing removed");
+  else snprintf(verdict, sizeof verdict, mc_orphans_permanent ? "being removed" : "being moved to " MC_OTHER_FILES_DIR);
+  record_found(a->config_dir, dir, verdict, &s, orphan, r);
+  if (!others) {
+    if (music) say("%s: %d known, %d music files to offer", dir, r->known, music->music_count);
+  } else if (!k.rows.count) {
+    st = refuse(MC_ERR_INVALID_ARG, "the library knows no files", dir);
+  } else if (!r->known) {
     st = refuse(MC_ERR_INVALID_ARG, "none of the library's files are in the folder", dir);
   } else if (too_many) {
-    say("%d orphans to %d known files", r->orphans, r->known);
+    say("%d orphans to %d known files", others, r->known);
     st = refuse(MC_ERR_INVALID_ARG, "orphans outnumber known files", dir);
   } else {
     for (int i = 0; i < s.count && st == MC_OK; i++) {
-      if (!orphan[i]) continue;
+      if (orphan[i] != ORPHAN_OTHER) continue;
       if (a->report_only) {
         say("unknown file in the library folder: %s", s.files[i].rel);
       } else if (a->stopping && a->stopping(a->user)) {
@@ -532,11 +682,17 @@ static mc_status sweep_watched(const mc_orphans_args *a, mc_folder_watch *w, mc_
         else if (went < 0) r->failed++;
       }
     }
-    say("%s: %d known, %d orphans, %d removed, %d failed, %d too new", dir, r->known, r->orphans,
-        r->removed, r->failed, r->young);
+    say("%s: %d known, %d orphans, %d music, %d %s, %d failed, %d too new", dir, r->known, r->orphans,
+        r->music, r->removed, verb, r->failed, r->young);
   }
-  free(orphan);
+  /* Music is offered only from a sweep that got this far whole, guards or not. */
+  if (music && (st == MC_OK || st == MC_ERR_INVALID_ARG)) {
+    if (a->keep_music) r->found = music, music = NULL;
+    else mc_tidy_note_sweep(dir, music);
+  }
+  mc_music_scan_free(music);
 done:
+  free(orphan);
   known_clear(&k);
   scan_clear(&s);
   return st;
@@ -555,6 +711,7 @@ mc_status mc_orphans_sweep(const mc_orphans_args *a, mc_orphans_result *out) {
   mc_status st = sweep_watched(a, w, &r);
   mc_folder_watch_end(w);
   if (out) *out = r;
+  else mc_music_scan_free(r.found);
   return st;
 }
 
@@ -576,6 +733,28 @@ static int overlap(const char *a, const char *b) {
   return yes;
 }
 
+int mc_orphans_may_sweep(const char *config, int *archive) {
+  if (archive) *archive = 0;
+  size_t n = strlen(config) + sizeof MC_SYNC_DB_NAME + 1;
+  char *path = malloc(n);
+  if (!path) return 0;
+  snprintf(path, n, "%s%c%s", config, MC_PATH_SEP, MC_SYNC_DB_NAME);
+  int go = 1;
+  mc_sync_db *sdb = NULL;
+  if (mc_file_exists(path)) {
+    go = mc_sync_db_open(config, &sdb) == MC_OK;
+    if (go && mc_sync_db_group_uid(sdb)) {
+      sqlite3 *db = mc_sync_db_handle(sdb);
+      const char *me = mc_sync_db_device_uid(sdb);
+      if (archive) *archive = mc_archive_is(db, me) != 0; /* an error too */
+      go = mc_profile_chosen(sdb) == 1;
+    }
+    mc_sync_db_close(sdb);
+  }
+  free(path);
+  return go;
+}
+
 void mc_orphans_after_import(mc_library *lib, const char *const *sources, int source_count,
                              int own_holds, int (*stopping)(void *user), void *user) {
   const char *dir = mc_library_dir(lib);
@@ -589,26 +768,13 @@ void mc_orphans_after_import(mc_library *lib, const char *const *sources, int so
     refuse(MC_ERR_INVALID_ARG, "sync isn't running on it, so there's no config folder", dir);
     return;
   }
-  size_t n = strlen(config) + sizeof MC_SYNC_DB_NAME + 1;
-  char *path = malloc(n);
-  int report_only = 0, go = path != NULL;
-  if (path) snprintf(path, n, "%s%c%s", config, MC_PATH_SEP, MC_SYNC_DB_NAME);
-  mc_sync_db *sdb = NULL;
-  if (go && mc_file_exists(path)) {
-    go = mc_sync_db_open(config, &sdb) == MC_OK;
-    if (go && mc_sync_db_group_uid(sdb)) {
-      sqlite3 *db = mc_sync_db_handle(sdb);
-      const char *me = mc_sync_db_device_uid(sdb);
-      report_only = MC_ORPHANS_ARCHIVE_ONLY_REPORTS && mc_archive_is(db, me) != 0; /* an error too */
-      go = mc_profile_chosen(sdb) == 1;
-    }
-    mc_sync_db_close(sdb);
-    if (!go) refuse(MC_ERR_LOCKED, "this device's profile isn't chosen yet", dir);
-  }
-  free(path);
-  if (go) {
+  int archive = 0;
+  if (!mc_orphans_may_sweep(config, &archive)) {
+    refuse(MC_ERR_LOCKED, "this device's profile isn't chosen yet", dir);
+  } else {
     mc_delete_restore(lib, config, NULL, NULL);
-    mc_orphans_args a = {lib, config, report_only, own_holds, stopping, user};
+    mc_orphans_args a = {lib, config, mc_orphans_permanent && MC_ORPHANS_ARCHIVE_ONLY_REPORTS && archive,
+                         own_holds, stopping, user, NULL, 0};
     mc_orphans_sweep(&a, NULL);
   }
   free(config);
