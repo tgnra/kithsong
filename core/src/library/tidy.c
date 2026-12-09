@@ -538,7 +538,10 @@ static void tidy_thread(void *arg) {
       if (need) quiet_since = now; /* someone's at work: quiet only counts once they've gone */
       continue;
     }
-    if (need && now >= due) {
+    /* due was worked out before the wait; a change since moved quiet_since, so the next turn
+     * works it out again. Sweeping now would catch a copy part-way and offer only what had
+     * finished. */
+    if (need && !changed && now >= due) {
       need = sweep(t, lib);
       last_sweep = mc_mono_ms();
       streak = need ? streak + 1 : 0;

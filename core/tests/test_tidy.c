@@ -410,6 +410,39 @@ static void test_service(void) {
   free(empty);
 }
 
+/* Music dropped in over a moment, into a folder long quiet, is offered whole: the first change
+ * doesn't set off a sweep straight away, which would see the first part settled first (it
+ * offered one file of two). */
+static void test_service_burst(void) {
+  mc_tidy_start_delay_ms = 50;
+  mc_tidy_quiet_ms = 600;
+  char lib_dir[1200], config[1200];
+  mc_library *lib = known_library(lib_dir, sizeof lib_dir, config, sizeof config);
+  int had = offer_count();
+  mc_tidy *t = NULL;
+  CHECK(mc_tidy_start(lib_dir, config, on_music, NULL, &t) == MC_OK);
+  mc_sleep_ms(2500); /* the start's sweeps done, and long quiet since */
+  CHECK(offer_count() == had);
+  /* Each album written beside the library and moved in whole, as a fast copy lands. */
+  char *stage = in(lib_dir, "../stage");
+  song(stage, "One/01.wav", "One", 1);
+  song(stage, "Two/01.wav", "Two", 1);
+  char *from = in(stage, "One"), *to = in(lib_dir, "One");
+  CHECK(mc_rename(from, to, 0) == MC_OK);
+  free(from);
+  free(to);
+  mc_sleep_ms(200);
+  from = in(stage, "Two"), to = in(lib_dir, "Two");
+  CHECK(mc_rename(from, to, 0) == MC_OK);
+  free(from);
+  free(to);
+  free(stage);
+  CHECK(wait_offers(had + 1, 10000));
+  CHECK(g_offers.last_files == 2 && g_offers.last_releases == 2);
+  mc_tidy_stop(t);
+  mc_library_close(lib);
+}
+
 int main(int argc, char **argv) {
   CHECK(mc_init() == MC_OK);
   mc_mutex_init(&g_offers.lock);
@@ -418,6 +451,7 @@ int main(int argc, char **argv) {
   test_folder_scan();
   test_import_skips_other_files();
   test_service();
+  test_service_burst();
   mc_remove_tree(g_root);
   return TEST_RESULT();
 }
