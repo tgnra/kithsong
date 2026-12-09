@@ -20,6 +20,7 @@
 #include "tagger/musicbrainz.h"
 #include "util/platform.h"
 #include "test.h"
+#include "import_test.h"
 
 #define MIX_ID "11111111-2222-3333-4444-555555555555"
 #define ABUNAI_ID "21111111-2222-3333-4444-555555555555"
@@ -258,7 +259,7 @@ int main(int argc, char **argv) {
   if (it) {
     CHECK(it->kind == MC_IMPORT_SINGLE);
     CHECK(it->state == MC_IMPORT_DONE && it->searched_wider);
-    CHECK(it->match_count == 1 && it->chosen == 0);
+    CHECK(releases(it) == 1 && it->chosen == 0);
     if (it->match_count) CHECK(strcmp(it->matches[0].mb_albumid, MIX_ID) == 0 && !it->matches[0].is_single);
     mc_import_item_free(it);
   }
@@ -275,7 +276,7 @@ int main(int argc, char **argv) {
     char *why = mc_format_alloc(mc_str_plural(MC_STR_IMPORT_JOINED_DISCS, 2), MC_D(2));
     CHECK_STR(it->error, why);
     mc_free(why);
-    CHECK(it->match_count == 1);
+    CHECK(releases(it) == 1);
     if (it->match_count) {
       const mc_import_match *m = &it->matches[0];
       CHECK(strcmp(m->mb_albumid, ABUNAI_ID) == 0 && m->confidence > 0.99 && m->extra_files == 0);

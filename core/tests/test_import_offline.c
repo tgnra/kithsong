@@ -22,6 +22,7 @@
 #include "tagger/musicbrainz.h"
 #include "util/platform.h"
 #include "test.h"
+#include "import_test.h"
 
 /* --- Files --- */
 
@@ -297,7 +298,7 @@ int main(int argc, char **argv) {
       CHECK(it->error && strncmp(it->error, want, strlen(want)) == 0);
       CHECK(it->error && strstr(it->error, "127.0.0.1"));
       CHECK(it->unreachable == 1);
-      CHECK(it->match_count == 0);
+      CHECK(releases(it) == 0);
       mc_import_item_free(it);
     }
 

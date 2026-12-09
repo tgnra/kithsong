@@ -1,5 +1,6 @@
 #include "tagger/match.h"
 
+#include <ctype.h>
 #include <float.h>
 #include <stdlib.h>
 #include <string.h>
@@ -459,10 +460,66 @@ static char *credit_in_form(const mb_credit *c, int form) {
   return out;
 }
 
+/* --- Placeholders ---
+ *
+ * What a ripper or tagger writes when it knows nothing: "Unknown Artist", "Track 01",
+ * "Untitled", and MusicBrainz's own "[unknown]" and "[anonymous]" artists. Such a value says
+ * nothing, so it counts as missing; matched like any other name, "Unknown Artist" would fit
+ * the thousands of recordings credited to [unknown], and "Track 1" every such track. */
+
+/* s lowercased into out without surrounding spaces and brackets, and with a trailing number
+ * ("Track 01", "Untitled_3", "Piste #2") taken off if number is set. Nonzero if it fit. */
+static int placeholder_form(const char *s, char *out, size_t size, int number) {
+  if (!s) return 0;
+  size_t len = strlen(s);
+  if (len >= size) return 0;
+  const char *b = s, *e = s + len;
+  while (b < e && strchr(" []<>()", *b)) b++;
+  while (e > b && strchr(" []<>()", e[-1])) e--;
+  size_t n = (size_t)(e - b);
+  for (size_t i = 0; i < n; i++) out[i] = (char)tolower((unsigned char)b[i]);
+  out[n] = '\0';
+  if (number) {
+    while (n > 0 && isdigit((unsigned char)out[n - 1])) n--;
+    while (n > 0 && strchr(" _-#.", out[n - 1])) n--;
+    out[n] = '\0';
+  }
+  return 1;
+}
+
+static int in_list(const char *s, const char *const *list) {
+  for (; *list; list++)
+    if (strcmp(s, *list) == 0) return 1;
+  return 0;
+}
+
+int mc_placeholder_artist(const char *artist) {
+  static const char *const names[] = {"unknown", "unknown artist", "unknown artists", "artist", "no artist",
+                                      "anonymous", "none", "n/a", "", NULL};
+  char f[64];
+  return artist && placeholder_form(artist, f, sizeof f, 0) && in_list(f, names);
+}
+
+int mc_placeholder_title(const char *title) {
+  static const char *const names[] = {"track", "audio track", "untitled", "untitled track", "unknown track", "unknown title", "no title",
+                                      "piste", "pista", "titel", "titre", NULL};
+  char f[64];
+  return title && placeholder_form(title, f, sizeof f, 1) && in_list(f, names);
+}
+
+int mc_placeholder_album(const char *album) {
+  static const char *const names[] = {"unknown", "unknown album", "untitled", "untitled album", "no album",
+                                      "album", "new album", "", NULL};
+  char f[64];
+  return album && placeholder_form(album, f, sizeof f, 0) && in_list(f, names);
+}
+
 /* How far an artist tag is from a credit: the best of the credit as shown and as its
  * artists' own names and sort names, so "Niwapnel" fits a release credited to "ニワプネル"
- * (sort name "Niwapnel") and "John Smith" one by "Smith, John". */
+ * (sort name "Niwapnel") and "John Smith" one by "Smith, John". A placeholder on either
+ * side can't be compared (-1). */
 static double artist_distance(const char *artist, const char *credited, const mb_credit *c) {
+  if (mc_placeholder_artist(artist) || mc_placeholder_artist(credited)) return -1.0;
   double d = mc_string_distance(artist, credited);
   for (int f = 0; d != 0.0 && artist && f < FORM_COUNT; f++) {
     char *s = credit_in_form(c, f);
@@ -498,10 +555,29 @@ static double length_distance(int a_ms, int b_ms) {
            : (double)diff / (LENGTH_MAX_MS - LENGTH_GRACE_MS);
 }
 
+/* The cost of a length MusicBrainz doesn't have, for a file that has one: the distance of
+ * the parts that could be compared is moved this share of the way towards 1. Added on, not
+ * averaged in: averaged in, a small distance for the unknown part would bring a track whose
+ * title and number are wrong closer, not push it away. So a candidate missing its lengths
+ * ranks below one whose lengths agree, and never gains from what it lacks.
+ *
+ * A release track: the right release with no lengths (common on MusicBrainz) loses only
+ * about half a point of confidence (3% of the track part, 6 of 32.5 units). */
+#define UNKNOWN_TRACK_LENGTH_COST 0.03
+/* A recording, which has only its title and artist besides: artist and title agreeing,
+ * 93.75%, still over the default threshold (though mc_recording_weak keeps it from being
+ * accepted by itself). */
+#define UNKNOWN_RECORDING_LENGTH_COST 0.0625
+
+static double with_unknown_length(double d, double cost) {
+  return d + (1.0 - d) * cost;
+}
+
 double mc_track_distance(const mc_tags *file, const mb_track *track, int abs_index) {
   weighted w = {0, 0};
-  add(&w, mc_string_distance(file->title, track->title), 3.0);
-  add(&w, length_distance(file->duration_ms, track->length_ms), 2.0);
+  if (!mc_placeholder_title(file->title)) add(&w, mc_string_distance(file->title, track->title), 3.0);
+  double length = length_distance(file->duration_ms, track->length_ms);
+  add(&w, length, 2.0);
   if (file->track > 0) {
     /* Multi-disc albums are numbered either per disc or straight through. */
     int same = (file->track == track->number && (!file->disc || file->disc == track->disc)) ||
@@ -509,7 +585,34 @@ double mc_track_distance(const mc_tags *file, const mb_track *track, int abs_ind
     add(&w, same ? 0.0 : 1.0, 1.0);
   }
   add(&w, artist_distance(file->artist, track->artist, &track->credit), 1.0);
-  return w.weight > 0 ? w.sum / w.weight : 0.5;
+  double d = w.weight > 0 ? w.sum / w.weight : 0.5;
+  return length < 0 && file->duration_ms > 0 ? with_unknown_length(d, UNKNOWN_TRACK_LENGTH_COST) : d;
+}
+
+/* Closer than this, a file's title is its track's. */
+#define TITLE_AGREE_MAX 0.25
+
+/* Further than this, a file's artist isn't its track's. */
+#define ARTIST_DISAGREE_MIN 0.5
+
+typedef enum { TRACK_UNSURE, TRACK_AGREES, TRACK_CONTRADICTS } track_verdict;
+
+/* What a file says about being this track by itself. It agrees by its title (not a
+ * placeholder), or failing that by its length and track number together, as a title in
+ * another script or language would need, unless its artist is someone else's. It
+ * contradicts it when both its title and its artist are another's: a different song,
+ * whatever its length and number (an album tag used as a playlist, against a compilation
+ * of that name). */
+static track_verdict track_verdict_of(const mc_tags *file, const mb_track *track, int abs_index) {
+  double title = mc_placeholder_title(file->title) ? -1.0 : mc_string_distance(file->title, track->title);
+  double artist = artist_distance(file->artist, track->artist, &track->credit);
+  int other_artist = artist > ARTIST_DISAGREE_MIN;
+  if (title >= 0 && title <= TITLE_AGREE_MAX) return TRACK_AGREES;
+  if (title > TITLE_AGREE_MAX && other_artist) return TRACK_CONTRADICTS;
+  int number = file->track > 0 && ((file->track == track->number && (!file->disc || file->disc == track->disc)) ||
+                                   file->track == abs_index + 1);
+  if (number && !other_artist && length_distance(file->duration_ms, track->length_ms) == 0.0) return TRACK_AGREES;
+  return TRACK_UNSURE;
 }
 
 /* --- Assignment --- */
@@ -688,6 +791,27 @@ mc_status mc_score_release(const mb_release *rel, const mc_tags *files, int file
   return mc_score_release_map(rel, files, file_count, album, artist, map, out);
 }
 
+void mc_fill_by_number(const mb_release *rel, const mc_tags *files, int file_count, int *map) {
+  int m = rel->track_count;
+  for (int i = 0; i < file_count; i++) {
+    if (map[i] != -1 || files[i].track <= 0) continue;
+    const mc_tags *f = &files[i];
+    for (int j = 0; j < m; j++) {
+      const mb_track *t = &rel->tracks[j];
+      if (mc_track_left_out(rel, j)) continue;
+      /* Numbered per disc on its disc (or on the only one), or straight through. */
+      int fits = (f->track == t->number && (f->disc ? f->disc == t->disc : rel->disc_total <= 1)) ||
+                 (!f->disc && f->track == j + 1);
+      if (!fits) continue;
+      int taken = 0;
+      for (int k = 0; k < file_count && !taken; k++) taken = map[k] == j || map[k] == MC_BY_NUMBER(j);
+      if (taken) continue;
+      map[i] = MC_BY_NUMBER(j);
+      break;
+    }
+  }
+}
+
 mc_status mc_score_release_map(const mb_release *rel, const mc_tags *files, int file_count,
                                const char *album, const char *artist, const int *map,
                                mc_release_score *out) {
@@ -695,6 +819,7 @@ mc_status mc_score_release_map(const mb_release *rel, const mc_tags *files, int 
   out->distance = 1.0;
   out->missing = m;
   out->extra = n;
+  out->weak = 1;
   if (n == 0 || m == 0) return MC_OK;
 
   /* Left-out tracks don't count towards the tracklist; a file the user pairs with one does. */
@@ -702,11 +827,18 @@ mc_status mc_score_release_map(const mb_release *rel, const mc_tags *files, int 
   if (audio)
     for (int j = 0; j < m; j++) scored -= rel->tracks[j].video;
   double track_sum = 0;
+  int agree = 0, contradict = 0, track_artists = 0, tagged = 1;
   for (int i = 0; i < n; i++) {
+    tagged = tagged && files[i].mb_albumid && rel->id && strcmp(files[i].mb_albumid, rel->id) == 0;
     if (map[i] < 0 || map[i] >= m) continue;
-    track_sum += mc_track_distance(&files[i], &rel->tracks[map[i]], map[i]);
+    const mb_track *t = &rel->tracks[map[i]];
+    track_sum += mc_track_distance(&files[i], t, map[i]);
     matched++;
-    matched_scored += !(audio && rel->tracks[map[i]].video);
+    matched_scored += !(audio && t->video);
+    track_verdict v = track_verdict_of(&files[i], t, map[i]);
+    agree += v == TRACK_AGREES;
+    contradict += v == TRACK_CONTRADICTS;
+    track_artists += artist_distance(files[i].artist, t->artist, &t->credit) >= 0;
   }
 
   out->missing = scored - matched_scored;
@@ -714,18 +846,26 @@ mc_status mc_score_release_map(const mb_release *rel, const mc_tags *files, int 
 
   weighted w = {0, 0};
   /* Heavy enough that a wrong title or artist alone drops below the default threshold. */
-  add(&w, mc_album_distance(album, rel->title), 5.0);
+  if (!mc_placeholder_album(album)) add(&w, mc_album_distance(album, rel->title), 5.0);
   /* An album artist tag that names the release's label (a doujin label's releases tagged
    * "SHARPNELSOUND") says nothing about who it's credited to: no part, as for a compilation. */
   double artist_d = artist_distance(artist, rel->artist, &rel->credit);
   double label_d = label_distance(rel, artist);
   int names_label = label_d >= 0 && label_d < LABEL_MATCH_MAX && (artist_d < 0 || label_d < artist_d);
-  if (!is_compilation(rel) && !names_label) add(&w, artist_d, 5.0);
+  int artist_part = !is_compilation(rel) && !names_label;
+  if (artist_part) add(&w, artist_d, 5.0);
   add(&w, matched ? track_sum / matched : 1.0, 6.0);
   add(&w, (double)out->missing / scored, 10.0);
   add(&w, (double)out->extra / n, 6.0);
   add(&w, year_distance(files_year(files, n), rel), 0.5);
   out->distance = w.sum / w.weight;
+
+  /* Enough to accept by itself: who it's by (the album artist, the label it names, or for a
+   * compilation the track artists), and the tracks themselves, at least half of them, with
+   * none of the files plainly another song. A release the files are already tagged with
+   * needs none of that. */
+  int by = (artist_part && artist_d >= 0) || names_label || (matched > 0 && track_artists * 2 >= matched);
+  out->weak = !tagged && !(by && matched > 0 && agree * 2 >= matched && contradict == 0);
   return MC_OK;
 }
 
@@ -733,11 +873,21 @@ double mc_score_recording(const mb_release *rec, const mc_tags *file) {
   if (rec->track_count < 1) return 1.0;
   const mb_track *t = &rec->tracks[0];
   weighted w = {0, 0};
-  double title = mc_string_distance(file->title, t->title);
+  double title = mc_placeholder_title(file->title) ? -1.0 : mc_string_distance(file->title, t->title);
   add(&w, title < 0 ? 1.0 : title, 3.0);
   add(&w, artist_distance(file->artist, t->artist, &t->credit), 3.0);
-  add(&w, length_distance(file->duration_ms, t->length_ms), 2.0);
-  return w.sum / w.weight;
+  double length = length_distance(file->duration_ms, t->length_ms);
+  add(&w, length, 2.0);
+  double d = w.sum / w.weight;
+  return length < 0 && file->duration_ms > 0 ? with_unknown_length(d, UNKNOWN_RECORDING_LENGTH_COST) : d;
+}
+
+int mc_recording_weak(const mb_release *rec, const mc_tags *file) {
+  if (rec->track_count < 1) return 1;
+  const mb_track *t = &rec->tracks[0];
+  return mc_placeholder_title(file->title) || mc_string_distance(file->title, t->title) < 0 ||
+         artist_distance(file->artist, t->artist, &t->credit) < 0 ||
+         length_distance(file->duration_ms, t->length_ms) < 0;
 }
 
 int mc_best_free_track(const mb_release *rel, const mc_tags *file, const int *map, int file_count) {

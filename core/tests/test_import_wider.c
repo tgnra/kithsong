@@ -24,6 +24,7 @@
 #include "tagger/musicbrainz.h"
 #include "util/platform.h"
 #include "test.h"
+#include "import_test.h"
 
 #define CYCLICK_ID "11111111-2222-3333-4444-555555555555"
 #define DANDY_ID "61111111-2222-3333-4444-555555555555"
@@ -270,7 +271,7 @@ int main(int argc, char **argv) {
   it = cyclick >= 0 ? wait_item(imp, cyclick, MC_IMPORT_DONE, 1) : NULL;
   CHECK(it != NULL);
   if (it) {
-    CHECK(it->match_count == 1 && it->chosen == 0);
+    CHECK(releases(it) == 1 && it->chosen == 0);
     CHECK(it->match_count && it->matches[0].confidence > 0.99);
     CHECK(it->match_count && strcmp(it->matches[0].mb_albumid, CYCLICK_ID) == 0);
     mc_import_item_free(it);
@@ -284,7 +285,7 @@ int main(int argc, char **argv) {
   CHECK(it != NULL);
   if (it) {
     CHECK(!it->searched_wider);
-    CHECK(it->match_count == 1 && it->chosen == 0);
+    CHECK(releases(it) == 1 && it->chosen == 0);
     CHECK(it->match_count && it->matches[0].confidence > 0.99);
     CHECK(it->match_count && strcmp(it->matches[0].mb_albumid, DANDY_ID) == 0);
     mc_import_item_free(it);
@@ -292,15 +293,16 @@ int main(int argc, char **argv) {
 
   /* Day: its own album artist fits, so it scores as it always did, perfect but for the
    * missing track: a quarter of the release's tracks, weighing 10 of 32 units (the files
-   * have no year, so the year's half doesn't count). Too good for the extended search by
-   * itself, but partial, so it waits for the user. */
+   * have no year, so the year's half doesn't count), and its tracks' lengths, which the
+   * release doesn't have: 3% of the tracks' 6 units (UNKNOWN_TRACK_LENGTH_COST). Too good
+   * for the extended search by itself, but partial, so it waits for the user. */
   it = day >= 0 ? wait_item(imp, day, MC_IMPORT_REVIEW, 0) : NULL;
   CHECK(it != NULL);
   if (it) {
     CHECK(!it->searched_wider);
-    CHECK(it->match_count == 1);
+    CHECK(releases(it) == 1);
     CHECK(it->match_count && strcmp(it->matches[0].mb_albumid, DAY4_ID) == 0);
-    CHECK(it->match_count && fabs(it->matches[0].confidence - (1.0 - 10.0 / 4 / 32)) < 1e-6);
+    CHECK(it->match_count && fabs(it->matches[0].confidence - (1.0 - (10.0 / 4 + 6 * 0.03) / 32)) < 1e-6);
     mc_import_item_free(it);
   }
   CHECK(g_searches_by == 1);
@@ -312,7 +314,7 @@ int main(int argc, char **argv) {
   it = day >= 0 ? wait_item(imp, day, MC_IMPORT_REVIEW, 1) : NULL;
   CHECK(it != NULL);
   if (it) {
-    CHECK(it->match_count == 2);
+    CHECK(releases(it) == 2);
     CHECK(it->match_count && strcmp(it->matches[0].mb_albumid, DAY_ID) == 0);
     CHECK(it->match_count && it->matches[0].confidence > 0.99);
     CHECK(it->chosen == -1);

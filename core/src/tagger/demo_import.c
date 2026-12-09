@@ -154,10 +154,10 @@ mc_status mc_demo_import_start(mc_import_fn callback, void *user, mc_import **ou
       int n = dm->ntracks;
       for (int t = 0; t < n; t++)
         tracks[i][m][t] = (mc_import_match_track){(char *)d->titles[t], (char *)d->artist, 1, t + 1, length_ms(i, t),
-                                                  t < dm->files_matched ? t : -1};
+                                                  t < dm->files_matched ? t : -1, 0};
       for (int k = 0; k < 4 && dm->extra[k]; k++, n++)
         tracks[i][m][n] = (mc_import_match_track){(char *)dm->extra[k], (char *)d->artist, 1, n + 1,
-                                                  length_ms(i, n), -1};
+                                                  length_ms(i, n), -1, 0};
       im->track_count = n;
     }
   }

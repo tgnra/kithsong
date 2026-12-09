@@ -3256,7 +3256,7 @@ mc_status mc_release_search(mc_library *lib, const char *album_uid, const char *
     watch_progress(lib, i, found);
     mc_status got = mb_lookup_release(ids[i], &rel, &call);
     if (got == MC_OK) {
-      mc_release_score score = {1.0, 0, 0};
+      mc_release_score score = {1.0, 0, 0, 1};
       if (n) st = mc_score_release(&rel, tags, n, cur.title, cur.artist, map, &score);
       if (st == MC_OK) st = release_info_fill(&list->items[list->count++], &rel, 1.0 - score.distance);
     } else if (got == MC_ERR_NET && !list->count) {

@@ -102,7 +102,7 @@ static void fake_track(mb_track *t, char rel, int i, const char *title, int disc
   t->artist_id = mc_strdup(ARTIST_ID);
   t->disc = disc;
   t->number = number;
-  t->length_ms = 0; /* unknown, so only titles and artists count */
+  t->length_ms = 100; /* the files' own: a recording is only accepted with its length to compare */
 }
 
 static void fake_release(mb_release *out, const char *id, const char *title, int year) {

@@ -18,6 +18,7 @@
 #include "tagger/musicbrainz.h"
 #include "util/platform.h"
 #include "test.h"
+#include "import_test.h"
 
 #define REL_ID "11111111-2222-3333-4444-555555555555"
 
@@ -245,8 +246,8 @@ int main(int argc, char **argv) {
     CHECK(wait_all(imp, 2, MC_IMPORT_REVIEW, 20000));
     mc_import_item *it;
     CHECK(mc_import_item_get(imp, 0, &it) == MC_OK);
-    CHECK(it->file_count == 2 && it->match_count == 1);
-    if (it->match_count == 1) CHECK(it->matches[0].track_count == 3 && it->matches[0].tracks[2].file == -1);
+    CHECK(it->file_count == 2 && releases(it) == 1);
+    if (releases(it) == 1) CHECK(it->matches[0].track_count == 3 && it->matches[0].tracks[2].file == -1);
     mc_import_item_free(it);
     int related[4];
     CHECK(mc_import_related(imp, 0, related, 4) == 1 && related[0] == 1);
@@ -280,7 +281,7 @@ int main(int argc, char **argv) {
       mc_sleep_ms(20);
     CHECK(mc_import_item_get(imp, 0, &it) == MC_OK);
     CHECK(it->state == MC_IMPORT_DONE && it->file_count == 3 && it->chosen == 0);
-    if (it->match_count == 1) {
+    if (releases(it) == 1) {
       CHECK(it->matches[0].tracks[2].file == 2);
       CHECK(it->matches[0].extra_files == 0);
       CHECK(it->matches[0].confidence > 0.99); /* the file fits the track it was given */
@@ -324,9 +325,9 @@ int main(int argc, char **argv) {
     CHECK(wait_all(imp, 1, MC_IMPORT_REVIEW, 20000));
     mc_import_item *it;
     CHECK(mc_import_item_get(imp, 0, &it) == MC_OK);
-    CHECK(it->file_count == 3 && it->match_count == 1);
+    CHECK(it->file_count == 3 && releases(it) == 1);
     double before = 1;
-    if (it->match_count == 1) {
+    if (releases(it) == 1) {
       CHECK(it->matches[0].tracks[2].file == -1);
       CHECK(it->matches[0].extra_files == 1);
       before = it->matches[0].confidence;
@@ -338,7 +339,7 @@ int main(int argc, char **argv) {
     CHECK(mc_import_assign(imp, 0, 0, 2, 0, 2) == MC_OK);
     CHECK(wait_all(imp, 1, MC_IMPORT_DONE, 20000));
     CHECK(mc_import_item_get(imp, 0, &it) == MC_OK);
-    if (it->match_count == 1) {
+    if (releases(it) == 1) {
       CHECK(it->matches[0].tracks[2].file == 2 && it->matches[0].extra_files == 0);
       /* Scored again with the file on the track: up, though its title and number are wrong. */
       CHECK(it->matches[0].confidence > before + 0.1);

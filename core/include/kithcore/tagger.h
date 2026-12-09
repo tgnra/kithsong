@@ -196,8 +196,11 @@ typedef enum mc_import_event {
   MC_IMPORT_EV_ITEM_CHANGED, /* arg: item index; its state or candidates changed */
   MC_IMPORT_EV_IDLE,         /* every item is matched and no work is queued */
   MC_IMPORT_EV_OFFLINE,      /* arg: 1 when MusicBrainz can't be reached, 0 when it can again */
-  MC_IMPORT_EV_SLOW          /* arg: an mc_import_slow, why matching is taking longer than
+  MC_IMPORT_EV_SLOW,         /* arg: an mc_import_slow, why matching is taking longer than
                               * usual; MC_IMPORT_SLOW_NONE once it no longer is */
+  MC_IMPORT_EV_ITEM_ADDED    /* arg: the new item's index, always the last: a file the user
+                              * split off into a single of its own (mc_import_split). Items
+                              * are only ever added at the end, so earlier indices stay. */
 } mc_import_event;
 
 /* Why matching is slower than usual (MC_IMPORT_EV_SLOW, mc_import_slow_reason()): for the UI
@@ -250,6 +253,10 @@ typedef struct mc_import_match_track {
   int number;
   int length_ms;
   int file; /* index into mc_import_item.files, or -1 if no file was matched to it */
+  /* The file is on it only by its track number: nothing else about it fits (its title and
+   * length are another's), but no track fitted better and this one was free. It's written as
+   * this track if the match is accepted; the confidence doesn't count it. */
+  int by_number;
 } mc_import_match_track;
 
 typedef struct mc_import_match {
@@ -271,6 +278,14 @@ typedef struct mc_import_match {
   int extra_files;    /* files left over after matching */
   mc_import_match_track *tracks;
   int track_count;
+  /* Not a release but the files' own album, artist and track numbers ("Existing tags"), for
+   * an album: a track for each number up to the highest (or the number of files, if more),
+   * each file on its number's track if another hasn't got it, titled as the file is. Its
+   * confidence is half the share of files on tracks, so 50% when each has its own number,
+   * and it's never accepted by itself. The user numbers the rest with mc_import_assign
+   * (which doesn't import it, unlike a release's) and mc_import_unmatch, then accepts it:
+   * imported as-is, numbered as placed; files on no track have no number. */
+  int existing_tags;
 } mc_import_match;
 
 typedef struct mc_import_file {
@@ -298,6 +313,9 @@ typedef struct mc_import_item {
   int unreachable; /* in review because MusicBrainz couldn't be reached (see "Offline") */
   char *error;  /* set when state is MC_IMPORT_FAILED; may say why it's in review or pending */
   mc_import_outcome outcome;
+  /* Imported as-is (mc_import_accept_as_is), its files would be under no album, as loose
+   * tracks: their tags name none, nor does the folder. Only for more than one file. */
+  int as_is_loose;
   int replaced_files;  /* files swapped for higher quality ones */
   int duplicate_files; /* files skipped because the library already has them */
   mc_import_file *removed; /* files removed from the import (mc_import_remove), in the order
@@ -323,6 +341,11 @@ void mc_import_item_free(mc_import_item *item);
  * reported through MC_IMPORT_EV_ITEM_CHANGED. */
 mc_status mc_import_accept(mc_import *imp, int item, int match);
 mc_status mc_import_accept_as_is(mc_import *imp, int item); /* keep existing tags */
+/* Takes file `file` off the track it's on in match `match` of an item in review, for the
+ * user to put on another (mc_import_assign). In a release, files on tracks only by their
+ * numbers (by_number) stay where they are, and no others are put on theirs. Queued; nothing
+ * is imported. Not for a recording's match. */
+mc_status mc_import_unmatch(mc_import *imp, int item, int match, int file);
 mc_status mc_import_skip(mc_import *imp, int item);
 /* Searches again with user-supplied terms. title is the album, or the track for a single. */
 mc_status mc_import_search(mc_import *imp, int item, const char *artist, const char *title);
@@ -356,6 +379,22 @@ mc_status mc_import_assign(mc_import *imp, int item, int match, int track, int f
  * with MC_IMPORT_OUTCOME_REMOVED) and indices are valid. Queued; file indices change. */
 mc_status mc_import_remove(mc_import *imp, int item, int file);
 mc_status mc_import_put_back(mc_import *imp, int item, int removed);
+
+/* "Treat as single": file `file` of an item in review becomes a single of its own, searched
+ * for as one (and accepted by itself if it matches well enough, as any single is). It's a
+ * new item at the end (MC_IMPORT_EV_ITEM_ADDED), and the item it left is rescored as for
+ * mc_import_remove, or, when it was an album item's only file, that item becomes the single.
+ * MC_ERR_INVALID_ARG unless the item is in review and the index valid, or for a single's only
+ * file (it's one already). Queued; file indices change. */
+mc_status mc_import_split(mc_import *imp, int item, int file);
+
+/* "Send to album": file `file` of item `from_item` joins album item `to_item`, both in review.
+ * Each of to_item's matches pairs it with the free track it suits best (or none), as
+ * mc_import_put_back does, and both items are rescored; neither is written, so the user can
+ * check the pairing (mc_import_assign fixes it) and accept. from_item left with no files
+ * becomes MC_IMPORT_SKIPPED with MC_IMPORT_OUTCOME_MOVED. MC_ERR_INVALID_ARG unless both are
+ * in review, to_item is an album and not from_item, and the index is valid. Queued. */
+mc_status mc_import_move(mc_import *imp, int from_item, int file, int to_item);
 
 /* Other items whose folder is item's folder or inside it (a disc folder, say): where files
  * that belong to item but were grouped apart from it are. Fills up to max indices into out and

@@ -22,6 +22,7 @@
 #include "tagger/musicbrainz.h"
 #include "util/platform.h"
 #include "test.h"
+#include "import_test.h"
 
 #define REL_ID "11111111-2222-3333-4444-555555555555"
 
@@ -240,8 +241,8 @@ int main(int argc, char **argv) {
     mc_import_item *it;
     double full = 1, complete = 0, lacking = 1;
     CHECK(mc_import_item_get(imp, 0, &it) == MC_OK);
-    CHECK(it->file_count == 4 && it->match_count == 1 && it->removed_count == 0);
-    if (it->match_count == 1) {
+    CHECK(it->file_count == 4 && releases(it) == 1 && it->removed_count == 0);
+    if (releases(it) == 1) {
       CHECK(it->matches[0].extra_files == 1);
       CHECK(it->matches[0].tracks[1].file == 1);
       full = it->matches[0].confidence;
@@ -263,7 +264,7 @@ int main(int argc, char **argv) {
       CHECK(it->state == MC_IMPORT_REVIEW);
       CHECK(ends_with(it->removed[0].path, "04.wav"));
       CHECK_STR(it->removed[0].title, "Bonus");
-      if (it->match_count == 1) {
+      if (releases(it) == 1) {
         CHECK(it->matches[0].extra_files == 0);
         complete = it->matches[0].confidence;
         CHECK(complete > full);
@@ -278,7 +279,7 @@ int main(int argc, char **argv) {
     if (it) {
       CHECK(it->state == MC_IMPORT_REVIEW);
       CHECK(ends_with(it->removed[1].path, "02.wav"));
-      if (it->match_count == 1) {
+      if (releases(it) == 1) {
         CHECK(it->matches[0].tracks[0].file == 0);
         CHECK(it->matches[0].tracks[1].file == -1);
         CHECK(it->matches[0].tracks[2].file == 1);
@@ -295,7 +296,7 @@ int main(int argc, char **argv) {
     CHECK((it = wait_counts(imp, 0, 3, 1, 20000)) != NULL);
     if (it) {
       CHECK(ends_with(it->files[1].path, "02.wav"));
-      if (it->match_count == 1) {
+      if (releases(it) == 1) {
         for (int j = 0; j < 3; j++) CHECK(it->matches[0].tracks[j].file == j);
         CHECK(it->matches[0].confidence > lacking);
         CHECK(it->matches[0].confidence > complete - 1e-9 && it->matches[0].confidence < complete + 1e-9);
@@ -337,7 +338,7 @@ int main(int argc, char **argv) {
     CHECK(mc_import_put_back(imp, 0, 0) == MC_ERR_INVALID_ARG);
     CHECK(mc_import_item_get(imp, 0, &it) == MC_OK);
     CHECK(it->removed_count == 2);
-    if (it->match_count == 1) CHECK(it->matches[0].tracks[1].file == -1);
+    if (releases(it) == 1) CHECK(it->matches[0].tracks[1].file == -1);
     mc_import_item_free(it);
     mc_import_free(imp);
   }

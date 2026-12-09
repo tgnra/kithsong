@@ -35,6 +35,10 @@ typedef struct mc_release_score {
   double distance;
   int missing; /* release tracks with no file, left-out ones aside */
   int extra;   /* files with no release track */
+  /* Too little agrees to accept it by itself, however it scores: no artist could be
+   * compared, or fewer than half the files agree with their tracks by title (or by length
+   * and number), and the files aren't tagged with this release. */
+  int weak;
 } mc_release_score;
 
 /* Scores a release against a group of files and fills map[file] with the release track
@@ -50,8 +54,30 @@ mc_status mc_score_release_map(const mb_release *rel, const mc_tags *files, int 
                                const char *album, const char *artist, const int *map,
                                mc_release_score *out);
 
+/* Pairs each unpaired file (map[i] == -1) that has a track number with the track of that
+ * number, if no file has it: on the file's disc (or the release's only one), or counting
+ * straight through. Such a pair is stored as MC_BY_NUMBER(track), below -1, so whatever
+ * reads map as "paired if >= 0" (scoring, completeness, mc_best_free_track) still takes the
+ * file as unpaired: a release that needs them is no better for them, and never complete. For
+ * showing the user where the files would go, and writing them there if the user accepts. */
+#define MC_BY_NUMBER(track) (-2 - (track))
+/* The track a map entry puts its file on, paired or by number, or -1. */
+#define MC_MAP_TRACK(v) ((v) >= 0 ? (v) : (v) <= -2 ? -2 - (v) : -1)
+void mc_fill_by_number(const mb_release *rel, const mc_tags *files, int file_count, int *map);
+
 /* Scores a one-track release (a recording found for a loose track) against one file. */
 double mc_score_recording(const mb_release *rec, const mc_tags *file);
+
+/* Whether too little was compared to accept a recording by itself, however it scores:
+ * one of title, artist and length couldn't be (missing on one side, or a placeholder). A
+ * common title with a length that fits, or an artist of the same name, isn't enough. */
+int mc_recording_weak(const mb_release *rec, const mc_tags *file);
+
+/* Values that say nothing ("Unknown Artist", MusicBrainz's "[unknown]", "Track 01",
+ * "Untitled", "Unknown Album"), which scoring treats as missing. */
+int mc_placeholder_artist(const char *artist);
+int mc_placeholder_title(const char *title);
+int mc_placeholder_album(const char *album);
 
 /* The release track that suits file best among those no file in map (file_count long) has,
  * left-out tracks aside, if it's close enough for mc_score_release to pair them; else -1.

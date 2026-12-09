@@ -49,6 +49,9 @@ typedef struct review {
   GSimpleAction *assign;
   GSimpleAction *use_file; /* the missing tracks' Choose File menus: (track, from_item, file) */
   GSimpleAction *remove_file, *put_back; /* (from_item, file): mc_import_remove, mc_import_put_back */
+  GSimpleAction *split_file;             /* (from_item, file): mc_import_split, Treat as Single */
+  GSimpleAction *move_file;              /* (from_item, file, to_item): mc_import_move, Send to Album */
+  GSimpleAction *unmatch;                /* (match, file): mc_import_unmatch, Unmatch */
   int assign_track, assign_from, assign_file;
   GArray *candidates; /* of candidate: what the Choose File menus list, built when one opens */
 
@@ -465,6 +468,19 @@ static void on_event(import_view *v, mc_import_event ev, int arg) {
         new_item_row(v, i);
         refresh_row(v, i);
       }
+      break;
+    case MC_IMPORT_EV_ITEM_ADDED: /* a file split off into a single: always the last */
+      if (arg != v->item_count) break;
+      v->states = g_renew(mc_import_state, v->states, (size_t)arg + 2);
+      v->unreachable = g_renew(gboolean, v->unreachable, (size_t)arg + 2);
+      v->rows = g_renew(item_row, v->rows, (size_t)arg + 2);
+      v->states[arg] = MC_IMPORT_PENDING;
+      v->unreachable[arg] = FALSE;
+      memset(&v->rows[arg], 0, sizeof v->rows[arg]);
+      v->item_count = arg + 1;
+      new_item_row(v, arg);
+      refresh_row(v, arg);
+      update_status(v);
       break;
     case MC_IMPORT_EV_ITEM_CHANGED: {
       if (arg < 0 || arg >= v->item_count) break;
@@ -950,6 +966,7 @@ static void review_fill_tracks(review *r, int match) {
         join(sub, sizeof sub, f->title);
         format_length(f->duration_ms, len, sizeof len);
         join(sub, sizeof sub, len);
+        if (t->by_number) join(sub, sizeof sub, mc_str(MC_STR_IMPORT_BY_NUMBER));
       } else {
         join(sub, sizeof sub, mc_str(MC_STR_IMPORT_TRACK_MISSING));
         missing++;
@@ -1025,6 +1042,9 @@ static void review_set_busy(review *r, gboolean busy) {
   const mc_import_item *it = r->snap;
   gtk_widget_set_sensitive(r->use, !busy && it->match_count > 0);
   gtk_widget_set_sensitive(r->as_is, !busy);
+  /* Kept as they are, files whose tags name no album come in as loose tracks: say so. */
+  gtk_button_set_label(GTK_BUTTON(r->as_is),
+                       mc_str_mnemonic(it->as_is_loose ? MC_STR_IMPORT_AS_SINGLES : MC_STR_IMPORT_AS_TAGGED));
   gtk_widget_set_sensitive(r->skip, !busy && it->state != MC_IMPORT_DONE);
   gtk_widget_set_sensitive(r->search, !busy);
   /* Albums and single tracks alike; once it has run, a manual search brings it back. */
@@ -1091,18 +1111,114 @@ static void popup_tracks_menu(review *r, GMenu *model, double x, double y) {
   gtk_popover_popup(GTK_POPOVER(r->menu));
 }
 
-/* Right-click on a track with a file, while the item is in review: Remove from Import. TRUE if
- * it was one. */
-static gboolean remove_menu(review *r, GtkGestureClick *click, double x, double y) {
+/* How many tracks an album's best match has no file for. */
+static int missing_tracks(const mc_import_item *it) {
+  int n = 0;
+  if (it->match_count)
+    for (int i = 0; i < it->matches[0].track_count; i++) n += it->matches[0].tracks[i].file < 0;
+  return n;
+}
+
+typedef struct album_choice {
+  int item, missing;
+  char *label;
+} album_choice;
+
+static int by_missing(gconstpointer a, gconstpointer b) {
+  const album_choice *x = a, *y = b;
+  if ((x->missing > 0) != (y->missing > 0)) return x->missing > 0 ? -1 : 1;
+  return x->item - y->item;
+}
+
+/* The Send to Album submenu for from_item's file `file`: the other albums in review, those
+ * missing tracks first (the file may be one of them). NULL if there are none. */
+static GMenuModel *albums_menu(review *r, int from_item, int file) {
+  import_view *v = r->v;
+  GArray *choices = g_array_new(FALSE, TRUE, sizeof(album_choice));
+  for (int i = 0; i < v->item_count; i++) {
+    if (i == from_item || v->states[i] != MC_IMPORT_REVIEW) continue;
+    mc_import_item *it;
+    if (mc_import_item_get(v->imp, i, &it) != MC_OK) continue;
+    if (it->kind == MC_IMPORT_ALBUM && it->state == MC_IMPORT_REVIEW && it->file_count > 0) {
+      album_choice c = {i, missing_tracks(it), NULL};
+      const char *artist = it->artist ? it->artist : mc_str(MC_STR_UNKNOWN_VALUE);
+      const char *album = it->album ? it->album : mc_str(MC_STR_UNKNOWN_VALUE);
+      char *text = c.missing ? mc_format_alloc(mc_str_plural(MC_STR_IMPORT_ALBUM_CHOICE_MISSING, c.missing), MC_S(artist),
+                                               MC_S(album), MC_D(c.missing))
+                             : mc_format_alloc(mc_str(MC_STR_IMPORT_ALBUM_CHOICE), MC_S(artist), MC_S(album));
+      c.label = menu_label(text);
+      mc_free(text);
+      g_array_append_val(choices, c);
+    }
+    mc_import_item_free(it);
+  }
+  GMenu *menu = NULL;
+  if (choices->len) {
+    g_array_sort(choices, by_missing);
+    menu = g_menu_new();
+    for (guint i = 0; i < choices->len; i++) {
+      album_choice *c = &g_array_index(choices, album_choice, i);
+      GMenuItem *item = g_menu_item_new(c->label, NULL);
+      g_menu_item_set_action_and_target_value(item, "review.move-file", g_variant_new("(iii)", from_item, file, c->item));
+      g_menu_append_item(menu, item);
+      g_object_unref(item);
+    }
+  }
+  for (guint i = 0; i < choices->len; i++) g_free(g_array_index(choices, album_choice, i).label);
+  g_array_free(choices, TRUE);
+  return menu ? G_MENU_MODEL(menu) : NULL;
+}
+
+/* Right-click on a file (on its track, or one no track took) of an item in review: Remove
+ * from Import, Treat as Single and Send to Album. Not with a missing track selected too:
+ * that's Use as Track's. TRUE if it was one. */
+static gboolean file_menu(review *r, GtkGesture *gesture, double x, double y) {
   GtkListBoxRow *at = gtk_list_box_get_row_at_y(GTK_LIST_BOX(r->tracks), (int)y);
   const review_row *rr = at ? g_object_get_data(G_OBJECT(at), "review-row") : NULL;
-  if (!rr || rr->track < 0 || rr->file < 0 || !r->snap || r->snap->state != MC_IMPORT_REVIEW) return FALSE;
-  gtk_gesture_set_state(GTK_GESTURE(click), GTK_EVENT_SEQUENCE_CLAIMED);
+  if (!rr || rr->removed || rr->file < 0 || !r->snap) return FALSE;
+  GList *rows = gtk_list_box_get_selected_rows(GTK_LIST_BOX(r->tracks));
+  int selected = (int)g_list_length(rows);
+  g_list_free(rows);
+  if (selected > 1) return FALSE;
+
+  mc_import_item *from = r->snap;
+  if (rr->from_item != r->item && mc_import_item_get(r->v->imp, rr->from_item, &from) != MC_OK) return FALSE;
+  gboolean open = from->state == MC_IMPORT_REVIEW && rr->file < from->file_count;
+  gboolean splittable = open && (from->file_count > 1 || from->kind == MC_IMPORT_ALBUM);
+  GMenuModel *albums = open ? albums_menu(r, rr->from_item, rr->file) : NULL;
+  if (from != r->snap) mc_import_item_free(from);
+  /* A track's file is removed from here; a file no track took has its own button too. */
+  gboolean removable = open && rr->from_item == r->item;
+  /* A file on a track of the match shown can leave it, but not a recording's one track. */
+  const mc_import_match *shown =
+    r->selected >= 0 && r->selected < r->snap->match_count ? &r->snap->matches[r->selected] : NULL;
+  gboolean unmatchable = removable && rr->track >= 0 && shown && !shown->is_single;
+  if (!removable && !splittable && !albums) return FALSE;
+
+  gtk_gesture_set_state(gesture, GTK_EVENT_SEQUENCE_CLAIMED);
   GMenu *model = g_menu_new();
-  GMenuItem *item = g_menu_item_new(mc_str(MC_STR_IMPORT_REMOVE_FROM_IMPORT), NULL);
-  g_menu_item_set_action_and_target_value(item, "review.remove-file", g_variant_new("(ii)", rr->from_item, rr->file));
-  g_menu_append_item(model, item);
-  g_object_unref(item);
+  if (unmatchable) {
+    GMenuItem *item = g_menu_item_new(mc_str(MC_STR_IMPORT_UNMATCH), NULL);
+    g_menu_item_set_action_and_target_value(item, "review.unmatch", g_variant_new("(ii)", r->selected, rr->file));
+    g_menu_append_item(model, item);
+    g_object_unref(item);
+  }
+  if (removable) {
+    GMenuItem *item = g_menu_item_new(mc_str(MC_STR_IMPORT_REMOVE_FROM_IMPORT), NULL);
+    g_menu_item_set_action_and_target_value(item, "review.remove-file", g_variant_new("(ii)", rr->from_item, rr->file));
+    g_menu_append_item(model, item);
+    g_object_unref(item);
+  }
+  if (splittable) {
+    GMenuItem *item = g_menu_item_new(mc_str(MC_STR_IMPORT_TREAT_AS_SINGLE), NULL);
+    g_menu_item_set_action_and_target_value(item, "review.split-file", g_variant_new("(ii)", rr->from_item, rr->file));
+    g_menu_append_item(model, item);
+    g_object_unref(item);
+  }
+  if (albums) {
+    g_menu_append_submenu(model, mc_str(MC_STR_IMPORT_SEND_TO_ALBUM), albums);
+    g_object_unref(albums);
+  }
   popup_tracks_menu(r, model, x, y);
   g_object_unref(model);
   return TRUE;
@@ -1113,7 +1229,7 @@ static void on_tracks_menu(GtkGestureClick *click, int n_press, double x, double
   review *r = data;
   const mc_import_item *it = r->snap;
   int match = r->selected;
-  if (r->v->imp && remove_menu(r, click, x, y)) return;
+  if (r->v->imp && file_menu(r, GTK_GESTURE(click), x, y)) return;
   if (!it || !r->v->imp || match < 0 || match >= it->match_count || it->kind != MC_IMPORT_ALBUM) return;
   const mc_import_match *m = &it->matches[match];
 
@@ -1159,6 +1275,12 @@ static void on_tracks_menu(GtkGestureClick *click, int n_press, double x, double
   mc_free(label);
   popup_tracks_menu(r, model, x, y);
   g_object_unref(model);
+}
+
+/* A long press on a file, on a touch screen: its menu, as a right-click. */
+static void on_tracks_long_press(GtkGestureLongPress *press, double x, double y, gpointer data) {
+  review *r = data;
+  if (r->v->imp) file_menu(r, GTK_GESTURE(press), x, y);
 }
 
 /* After a track got its file. */
@@ -1225,12 +1347,18 @@ static void on_use_file(GSimpleAction *action, GVariant *param, gpointer data) {
   review_assign(data, track, from_item, file); /* as Use as Track */
 }
 
-/* Removes from_item's file `file` from the import, or puts back its removed file `file`. The
- * import thread does it when it gets to it, and the review refreshes then (r->edit). */
-static void review_edit(review *r, int from_item, int file, gboolean put_back) {
+typedef enum { EDIT_REMOVE, EDIT_PUT_BACK, EDIT_SPLIT, EDIT_MOVE, EDIT_UNMATCH } edit_kind;
+
+/* Removes from_item's file `file` from the import, puts back its removed file `file`, makes it
+ * a single of its own, or sends it to album to_item. The import thread does it when it gets
+ * to it, and the review refreshes then (r->edit). */
+static void review_edit(review *r, edit_kind kind, int from_item, int file, int to_item) {
   if (!r->v->imp || r->edit.active || r->pending.active) return;
-  mc_status st = put_back ? mc_import_put_back(r->v->imp, from_item, file)
-                          : mc_import_remove(r->v->imp, from_item, file);
+  mc_status st = kind == EDIT_PUT_BACK ? mc_import_put_back(r->v->imp, from_item, file)
+                 : kind == EDIT_SPLIT  ? mc_import_split(r->v->imp, from_item, file)
+                 : kind == EDIT_MOVE   ? mc_import_move(r->v->imp, from_item, file, to_item)
+                 : kind == EDIT_UNMATCH ? mc_import_unmatch(r->v->imp, from_item, to_item, file)
+                                       : mc_import_remove(r->v->imp, from_item, file);
   if (st == MC_OK) {
     r->v->idle = FALSE;
     r->edit.active = TRUE;
@@ -1238,6 +1366,9 @@ static void review_edit(review *r, int from_item, int file, gboolean put_back) {
     review_set_busy(r, TRUE);
     g_simple_action_set_enabled(r->remove_file, FALSE);
     g_simple_action_set_enabled(r->put_back, FALSE);
+    g_simple_action_set_enabled(r->split_file, FALSE);
+    g_simple_action_set_enabled(r->move_file, FALSE);
+    g_simple_action_set_enabled(r->unmatch, FALSE);
     update_status(r->v);
   } else {
     alert(GTK_WIDGET(r->dialog), mc_str(MC_STR_LINUX_IMPORT_ITEM_BUSY_TITLE), mc_str(MC_STR_IMPORT_ITEM_BUSY));
@@ -1248,14 +1379,37 @@ static void on_remove_file(GSimpleAction *action, GVariant *param, gpointer data
   (void)action;
   int from_item, file;
   g_variant_get(param, "(ii)", &from_item, &file);
-  review_edit(data, from_item, file, FALSE);
+  review_edit(data, EDIT_REMOVE, from_item, file, -1);
+}
+
+static void on_split_file(GSimpleAction *action, GVariant *param, gpointer data) {
+  (void)action;
+  int from_item, file;
+  g_variant_get(param, "(ii)", &from_item, &file);
+  review_edit(data, EDIT_SPLIT, from_item, file, -1);
+}
+
+/* Unmatch: the review's item; to_item carries the match. */
+static void on_unmatch(GSimpleAction *action, GVariant *param, gpointer data) {
+  (void)action;
+  review *r = data;
+  int match, file;
+  g_variant_get(param, "(ii)", &match, &file);
+  review_edit(r, EDIT_UNMATCH, r->item, file, match);
+}
+
+static void on_move_file(GSimpleAction *action, GVariant *param, gpointer data) {
+  (void)action;
+  int from_item, file, to_item;
+  g_variant_get(param, "(iii)", &from_item, &file, &to_item);
+  review_edit(data, EDIT_MOVE, from_item, file, to_item);
 }
 
 static void on_put_back(GSimpleAction *action, GVariant *param, gpointer data) {
   (void)action;
   int from_item, file;
   g_variant_get(param, "(ii)", &from_item, &file);
-  review_edit(data, from_item, file, TRUE);
+  review_edit(data, EDIT_PUT_BACK, from_item, file, -1);
 }
 
 static void on_match_toggled(GtkCheckButton *check, gpointer data) {
@@ -1316,6 +1470,7 @@ static void review_load(review *r) {
                                   MC_S(m->is_single ? into : m->album ? m->album : unknown));
     mc_free(into);
     char sub[1024] = "", buf[64];
+    if (m->existing_tags) join(sub, sizeof sub, mc_str(MC_STR_IMPORT_EXISTING_TAGS));
     if (m->year) {
       snprintf(buf, sizeof buf, "%d", m->year);
       join(sub, sizeof sub, buf);
@@ -1358,6 +1513,9 @@ static void review_load(review *r) {
   gboolean editable = !busy && !r->pending.active && !r->edit.active;
   g_simple_action_set_enabled(r->remove_file, editable);
   g_simple_action_set_enabled(r->put_back, editable);
+  g_simple_action_set_enabled(r->split_file, editable);
+  g_simple_action_set_enabled(r->move_file, editable);
+  g_simple_action_set_enabled(r->unmatch, editable);
 }
 
 static void review_done(review *r, mc_status st) {
@@ -1487,6 +1645,10 @@ static void open_review(import_view *v, int idx) {
   gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(click), GDK_BUTTON_SECONDARY);
   g_signal_connect(click, "released", G_CALLBACK(on_tracks_menu), r);
   gtk_widget_add_controller(r->tracks, GTK_EVENT_CONTROLLER(click));
+  GtkGesture *press = gtk_gesture_long_press_new();
+  gtk_gesture_single_set_touch_only(GTK_GESTURE_SINGLE(press), TRUE);
+  g_signal_connect(press, "pressed", G_CALLBACK(on_tracks_long_press), r);
+  gtk_widget_add_controller(r->tracks, GTK_EVENT_CONTROLLER(press));
   g_signal_connect(r->tracks, "row-activated", G_CALLBACK(on_track_activated), r);
   r->menu = gtk_popover_menu_new_from_model(NULL);
   gtk_popover_set_has_arrow(GTK_POPOVER(r->menu), FALSE);
@@ -1548,6 +1710,18 @@ static void open_review(import_view *v, int idx) {
   g_signal_connect(r->remove_file, "activate", G_CALLBACK(on_remove_file), r);
   g_action_map_add_action(G_ACTION_MAP(group), G_ACTION(r->remove_file));
   g_object_unref(r->remove_file);
+  r->split_file = g_simple_action_new("split-file", G_VARIANT_TYPE("(ii)"));
+  g_signal_connect(r->split_file, "activate", G_CALLBACK(on_split_file), r);
+  g_action_map_add_action(G_ACTION_MAP(group), G_ACTION(r->split_file));
+  g_object_unref(r->split_file);
+  r->move_file = g_simple_action_new("move-file", G_VARIANT_TYPE("(iii)"));
+  g_signal_connect(r->move_file, "activate", G_CALLBACK(on_move_file), r);
+  g_action_map_add_action(G_ACTION_MAP(group), G_ACTION(r->move_file));
+  g_object_unref(r->move_file);
+  r->unmatch = g_simple_action_new("unmatch", G_VARIANT_TYPE("(ii)"));
+  g_signal_connect(r->unmatch, "activate", G_CALLBACK(on_unmatch), r);
+  g_action_map_add_action(G_ACTION_MAP(group), G_ACTION(r->unmatch));
+  g_object_unref(r->unmatch);
   r->put_back = g_simple_action_new("put-back", G_VARIANT_TYPE("(ii)"));
   g_signal_connect(r->put_back, "activate", G_CALLBACK(on_put_back), r);
   g_action_map_add_action(G_ACTION_MAP(group), G_ACTION(r->put_back));

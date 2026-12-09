@@ -510,6 +510,74 @@ static void test_recording(void) {
   /* No title tag at all counts against the candidate instead of being ignored. */
   f.title = NULL;
   CHECK(mc_score_recording(&rec, &f) > 0.3);
+
+  /* Title, artist and length all compared: enough to accept. */
+  f.title = "Hey Ya";
+  CHECK(!mc_recording_weak(&rec, &f));
+
+  /* A recording with no length doesn't beat one whose length agrees, and with nothing to
+   * compare the length with it isn't accepted by itself (an artist of the same name and a
+   * title are not enough), though it still scores high for the review. */
+  mb_track unknown = t;
+  unknown.length_ms = 0;
+  mb_release rec_unknown = rec;
+  rec_unknown.tracks = &unknown;
+  double known = mc_score_recording(&rec, &f), without = mc_score_recording(&rec_unknown, &f);
+  CHECK(without > known);
+  CHECK(without < 0.1);
+  CHECK(mc_recording_weak(&rec_unknown, &f));
+
+  /* An untagged file (a title from its name): who it's by is unknown, so a title and a
+   * length that fits aren't enough. */
+  f.artist = NULL;
+  CHECK(mc_recording_weak(&rec_unknown, &f));
+  CHECK(mc_score_recording(&rec_unknown, &f) > 0.05);
+  CHECK(mc_recording_weak(&rec, &f));
+
+  /* Placeholders count as missing, on either side. */
+  f.artist = "Unknown Artist";
+  CHECK(mc_recording_weak(&rec, &f));
+  f.artist = "Outkast";
+  t.artist = "[unknown]";
+  CHECK(mc_recording_weak(&rec, &f));
+  t.artist = "OutKast";
+  f.title = "Track 01";
+  CHECK(mc_recording_weak(&rec, &f));
+}
+
+/* A release track with no length costs a little, against one whose length agrees. */
+static void test_track_unknown_length(void) {
+  mc_tags f = file(1, "Words", 300000);
+  f.artist = "Low";
+  mb_track known = track(1, "Words", 301000), unknown = track(1, "Words", 0);
+  double with = mc_track_distance(&f, &known, 0), without = mc_track_distance(&f, &unknown, 0);
+  CHECK(NEAR(with, 0));
+  CHECK(without > with);
+  CHECK(without < 0.05);
+  /* A file with no length of its own: nothing to compare, so no cost. */
+  f.duration_ms = 0;
+  CHECK(NEAR(mc_track_distance(&f, &unknown, 0), 0));
+}
+
+static void test_placeholders(void) {
+  static const char *const artists[] = {"Unknown Artist", "unknown", "[unknown]", "<Unknown>", "[anonymous]",
+                                        "No Artist", " Artist ", NULL};
+  for (int i = 0; artists[i]; i++) CHECK(mc_placeholder_artist(artists[i]));
+  static const char *const real_artists[] = {"Rob", "Unknown Mortal Orchestra", "The Unknown", "Artist Vs Poet",
+                                             NULL};
+  for (int i = 0; real_artists[i]; i++) CHECK(!mc_placeholder_artist(real_artists[i]));
+  CHECK(!mc_placeholder_artist(NULL));
+
+  static const char *const titles[] = {"Track 01", "track 1", "Track_3", "Audio Track 12", "Untitled", "Untitled 2",
+                                       "Piste 4", "Titel 7", NULL};
+  for (int i = 0; titles[i]; i++) CHECK(mc_placeholder_title(titles[i]));
+  static const char *const real_titles[] = {"Title", "Unknown", "Track 1 (Remix) by Somebody", "Trackside",
+                                            "Untitled (How Does It Feel)", "1979", "Fingerwave", NULL};
+  for (int i = 0; real_titles[i]; i++) CHECK(!mc_placeholder_title(real_titles[i]));
+
+  CHECK(mc_placeholder_album("Unknown Album"));
+  CHECK(mc_placeholder_album("Untitled"));
+  CHECK(!mc_placeholder_album("Lockdown"));
 }
 
 int main(void) {
@@ -524,5 +592,7 @@ int main(void) {
   test_label();
   test_sort_names();
   test_recording();
+  test_track_unknown_length();
+  test_placeholders();
   return TEST_RESULT();
 }
