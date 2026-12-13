@@ -580,6 +580,41 @@ static void test_placeholders(void) {
   CHECK(!mc_placeholder_album("Lockdown"));
 }
 
+/* Files whose titles and numbers are swapped (INVISIBLE TRIGGER's tracks 18 and 20, 3:48 and
+ * 3:44, tagged the other way round): within the length grace the tags would pair them, but
+ * each file's length fits the other's track, so they trade. Lengths a few seconds off with
+ * nothing to trade with, or fitting two tracks, leave the pairing alone. */
+static void test_swapped_lengths(void) {
+  mb_track tracks[] = {track(1, "Sunflower", 274000), track(2, "Whore", 228000),
+                       track(3, "Dinosaur Act", 224000), track(4, "Like a Forest", 180000)};
+  mb_release rel = {0};
+  rel.title = "Things We Lost in the Fire";
+  rel.artist = "Low";
+  rel.year = 2001;
+  rel.tracks = tracks;
+  rel.track_count = 4;
+
+  mc_tags files[] = {file(1, "Sunflower", 274000), file(2, "Whore", 224000),
+                     file(3, "Dinosaur Act", 228000), file(4, "Like a Forest", 184000)};
+  int map[4];
+  mc_release_score s;
+  CHECK(mc_score_release(&rel, files, 4, "Things We Lost in the Fire", "Low", map, &s) == MC_OK);
+  CHECK(map[0] == 0 && map[1] == 2 && map[2] == 1 && map[3] == 3);
+  CHECK(s.missing == 0 && s.extra == 0);
+
+  /* Only one file off: nothing to trade with. */
+  files[1].duration_ms = 228000;
+  files[2].duration_ms = 232000;
+  CHECK(mc_score_release(&rel, files, 4, "Things We Lost in the Fire", "Low", map, &s) == MC_OK);
+  CHECK(map[0] == 0 && map[1] == 1 && map[2] == 2 && map[3] == 3);
+
+  /* Two files off, but one doesn't fit the other's track: no move that closes up. */
+  files[1].duration_ms = 224000;
+  files[2].duration_ms = 236000;
+  CHECK(mc_score_release(&rel, files, 4, "Things We Lost in the Fire", "Low", map, &s) == MC_OK);
+  CHECK(map[1] == 1 && map[2] == 2);
+}
+
 int main(void) {
   test_strings();
   test_title_decorations();
@@ -587,6 +622,7 @@ int main(void) {
   test_title_subtitles();
   test_assign();
   test_release();
+  test_swapped_lengths();
   test_video_discs();
   test_various();
   test_label();

@@ -475,6 +475,7 @@ int album_grid_reload(GtkWidget *widget, mc_library *lib) {
   grid_keep(widget, keep);
   mc_album_list *list = NULL;
   if (lib && mc_library_list_albums(lib, &list) != MC_OK) list = NULL;
+  mc_album_list_sort_by_title(list);
   guint n = list ? (guint)list->count : 0;
   AlbumItem **items = g_new0(AlbumItem *, n + 1);
   for (guint i = 0; i < n; i++) items[i] = album_item_new(&list->items[i]);

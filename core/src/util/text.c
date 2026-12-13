@@ -104,3 +104,39 @@ int mc_text_fold(uint32_t c, uint32_t out[3]) {
   if (c >= 0xFF01 && c <= 0xFF5E) return mc_text_fold(c - 0xFEE0, out); /* fullwidth ASCII */
   return one(c, out);
 }
+
+uint32_t mc_case_fold(uint32_t c) {
+  if (c >= 'A' && c <= 'Z') return c + 32;
+  if (c == 0xB5) return 0x3BC; /* micro sign: Greek mu, as Java's upper-then-lower case makes it */
+  if (c < 0xC0) return c;
+  if (c <= 0xDE) return c == 0xD7 ? c : c + 32;
+  if (c >= 0x100 && c <= 0x17F) {
+    /* Pairs, capital first: even capitals up to U+0137 and from U+014A, odd ones between. */
+    if (c == 0x130 || c == 0x131) return 'i';
+    if (c == 0x17F) return 's';
+    if (c == 0x178) return 0xFF;
+    if ((c >= 0x139 && c <= 0x148) || (c >= 0x179 && c <= 0x17E)) return c & 1 ? c + 1 : c;
+    if (c == 0x138 || c == 0x149) return c;
+    return c & 1 ? c : c + 1;
+  }
+  if (c == 0x386) return 0x3AC;
+  if (c >= 0x388 && c <= 0x38A) return c + 37;
+  if (c == 0x38C) return 0x3CC;
+  if (c == 0x38E || c == 0x38F) return c + 63;
+  if (c >= 0x391 && c <= 0x3AB && c != 0x3A2) return c + 32;
+  if (c == 0x3C2) return 0x3C3; /* final sigma, as Java's upper-then-lower case makes it */
+  if (c >= 0x400 && c <= 0x40F) return c + 80;
+  if (c >= 0x410 && c <= 0x42F) return c + 32;
+  if (c >= 0xFF21 && c <= 0xFF3A) return c + 32;
+  return c;
+}
+
+int mc_utf8_casecmp(const char *a, const char *b) {
+  if (!a || !b) return a ? 1 : b ? -1 : 0;
+  const unsigned char *p = (const unsigned char *)a, *q = (const unsigned char *)b;
+  while (*p && *q) {
+    uint32_t x = mc_case_fold(mc_utf8_next(&p)), y = mc_case_fold(mc_utf8_next(&q));
+    if (x != y) return x < y ? -1 : 1;
+  }
+  return *p ? 1 : *q ? -1 : 0;
+}

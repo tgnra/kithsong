@@ -20,6 +20,14 @@ uint32_t mc_utf8_next(const unsigned char **s);
  * (e.g. CJK) are kept as they are. */
 int mc_text_fold(uint32_t c, uint32_t out[3]);
 
+/* c in lower case, case being all that's folded (accents are kept): for Latin-1, Latin
+ * Extended-A, Greek, Cyrillic and fullwidth Latin letters; others as they are. */
+uint32_t mc_case_fold(uint32_t c);
+
+/* Compares two UTF-8 strings ignoring case (mc_case_fold), by code point, as Android's
+ * String.CASE_INSENSITIVE_ORDER does. NULL sorts first. */
+int mc_utf8_casecmp(const char *a, const char *b);
+
 /* What two names must share to be the same name, for sync's duplicate merging: name folded as
  * above, its punctuation gone, its words one space apart, and a leading "The" gone. malloc'd,
  * or NULL if out of memory or nothing is left of it ("!!!"), which matches nothing. */

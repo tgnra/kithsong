@@ -477,7 +477,7 @@ static void read_albums(tile **tiles, wchar_t ***dirs, int *n) {
   mc_album_list *list = NULL;
   if (g.lib && g.view == AGV_GROUP && g.group_smart) mc_library_list_smart_albums(g.lib, g.group_uid, &list);
   else if (g.lib && g.view == AGV_GROUP) mc_library_list_album_group_albums(g.lib, g.group_uid, &list);
-  else if (g.lib) mc_library_list_albums(g.lib, &list);
+  else if (g.lib && mc_library_list_albums(g.lib, &list) == MC_OK) mc_album_list_sort_by_title(list);
   *n = list ? list->count : 0;
   *tiles = *n ? calloc((size_t)*n, sizeof **tiles) : NULL;
   *dirs = *n ? calloc((size_t)*n, sizeof **dirs) : NULL;

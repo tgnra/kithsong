@@ -5,6 +5,7 @@
 #include "library/library_internal.h"
 #include "test.h"
 #include "util/platform.h"
+#include "util/text.h"
 #include "util/uid.h"
 
 static int changelog_count(sqlite3 *db, const char *where) {
@@ -2177,6 +2178,26 @@ static void test_albums_tracks(const char *scratch) {
   mc_library_close(lib);
 }
 
+/* The Albums page's order: by title ignoring case (but not accents), same titles in the
+ * core's order, as Android's String.CASE_INSENSITIVE_ORDER sorts them. */
+static void test_albums_by_title(void) {
+  CHECK(mc_utf8_casecmp("abc", "ABC") == 0);
+  CHECK(mc_utf8_casecmp("\xC3\x89T\xC3\x89", "\xC3\xA9t\xC3\xA9") == 0); /* ÉTÉ, été */
+  CHECK(mc_utf8_casecmp("e", "\xC3\xA9") < 0);                            /* accents kept */
+  CHECK(mc_utf8_casecmp("\xCE\xA9", "\xCF\x89") == 0);                    /* Ω, ω */
+  CHECK(mc_utf8_casecmp("ab", "abc") < 0 && mc_utf8_casecmp("_", "a") < 0);
+
+  char *titles[] = {"invisible trigger", "Beats", "INVISIBLE TRIGGER", "alpha", "Zebra", NULL};
+  char *artists[] = {"1", "2", "3", "4", "5"};
+  mc_album_info items[6] = {0};
+  for (int i = 0; i < 6; i++) items[i].title = titles[i], items[i].artist = i < 5 ? artists[i] : "6";
+  mc_album_list list = {items, 6};
+  mc_album_list_sort_by_title(&list);
+  const char *want[] = {"6", "4", "2", "1", "3", "5"};
+  for (int i = 0; i < 6; i++) CHECK(!strcmp(items[i].artist, want[i]));
+  mc_album_list_sort_by_title(NULL);
+}
+
 int main(int argc, char **argv) {
   /* The library is a folder; the database is library.db inside it. */
   char path[1024], file[1100];
@@ -2323,6 +2344,7 @@ int main(int argc, char **argv) {
     mc_library_close(lib);
   }
 
+  test_albums_by_title();
   test_identity(argc > 1 ? argv[1] : ".");
   test_migration_v4(argc > 1 ? argv[1] : ".");
   test_migration_v5(argc > 1 ? argv[1] : ".");

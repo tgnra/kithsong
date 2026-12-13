@@ -760,6 +760,62 @@ static double year_distance(int file_year, const mb_release *rel) {
   return diff >= 10 ? 1.0 : diff / 10.0;
 }
 
+/* Further off than this, a paired file's length says it may be on the wrong track... */
+#define LENGTH_MISFIT_MS 3000
+/* ...and this close, that another is its track. */
+#define LENGTH_FIT_MS 1500
+
+static int length_diff_ms(const mc_tags *file, const mb_track *track) {
+  if (file->duration_ms <= 0 || track->length_ms <= 0) return -1;
+  return abs(file->duration_ms - track->length_ms);
+}
+
+/* Files whose tags put them on each other's tracks: tracks 18 and 20 with titles and numbers
+ * swapped, say. Within LENGTH_GRACE_MS their lengths don't count against the pairing, so
+ * the tags decide it. Lengths are the audio's own, though, and tags can be wrong: a file
+ * well off its track's length that fits exactly one of the other misfits' tracks moves
+ * there, if every file it displaces moves too (so the files only trade tracks among
+ * themselves, and the same tracks stay paired). */
+static mc_status fix_length_misfits(const mb_release *rel, const mc_tags *files, int n, int *map) {
+  int m = rel->track_count, misfits = 0;
+  for (int i = 0; i < n; i++)
+    if (map[i] >= 0 && map[i] < m && length_diff_ms(&files[i], &rel->tracks[map[i]]) > LENGTH_MISFIT_MS) misfits++;
+  if (misfits < 2) return MC_OK;
+
+  int *to = malloc((size_t)n * sizeof *to);
+  if (!to) return MC_ERR_NOMEM;
+  /* to[i]: the misfit track file i fits, alone among them, or -1. */
+  for (int i = 0; i < n; i++) {
+    to[i] = -1;
+    if (map[i] < 0 || map[i] >= m || length_diff_ms(&files[i], &rel->tracks[map[i]]) <= LENGTH_MISFIT_MS) continue;
+    int fits = 0;
+    for (int k = 0; k < n; k++) {
+      if (k == i || map[k] < 0 || map[k] >= m) continue;
+      if (length_diff_ms(&files[k], &rel->tracks[map[k]]) <= LENGTH_MISFIT_MS) continue;
+      int d = length_diff_ms(&files[i], &rel->tracks[map[k]]);
+      if (d >= 0 && d <= LENGTH_FIT_MS) fits++, to[i] = map[k];
+    }
+    if (fits != 1) to[i] = -1;
+  }
+  /* Keep only moves that close up: each target's file moves too, and no two share one. */
+  for (int changed = 1; changed;) {
+    changed = 0;
+    for (int i = 0; i < n; i++) {
+      if (to[i] < 0) continue;
+      int owner_moves = 0, shared = 0;
+      for (int k = 0; k < n; k++) {
+        if (map[k] == to[i] && to[k] >= 0) owner_moves = 1;
+        if (k != i && to[k] == to[i]) shared = 1;
+      }
+      if (!owner_moves || shared) to[i] = -1, changed = 1;
+    }
+  }
+  for (int i = 0; i < n; i++)
+    if (to[i] >= 0) map[i] = to[i];
+  free(to);
+  return MC_OK;
+}
+
 mc_status mc_score_release(const mb_release *rel, const mc_tags *files, int file_count,
                            const char *album, const char *artist, int *map,
                            mc_release_score *out) {
@@ -788,6 +844,8 @@ mc_status mc_score_release(const mb_release *rel, const mc_tags *files, int file
   for (int i = 0; i < n; i++)
     if (map[i] >= 0 && cost[(size_t)i * (size_t)m + (size_t)map[i]] > TRACK_MATCH_MAX) map[i] = -1;
   free(cost);
+  st = fix_length_misfits(rel, files, n, map);
+  if (st != MC_OK) return st;
   return mc_score_release_map(rel, files, file_count, album, artist, map, out);
 }
 

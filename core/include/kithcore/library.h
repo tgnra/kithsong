@@ -159,6 +159,11 @@ typedef struct mc_album_list {
 mc_status mc_library_list_albums(mc_library *lib, mc_album_list **out);
 void mc_album_list_free(mc_album_list *list);
 
+/* Orders list by title, ignoring case, as the apps' Albums page lists them (Android's too).
+ * Stable: albums of the same title keep their order, by artist from mc_library_list_albums().
+ * Does nothing if it can't get the memory. */
+void mc_album_list_sort_by_title(mc_album_list *list);
+
 /* The cover in an album's folder (mc_album_info.folder, say): the first of cover, folder
  * and front, each as .jpg, .jpeg or .png, in any case. The same file the importer writes and
  * sync sends, so frontends needn't know the names. A full path to free with mc_free(), or

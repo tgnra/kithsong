@@ -826,6 +826,27 @@ mc_status mc_library_list_albums(mc_library *lib, mc_album_list **out) {
   return mc_library_read_albums(lib, stmt, out);
 }
 
+/* Merge sort, for a stable order without an index to break ties. */
+static void albums_merge(mc_album_info *a, mc_album_info *tmp, int n) {
+  if (n < 2) return;
+  int h = n / 2;
+  albums_merge(a, tmp, h);
+  albums_merge(a + h, tmp, n - h);
+  int i = 0, j = h, k = 0;
+  while (i < h && j < n) tmp[k++] = mc_utf8_casecmp(a[j].title, a[i].title) < 0 ? a[j++] : a[i++];
+  while (i < h) tmp[k++] = a[i++];
+  while (j < n) tmp[k++] = a[j++];
+  memcpy(a, tmp, (size_t)n * sizeof *a);
+}
+
+void mc_album_list_sort_by_title(mc_album_list *list) {
+  if (!list || list->count < 2) return;
+  mc_album_info *tmp = malloc((size_t)list->count * sizeof *tmp);
+  if (!tmp) return;
+  albums_merge(list->items, tmp, list->count);
+  free(tmp);
+}
+
 void mc_album_list_free(mc_album_list *list) {
   if (!list) return;
   for (int i = 0; i < list->count; i++) {
