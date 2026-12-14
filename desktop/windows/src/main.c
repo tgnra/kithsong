@@ -218,6 +218,17 @@ static int frame_thickness(void) {
   return GetSystemMetricsForDpi(SM_CYFRAME, g_app.dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, g_app.dpi);
 }
 
+/* The toolbar's top and bottom in the client area. A maximised window hangs off the screen
+ * by its border, and its client area starts there too (WM_NCCALCSIZE), so the toolbar
+ * starts that far down to be on the screen. */
+static int bar_top(void) {
+  return IsZoomed(g_app.wnd) ? frame_thickness() : 0;
+}
+
+static int bar_bottom(void) {
+  return bar_top() + scale(BAR_H);
+}
+
 /* From the client area's right edge to the left of the minimise, maximise and close buttons. */
 static int caption_buttons_width(void) {
   RECT b, wr, client;
@@ -276,7 +287,7 @@ static BOOL artist_page(void) {
 /* Where the logo goes: at the start of the toolbar, before the playback buttons and level
  * with them. */
 static RECT logo_rect(void) {
-  int size = scale(LOGO), pad = scale(PAD), top = (scale(BAR_H) - size) / 2;
+  int size = scale(LOGO), pad = scale(PAD), top = bar_top() + (scale(BAR_H) - size) / 2;
   RECT r = {pad, top, pad + size, top + size};
   return r;
 }
@@ -326,7 +337,7 @@ static void paint_logo(canvas *c) {
 static void invalidate_tint(void) {
   RECT client;
   GetClientRect(g_app.wnd, &client);
-  int bar = scale(BAR_H), side_w = scale(SIDE_W), radius = scale(CONTENT_RADIUS);
+  int bar = bar_bottom(), side_w = scale(SIDE_W), radius = scale(CONTENT_RADIUS);
   RECT areas[] = {{0, 0, client.right, bar}, {0, bar, side_w, client.bottom}, {side_w, bar, side_w + radius, bar + radius}};
   for (int i = 0; i < 3; i++) RedrawWindow(g_app.wnd, &areas[i], NULL, RDW_INVALIDATE | RDW_ALLCHILDREN);
 }
@@ -335,7 +346,8 @@ static void layout(void) {
   RECT rc;
   GetClientRect(g_app.wnd, &rc);
   int w = rc.right, h = rc.bottom;
-  int pad = scale(PAD), bar = scale(BAR_H), icon = scale(ICON_BTN);
+  int pad = scale(PAD), bar = bar_bottom(), icon = scale(ICON_BTN);
+  int icon_y = bar_top() + (scale(BAR_H) - icon) / 2;
   int side_w = scale(SIDE_W), side_top = scale(SIDE_TOP);
   /* The track list and its line take whole grid columns, so the albums keep their size as
    * it comes and goes. Too narrow for that, it falls back to its usual width. */
@@ -347,7 +359,7 @@ static void layout(void) {
   HDWP dwp = BeginDeferWindowPos(NUM_BUTTONS + 12);
   int x = logo_rect().right + pad;
   for (int i = 0; i < NUM_BUTTONS; i++, x += icon + scale(ICON_GAP))
-    dwp = DeferWindowPos(dwp, g_app.buttons[i], NULL, x, (bar - icon) / 2, icon, icon, SWP_NOZORDER);
+    dwp = DeferWindowPos(dwp, g_app.buttons[i], NULL, x, icon_y, icon, icon, SWP_NOZORDER);
   /* The seekbar, with the shuffle, queue and speaker buttons after it, takes the space between
    * the playback buttons and the caption buttons, up to a point, centred in the window where
    * that leaves it clear of both. */
@@ -360,8 +372,8 @@ static void layout(void) {
   if (np_left < min_left) np_left = min_left;
   int after = 3; /* buttons after the strip */
   int strip_w = max(0, np_w - after * icon - scale(SHUFFLE_GAP) - (after - 1) * scale(ICON_GAP));
-  int button_x = np_left + strip_w + scale(SHUFFLE_GAP), button_y = (bar - icon) / 2;
-  dwp = DeferWindowPos(dwp, g_app.now_playing, NULL, np_left, 0, strip_w, bar, SWP_NOZORDER);
+  int button_x = np_left + strip_w + scale(SHUFFLE_GAP), button_y = icon_y;
+  dwp = DeferWindowPos(dwp, g_app.now_playing, NULL, np_left, bar_top(), strip_w, scale(BAR_H), SWP_NOZORDER);
   dwp = DeferWindowPos(dwp, g_app.shuffle, NULL, button_x, button_y, icon, icon, SWP_NOZORDER);
   button_x += icon + scale(ICON_GAP);
   dwp = DeferWindowPos(dwp, g_app.queue, NULL, button_x, button_y, icon, icon, SWP_NOZORDER);
@@ -419,7 +431,7 @@ static void paint_background(HDC dc, const RECT *area) {
   canvas *c = &g_app.back;
   if (!canvas_reserve(c, client.right, client.bottom)) return;
 
-  int w = client.right, h = client.bottom, bar = scale(BAR_H), side_w = scale(SIDE_W);
+  int w = client.right, h = client.bottom, bar = bar_bottom(), side_w = scale(SIDE_W);
   RECT toolbar = {0, 0, w, bar}, side = {0, bar, side_w, h}, content = {side_w, bar, w, h}, r;
   if (IntersectRect(&r, &toolbar, area)) {
     art_tint_clear(c, &r, g_app.wnd);
@@ -1803,12 +1815,14 @@ static LRESULT CALLBACK wnd_proc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_NCCALCSIZE:
       if (wp) {
         /* Keep the standard side and bottom borders, but no title bar: the client area goes
-         * up to the top. A maximised window hangs off the screen by its border, so it's
-         * inset by that much. */
+         * up to the top. Maximised too, though the window hangs off the screen by its border
+         * then: insetting the client area by that much leaves DWM drawing the caption
+         * buttons where DwmDefWindowProc doesn't hit-test them, so they neither click nor
+         * hover. Instead the toolbar starts lower (bar_top()). */
         NCCALCSIZE_PARAMS *p = (NCCALCSIZE_PARAMS *)lp;
         LONG top = p->rgrc[0].top;
         DefWindowProcW(wnd, msg, wp, lp);
-        p->rgrc[0].top = top + (IsZoomed(wnd) ? frame_thickness() : 0);
+        p->rgrc[0].top = top;
         return 0;
       }
       break;
@@ -1818,7 +1832,7 @@ static LRESULT CALLBACK wnd_proc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
       POINT pt = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
       ScreenToClient(wnd, &pt);
       if (!IsZoomed(wnd) && pt.y < frame_thickness()) return HTTOP; /* the top border is in the client area */
-      return pt.y < scale(BAR_H) ? HTCAPTION : HTCLIENT;           /* toolbar buttons are child windows */
+      return pt.y < bar_bottom() ? HTCAPTION : HTCLIENT;           /* toolbar buttons are child windows */
     }
     /* The strip lets right-clicks on the cover and title through, so they reach us as title
      * bar clicks. DefWindowProc would keep the button's release for itself: left out of it,
