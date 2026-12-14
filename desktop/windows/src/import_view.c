@@ -1472,6 +1472,20 @@ void import_view_on_event(WPARAM wp, LPARAM lp) {
       }
       SendMessageW(g_view.list, WM_SETREDRAW, TRUE, 0);
       break;
+    case MC_IMPORT_EV_ITEM_ADDED: { /* a file split off into a single: always the last */
+      if (!g_view.states || arg != g_view.item_count) break;
+      mc_import_state *states = realloc(g_view.states, ((size_t)arg + 2) * sizeof *states);
+      if (states) g_view.states = states;
+      BOOL *unreachable = states ? realloc(g_view.unreachable, ((size_t)arg + 2) * sizeof *unreachable) : NULL;
+      if (unreachable) g_view.unreachable = unreachable;
+      if (!states || !unreachable) break;
+      g_view.states[arg] = MC_IMPORT_PENDING;
+      g_view.unreachable[arg] = FALSE;
+      g_view.item_count = arg + 1;
+      lv_append(g_view.list, arg, GROUP_ACTIVE);
+      refresh_row(arg);
+      break;
+    }
     case MC_IMPORT_EV_ITEM_CHANGED:
       if (arg < 0 || arg >= g_view.item_count) break;
       refresh_row(arg);
