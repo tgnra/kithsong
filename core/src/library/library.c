@@ -1416,11 +1416,11 @@ mc_status mc_library_count(mc_library *lib, mc_entity entity, int64_t *out) {
   return st;
 }
 
-mc_status mc_library_record_play(mc_library *lib, const char *track_uid) {
-  if (!lib || !track_uid) return MC_ERR_INVALID_ARG;
+/* Adds one play of track_uid on this device, inside the caller's write. */
+static mc_status add_play(mc_library *lib, const char *track_uid, int64_t now_ms) {
   char uid[MC_UID_STRLEN];
   mc_status st = mc_uid_new(uid);
-  if (st != MC_OK || (st = mc_library_begin_write(lib)) != MC_OK) return st;
+  if (st != MC_OK) return st;
   /* Only this device's row, so plays on two devices never write the same field. */
   static const char sql[] =
     "INSERT INTO track_plays (uid, track_uid, node_uid, play_count, last_played_ms)"
@@ -1428,17 +1428,47 @@ mc_status mc_library_record_play(mc_library *lib, const char *track_uid) {
     " ON CONFLICT (track_uid, node_uid) DO UPDATE"
     " SET play_count = play_count + 1, last_played_ms = excluded.last_played_ms";
   sqlite3_stmt *stmt;
-  if (sqlite3_prepare_v2(lib->db, sql, -1, &stmt, NULL) != SQLITE_OK) {
-    mc_library_rollback(lib);
-    return MC_ERR_DB;
-  }
+  if (sqlite3_prepare_v2(lib->db, sql, -1, &stmt, NULL) != SQLITE_OK) return MC_ERR_DB;
   sqlite3_bind_text(stmt, 1, uid, -1, SQLITE_STATIC);
   sqlite3_bind_text(stmt, 2, track_uid, -1, SQLITE_STATIC);
   sqlite3_bind_text(stmt, 3, lib->node_uid, -1, SQLITE_STATIC);
-  sqlite3_bind_int64(stmt, 4, (sqlite3_int64)lib->hlc.wall_ms());
+  sqlite3_bind_int64(stmt, 4, (sqlite3_int64)now_ms);
   int rc = sqlite3_step(stmt);
   sqlite3_finalize(stmt);
-  st = rc == SQLITE_DONE ? MC_OK : (rc & 0xff) == SQLITE_CONSTRAINT ? MC_ERR_NOT_FOUND : MC_ERR_DB;
+  return rc == SQLITE_DONE ? MC_OK : (rc & 0xff) == SQLITE_CONSTRAINT ? MC_ERR_NOT_FOUND : MC_ERR_DB;
+}
+
+mc_status mc_library_record_play(mc_library *lib, const char *track_uid) {
+  if (!lib || !track_uid) return MC_ERR_INVALID_ARG;
+  mc_status st = mc_library_begin_write(lib);
+  if (st != MC_OK) return st;
+  st = add_play(lib, track_uid, lib->hlc.wall_ms());
+  if (st == MC_OK) st = mc_library_commit(lib);
+  if (st != MC_OK) mc_library_rollback(lib);
+  return st;
+}
+
+mc_status mc_library_mark_album_played(mc_library *lib, const char *album_uid) {
+  if (!lib || !album_uid) return MC_ERR_INVALID_ARG;
+  mc_status st = mc_library_begin_write(lib);
+  if (st != MC_OK) return st;
+  sqlite3_stmt *stmt;
+  if (sqlite3_prepare_v2(lib->db, "SELECT uid FROM tracks WHERE album_uid = ?1", -1, &stmt, NULL) != SQLITE_OK) {
+    mc_library_rollback(lib);
+    return MC_ERR_DB;
+  }
+  sqlite3_bind_text(stmt, 1, album_uid, -1, SQLITE_STATIC);
+  int64_t now_ms = lib->hlc.wall_ms();
+  int count = 0, rc;
+  while (st == MC_OK && (rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+    char track[MC_UID_STRLEN];
+    snprintf(track, sizeof track, "%s", (const char *)sqlite3_column_text(stmt, 0));
+    st = add_play(lib, track, now_ms);
+    count++;
+  }
+  if (st == MC_OK && rc != SQLITE_DONE) st = MC_ERR_DB;
+  sqlite3_finalize(stmt);
+  if (st == MC_OK && count == 0) st = MC_ERR_NOT_FOUND;
   if (st == MC_OK) st = mc_library_commit(lib);
   if (st != MC_OK) mc_library_rollback(lib);
   return st;

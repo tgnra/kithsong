@@ -1108,6 +1108,33 @@ static void test_played(const char *scratch) {
   mc_library_close(lib);
 }
 
+/* Mark played: one more play of each of an album's tracks, on this device, and nothing in the
+ * play log. */
+static void test_mark_album_played(const char *scratch) {
+  char path[1024];
+  snprintf(path, sizeof path, "%s/test_library_mark_played.d", scratch);
+  remove_db(path);
+
+  mc_library *lib = NULL;
+  CHECK(mc_library_open(path, &lib) == MC_OK);
+  if (!lib) return;
+  sqlite3 *db = mc_library_db(lib);
+  CHECK(exec(db, "INSERT INTO albums (uid, title) VALUES ('al1', 'Things'), ('al2', 'Empty');"
+                 "INSERT INTO tracks (uid, title, album_uid) VALUES ('t1', 'One', 'al1'), ('t2', 'Two', 'al1'),"
+                 " ('t3', 'Other', NULL);") == SQLITE_OK);
+  CHECK(mc_library_record_play(lib, "t1") == MC_OK);
+  CHECK(mc_library_mark_album_played(lib, "al1") == MC_OK);
+  CHECK(query_int(db, "SELECT sum(play_count) FROM track_plays WHERE track_uid = 't1'") == 2);
+  CHECK(query_int(db, "SELECT sum(play_count) FROM track_plays WHERE track_uid = 't2'") == 1);
+  CHECK(query_int(db, "SELECT count(*) FROM track_plays WHERE track_uid = 't3'") == 0);
+  CHECK(query_int(db, "SELECT count(*) FROM track_plays WHERE node_uid <> mc_node_uid()") == 0);
+  CHECK(query_int(db, "SELECT count(*) FROM play_events") == 0);
+  CHECK(mc_library_mark_album_played(lib, "al2") == MC_ERR_NOT_FOUND);
+  CHECK(mc_library_mark_album_played(lib, "nope") == MC_ERR_NOT_FOUND);
+  CHECK(mc_library_mark_album_played(lib, NULL) == MC_ERR_INVALID_ARG);
+  mc_library_close(lib);
+}
+
 /* Uids of the recents in order, joined with spaces, into out. */
 static void recent_uids(mc_library *lib, int limit, char *out, size_t n) {
   out[0] = '\0';
@@ -2353,6 +2380,7 @@ int main(int argc, char **argv) {
   test_play_recents(argc > 1 ? argv[1] : ".");
   test_station_recents(argc > 1 ? argv[1] : ".");
   test_played(argc > 1 ? argv[1] : ".");
+  test_mark_album_played(argc > 1 ? argv[1] : ".");
   test_migration_v10(argc > 1 ? argv[1] : ".");
   test_migration_v12(argc > 1 ? argv[1] : ".");
   test_migration_v13(argc > 1 ? argv[1] : ".");

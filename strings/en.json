@@ -997,6 +997,8 @@
 
     "col_year": "_Year",
     "edit_menu": { "text": "_Edit…", "note": "Menu item of an album, artist or track: opens the dialog or page to edit its tags." },
+    "mark_played_menu": { "text": "Mark _played", "note": "Menu item of an album: counts one play of each of its tracks, without scrobbling them, for an album heard elsewhere." },
+    "mark_played_failed": "Couldn't mark the album as played",
     "edit_album_title": "Edit album",
     "edit_artist_title": "Edit artist",
     "edit_track_title": "Edit track",

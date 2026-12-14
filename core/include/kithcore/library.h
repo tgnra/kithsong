@@ -101,6 +101,11 @@ mc_status mc_library_read_stats(mc_library *lib, mc_library_stats *out);
  * play (say, half the track) is the caller's call. MC_ERR_NOT_FOUND if there's no such track. */
 mc_status mc_library_record_play(mc_library *lib, const char *track_uid);
 
+/* Counts one play of each of album_uid's tracks on this device, as mc_library_record_play()
+ * does, for marking an album heard elsewhere. Nothing is scrobbled or written to the play log.
+ * All or nothing. MC_ERR_NOT_FOUND if the album has no tracks. */
+mc_status mc_library_mark_album_played(mc_library *lib, const char *album_uid);
+
 /* The play log: one row for each time a track was started, counted as a play or not, which
  * is the raw history a home screen can read back. The player fills a row in (see
  * mc_player_take_ended()) and the frontend hands it to mc_library_log_play(). Rows are this

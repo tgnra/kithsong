@@ -27,6 +27,7 @@ enum {
   CMD_QUEUE,
   CMD_REMOVE_RECENT,
   CMD_CLEAR_RECENTS,
+  CMD_MARK_PLAYED,
   CMD_GROUP_FIRST = 100, /* Add to Album Group's groups, in order */
 };
 
@@ -94,6 +95,7 @@ item_menu_result item_menu_album(const item_menu_options *o) {
     AppendMenuW(menu, MF_STRING, CMD_REMOVE_FROM_GROUP, mc_wstr_mnemonic(MC_STR_REMOVE_FROM_ALBUM_GROUP));
   }
   AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
+  AppendMenuW(menu, MF_STRING | (lib ? 0 : MF_GRAYED), CMD_MARK_PLAYED, mc_wstr_mnemonic(MC_STR_MARK_PLAYED_MENU));
   AppendMenuW(menu, MF_STRING, CMD_EDIT, mc_wstr_mnemonic(MC_STR_EDIT_MENU));
   remove_here_append_menu(menu, MC_PROFILE_ALBUM, h.uid, CMD_REMOVE_HERE, CMD_SYNC_HERE);
   AppendMenuW(menu, MF_STRING, CMD_DELETE, mc_wstr_mnemonic(MC_STR_DELETE_FROM_LIBRARY_MENU));
@@ -101,6 +103,10 @@ item_menu_result item_menu_album(const item_menu_options *o) {
 
   BOOL changed = FALSE;
   queue_pick(cmd, MC_UP_NEXT_ALBUM, &h);
+  if (cmd == CMD_MARK_PLAYED) {
+    changed = lib && mc_library_mark_album_played(lib, h.uid) == MC_OK;
+    if (!changed) message_dialog(owner, h.name, mc_wstr(MC_STR_MARK_PLAYED_FAILED), MB_ICONERROR);
+  }
   if (cmd == CMD_EDIT) changed = edit_dialog_album(owner, lib, h.uid);
   if (cmd == CMD_DELETE) changed = delete_dialog(owner, lib, MC_DELETE_ALBUMS, h.uid, h.name);
   if (cmd == CMD_REMOVE_HERE || cmd == CMD_SYNC_HERE)
