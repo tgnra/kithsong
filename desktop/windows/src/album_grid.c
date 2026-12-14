@@ -1245,9 +1245,8 @@ static void show_album_menu(int i, POINT pt) {
 }
 
 /* WM_CONTEXTMENU: a tile's menu, or the group's on its header. From the keyboard (lp -1),
- * the selected tile's, under its cover. Manual playlists have none here: theirs is in the
- * track list; smart ones have theirs here too. Away from the tiles, the Playlists and Album
- * Groups pages offer a new smart one. */
+ * the selected tile's, under its cover. A playlist's is the one its track list's menu button
+ * has. Away from the tiles, the Playlists and Album Groups pages offer a new smart one. */
 static BOOL on_context_menu(LPARAM lp) {
   if (!g.lib) return FALSE;
   POINT pt = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
@@ -1285,11 +1284,10 @@ static BOOL on_context_menu(LPARAM lp) {
     }
     if (i < 0) return FALSE;
   }
-  if (lists && g.tiles[i].smart)
-    show_list_menu(g.tiles[i].uid, g.tiles[i].title, g.tiles_view == AGV_PLAYLISTS, TRUE, pt);
-  else if (g.tiles_view == AGV_GROUPS) show_list_menu(g.tiles[i].uid, g.tiles[i].title, FALSE, FALSE, pt);
-  else if (g.tiles_view != AGV_PLAYLISTS) show_album_menu(i, pt);
-  else return FALSE;
+  if (lists)
+    show_list_menu(g.tiles[i].uid, g.tiles[i].title, g.tiles_view == AGV_PLAYLISTS, g.tiles[i].smart, pt);
+  else
+    show_album_menu(i, pt);
   return TRUE;
 }
 
