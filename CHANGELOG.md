@@ -2,7 +2,7 @@
 
 What has been changed in each release of Kithsong, newest first.
 
-## 1.0.5
+## 1.0.6
 
 ### All Platforms
 
