@@ -36,6 +36,12 @@ class MusicGlows internal constructor() {
     private var amount = 0f
     private val sound = ShortArray(READ_FRAMES * 2)
     private val rate = IntArray(1)
+    // What's been read and not yet given to motion. The core hands its device a period (about
+    // 100 ms) at a time, and the tap fills as it does, so a burst comes many frames apart: given
+    // out a frame's worth each frame, as it plays, the glows move smoothly and in time with it.
+    private val queued = ShortArray(QUEUE_FRAMES * 2)
+    private var queuedFrames = 0
+    private var owed = 0f
 
     /**
      * Moves the glows each frame, hearing what [app]'s player plays while [playing]. Not
@@ -58,6 +64,7 @@ class MusicGlows internal constructor() {
                     watched = player
                 }
                 if (playing && player != null) hear(player)
+                feed(seconds)
                 motion?.advance(seconds)
                 amount = (amount + (if (playing) seconds else -seconds) / EASE_S).coerceIn(0f, 1f)
                 place()
@@ -77,10 +84,37 @@ class MusicGlows internal constructor() {
             if (heardAt > 0 && heardAt != motionRate) {
                 motion = MusicMotion(heardAt, BackdropCorners.map { it.x to it.y })
                 motionRate = heardAt
+                queuedFrames = 0
+                owed = 0f
             }
-            motion?.hear(sound, 0, frames)
+            queue(frames)
             if (frames < READ_FRAMES) return
         }
+    }
+
+    // Behind by more than a few periods (the screen paused, say), the oldest go.
+    private fun queue(frames: Int) {
+        val most = minOf(QUEUE_FRAMES, (motionRate * MAX_QUEUED_S).toInt().coerceAtLeast(READ_FRAMES))
+        val drop = (queuedFrames + frames - most).coerceIn(0, queuedFrames)
+        if (drop > 0) {
+            queued.copyInto(queued, 0, drop * 2, queuedFrames * 2)
+            queuedFrames -= drop
+        }
+        val take = minOf(frames, most - queuedFrames)
+        sound.copyInto(queued, queuedFrames * 2, (frames - take) * 2, frames * 2)
+        queuedFrames += take
+    }
+
+    // A frame's worth of what's queued, at the rate it plays.
+    private fun feed(seconds: Float) {
+        val motion = motion ?: return
+        owed += motionRate * seconds
+        val frames = minOf(owed.toInt(), queuedFrames)
+        owed = if (frames < queuedFrames) owed - frames else 0f
+        if (frames == 0) return
+        motion.hear(queued, 0, frames)
+        queued.copyInto(queued, 0, frames * 2, queuedFrames * 2)
+        queuedFrames -= frames
     }
 
     // Between still, in its corner at the app's size and strength, and where the music has it.
@@ -103,6 +137,9 @@ class MusicGlows internal constructor() {
         // A frame late after a pause in drawing doesn't jump the glows.
         const val MAX_STEP_S = 0.1f
         const val EASE_S = 0.8f
+        // Twice the core's period, and what holds it at 96 kHz.
+        const val MAX_QUEUED_S = 0.25f
+        const val QUEUE_FRAMES = 24_576
     }
 }
 

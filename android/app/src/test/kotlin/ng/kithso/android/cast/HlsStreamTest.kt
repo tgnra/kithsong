@@ -439,6 +439,28 @@ class HlsStreamTest {
     }
 
     @Test
+    fun soundInBurstsDoesNotFlicker() {
+        // As on the phone: the core's period of sound every 100 ms, drawn at 120 frames a second.
+        val motion = MusicMotion(homes = homes)
+        val burst = STREAM_RATE / 10
+        var at = 0
+        var lowest = 1f
+        var highest = 0f
+        for (i in 0 until 600) {
+            if (i % 12 == 0) {
+                motion.hear(tone(60.0, at, burst, 0.5), 0, burst)
+                at += burst
+            }
+            motion.advance(1 / 120f)
+            if (i >= 480) {
+                lowest = minOf(lowest, motion.glows[0].strength)
+                highest = maxOf(highest, motion.glows[0].strength)
+            }
+        }
+        assertTrue("$lowest to $highest", highest - lowest < 0.02f)
+    }
+
+    @Test
     fun nothingJumps() {
         // The loudest there is, beating: no glow goes far, or brightens much, from one frame to the next.
         val motion = MusicMotion(homes = homes)

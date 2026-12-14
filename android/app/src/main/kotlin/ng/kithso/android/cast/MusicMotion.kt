@@ -29,6 +29,10 @@ class MusicMotion(private val rate: Int = STREAM_RATE, homes: List<Pair<Float, F
     private val lows = FloatArray(EDGES_HZ.size)
     private val sums = DoubleArray(BANDS)
     private var heard = 0
+    // How long since anything was heard. A frame with none new, as when sound comes in bursts
+    // further apart than frames, keeps the last levels rather than taking it for silence, which
+    // would flicker the glows between the two.
+    private var unheard = 0f
 
     private val levels = FloatArray(BANDS)
     private val loudest = FloatArray(BANDS)
@@ -58,8 +62,10 @@ class MusicMotion(private val rate: Int = STREAM_RATE, homes: List<Pair<Float, F
     fun advance(seconds: Float) {
         var total = 0f
         var loudestOfAll = 0f
+        unheard = if (heard == 0) unheard + seconds else 0f
         for (b in 0 until BANDS) {
-            levels[b] = if (heard == 0) 0f else sqrt(sums[b] / heard).toFloat()
+            if (heard > 0) levels[b] = sqrt(sums[b] / heard).toFloat()
+            else if (unheard > HOLD_S) levels[b] = 0f
             sums[b] = 0.0
             loudest[b] = max(levels[b], loudest[b] * exp(-seconds / LOUDEST_S))
             loudestOfAll = max(loudestOfAll, loudest[b])
@@ -106,6 +112,8 @@ class MusicMotion(private val rate: Int = STREAM_RATE, homes: List<Pair<Float, F
         const val RISE_S = 0.08f
         const val FALL_S = 0.35f
         const val ENERGY_S = 0.5f
+        // Longer than nothing heard means silence: a stall, not a gap between bursts.
+        const val HOLD_S = 0.3f
         // Turns of the wander, in radians a second.
         const val IDLE_SPEED = 0.12f
         const val LOUD_SPEED = 0.6f
