@@ -172,10 +172,12 @@ class CoreMediaPlayer(
             if (remote != (field != null)) {
                 main.removeCallbacks(unmute)
                 if (remote) {
+                    synchronized(heard) { heard.clear() }
                     core.startTap()
                     core.setMuted(true)
                 } else {
-                    core.stopTap()
+                    // A watcher goes on reading it itself, from now: started again, it's empty.
+                    if (watchers > 0) core.startTap() else core.stopTap()
                     main.postDelayed(unmute, UNMUTE_MS)
                 }
             }
@@ -194,7 +196,89 @@ class CoreMediaPlayer(
      * What the core played since the last call, while [remoteOutput] is set: see
      * [CorePlayer.readTap]. From any thread, but not once the player is released.
      */
-    fun readTap(out: ShortArray, rate: IntArray): Int = core.readTap(out, rate)
+    fun readTap(out: ShortArray, rate: IntArray): Int {
+        val frames = core.readTap(out, rate)
+        if (frames > 0) synchronized(heard) {
+            if (watchers > 0) heard.put(out, frames, rate[0])
+        }
+        return frames
+    }
+
+    // How many are watching the sound (watchSound), and, while it goes to remoteOutput, what
+    // readTap took of it, kept for them. On the main thread, but read under heard's lock.
+    @Volatile private var watchers = 0
+    private val heard = Heard()
+    private var released = false
+
+    /**
+     * Starts watching what plays, for [readWatched]: the output tap, shared with
+     * [remoteOutput]'s. Close what it gives to stop. On the main thread.
+     */
+    fun watchSound(): AutoCloseable {
+        if (released) return AutoCloseable {}
+        if (watchers++ == 0) {
+            synchronized(heard) { heard.clear() }
+            if (remoteOutput == null) core.startTap()
+        }
+        var open = true
+        return AutoCloseable {
+            if (!open) return@AutoCloseable
+            open = false
+            if (--watchers == 0 && !released && remoteOutput == null) core.stopTap()
+        }
+    }
+
+    /**
+     * What played since the last call, while [watchSound]'s, as [CorePlayer.readTap] gives it:
+     * read from the tap, or while [remoteOutput] reads that, from what it read. 0 for none;
+     * -1 if it isn't watched, or the player is released. On the main thread.
+     */
+    fun readWatched(out: ShortArray, rate: IntArray): Int = when {
+        released || watchers == 0 -> -1
+        remoteOutput == null -> core.readTap(out, rate)
+        else -> synchronized(heard) { heard.take(out, rate) }
+    }
+
+    // A few seconds of sound, the newest kept when there's more.
+    private class Heard {
+        private val samples = ShortArray(HEARD_FRAMES * 2)
+        private var start = 0
+        private var count = 0
+        private var rate = 0
+
+        fun clear() {
+            start = 0
+            count = 0
+        }
+
+        fun put(from: ShortArray, frames: Int, rate: Int) {
+            if (rate != this.rate) clear()
+            this.rate = rate
+            for (i in 0 until frames) {
+                if (count == HEARD_FRAMES) {
+                    start = (start + 1) % HEARD_FRAMES
+                    count--
+                }
+                val at = (start + count) % HEARD_FRAMES * 2
+                samples[at] = from[i * 2]
+                samples[at + 1] = from[i * 2 + 1]
+                count++
+            }
+        }
+
+        fun take(out: ShortArray, rate: IntArray): Int {
+            val frames = minOf(count, out.size / 2)
+            for (i in 0 until frames) {
+                val at = (start + i) % HEARD_FRAMES * 2
+                out[i * 2] = samples[at]
+                out[i * 2 + 1] = samples[at + 1]
+            }
+            start = (start + frames) % HEARD_FRAMES
+            count -= frames
+            rate[0] = this.rate
+            return frames
+        }
+    }
 
     /**
      * Next by the core's order. Media3's seekToNext goes by the timeline, which doesn't always
@@ -517,6 +601,7 @@ class CoreMediaPlayer(
     }
 
     override fun handleRelease(): ListenableFuture<*> {
+        released = true
         focus.release()
         noisy.setEnabled(false)
         if (wakeLock.isHeld) wakeLock.release()
@@ -664,6 +749,8 @@ class CoreMediaPlayer(
         // How long the core stays muted once its sound is the phone's again: the core's thread
         // stops the device within its 40 ms wake.
         const val UNMUTE_MS = 250L
+        // What's kept for watchSound while the sound goes elsewhere: a second at 48 kHz.
+        const val HEARD_FRAMES = 48_000
 
         val AUDIO_ATTRIBUTES: AudioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)

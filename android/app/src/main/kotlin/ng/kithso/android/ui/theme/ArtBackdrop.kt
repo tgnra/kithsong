@@ -37,9 +37,11 @@ import kotlin.math.pow
  * It starts in its colours, so a screen sliding in arrives coloured, and fades as they change
  * after that. Colours that come just after it's shown, while its screen is still mostly off
  * screen, are taken at once too; any later than that, the first fade in quickly from clear.
+ *
+ * With [music], the glows go where it has them (see [rememberMusicGlows]).
  */
 @Composable
-fun ArtBackdrop(colors: List<ArtColor>, modifier: Modifier = Modifier) {
+fun ArtBackdrop(colors: List<ArtColor>, modifier: Modifier = Modifier, music: MusicGlows? = null) {
     val dark = isSystemInDarkTheme()
     val surface = MaterialTheme.colorScheme.surface
     val shownAt = remember { SystemClock.uptimeMillis() }
@@ -64,16 +66,19 @@ fun ArtBackdrop(colors: List<ArtColor>, modifier: Modifier = Modifier) {
     }
     Box(
         modifier.drawBehind {
+            music?.frame // read, so it draws again as they move
             val radius = size.maxDimension * 0.75f
             glows.forEachIndexed { i, glow ->
                 val color = glow.value
                 if (color.alpha == 0f) return@forEachIndexed
-                val corner = BackdropCorners[i]
+                val moved = music?.glows?.get(i)
+                val corner = moved?.let { Offset(it.x, it.y) } ?: BackdropCorners[i]
+                val alpha = (color.alpha * BackdropStrength * (moved?.strength ?: 1f)).coerceAtMost(1f)
                 drawRect(
                     Brush.radialGradient(
-                        listOf(color.copy(alpha = color.alpha * BackdropStrength), color.copy(alpha = 0f)),
+                        listOf(color.copy(alpha = alpha), color.copy(alpha = 0f)),
                         center = Offset(corner.x * size.width, corner.y * size.height),
-                        radius = radius,
+                        radius = radius * (moved?.size ?: 1f),
                     ),
                 )
             }
