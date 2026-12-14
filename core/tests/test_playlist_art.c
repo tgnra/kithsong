@@ -280,6 +280,7 @@ static void test_group(mc_library *lib) {
 /* Smart lists: a smart playlist's cover is picked as a playlist's is, from the albums of the
  * tracks its rule picks now; a smart album group's as a group's is, in the list's order. */
 #define SMART_BAD "00000000-0000-7000-8000-000000000021"
+#define SINGLES "{\"field\":\"singles\",\"op\":\"is\",\"value\":true}"
 #define SMART_ODD "00000000-0000-7000-8000-000000000022"
 static void test_smart(mc_library *lib) {
   char *path = (char *)"x", *again = NULL, s1[MC_UID_STRLEN], s2[MC_UID_STRLEN], s3[MC_UID_STRLEN];
@@ -309,8 +310,10 @@ static void test_smart(mc_library *lib) {
   path = NULL;
 
   /* Albums by title, last first: No Art and Elsewhere have no cover here, nor has 7, and 6
-   * shares 5's image, so 6, 4, 3 and 2. */
-  CHECK(mc_smart_create(lib, "G", MC_SMART_ALBUMS, "{\"v\":1,\"order\":[{\"field\":\"title\",\"dir\":\"desc\"}]}",
+   * shares 5's image, so 6, 4, 3 and 2. Each album here has one track, so is a single, which
+   * a smart album group leaves out unless its rule asks for them. */
+  CHECK(mc_smart_create(lib, "G", MC_SMART_ALBUMS,
+                        "{\"v\":1,\"match\":" SINGLES ",\"order\":[{\"field\":\"title\",\"dir\":\"desc\"}]}",
                         s2) == MC_OK);
   static const int want[4] = {6, 4, 3, 2};
   CHECK(mc_smart_art(lib, s2, g_cache, &path) == MC_OK && in_cache(path));
@@ -318,7 +321,8 @@ static void test_smart(mc_library *lib) {
 
   /* One cover: that album's own. None, or a rule that can't be evaluated: no art. */
   CHECK(mc_smart_create(lib, "One", MC_SMART_ALBUMS,
-                        "{\"v\":1,\"match\":{\"field\":\"title\",\"op\":\"is\",\"value\":\"Album 3\"}}", s3) == MC_OK);
+                        "{\"v\":1,\"match\":{\"all\":[{\"field\":\"title\",\"op\":\"is\",\"value\":\"Album 3\"},"
+                        SINGLES "]}}", s3) == MC_OK);
   CHECK(mc_smart_art(lib, s3, g_cache, &again) == MC_OK && is_cover_of(again, 3));
   mc_free(again);
   CHECK(mc_smart_set_rule(lib, s3, "{\"v\":1,\"match\":{\"field\":\"title\",\"op\":\"is\",\"value\":\"None\"}}") ==

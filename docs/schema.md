@@ -470,7 +470,9 @@ merge into a mix of both. The API is in `kithcore/smartlist.h`, and the evaluato
 
 Fields (`T` for smart playlists, `A` for smart album groups). For albums, the value is
 worked out from the album's tracks. A smart playlist never picks the tracks of a continuous
-mix, whatever its rule says (see [Album flags](#album-flags)).
+mix, whatever its rule says (see [Album flags](#album-flags)). A smart album group leaves
+singles out, as the album listings do (see [Singles](#singles)), unless its rule has a
+condition on `singles` somewhere, which then decides.
 
 | Field | Type | | Notes |
 |-------|------|---|-------|

@@ -230,18 +230,22 @@ static void test_order(mc_library *lib) {
 }
 
 static void test_album_rules(mc_library *lib) {
-  CHECK_ALBUMS("{\"v\":1}", "Arrival|Abbey Road|Low Singles");
+  CHECK_ALBUMS("{\"v\":1}", "Arrival|Abbey Road"); /* singles left out unless the rule asks */
   CHECK_ALBUMS("{\"v\":1,\"order\":[{\"field\":\"plays\",\"dir\":\"desc\"}],\"limit\":2}", "Abbey Road|Arrival");
   CHECK_ALBUMS("{\"v\":1,\"match\":{\"field\":\"added\",\"op\":\"within\",\"value\":{\"days\":30}}}", "Arrival");
   CHECK_ALBUMS("{\"v\":1,\"match\":{\"field\":\"genre\",\"op\":\"is\",\"value\":\"pop\"}}", "Arrival");
   /* No track of the album is rock. */
-  CHECK_ALBUMS("{\"v\":1,\"match\":{\"field\":\"genre\",\"op\":\"is_not\",\"value\":\"rock\"}}", "Arrival|Low Singles");
+  CHECK_ALBUMS("{\"v\":1,\"match\":{\"field\":\"genre\",\"op\":\"is_not\",\"value\":\"rock\"}}", "Arrival");
   CHECK_ALBUMS("{\"v\":1,\"match\":{\"field\":\"track_count\",\"op\":\"=\",\"value\":2}}", "Arrival|Abbey Road");
   CHECK_ALBUMS("{\"v\":1,\"match\":{\"field\":\"duration\",\"op\":\">\",\"value\":430}}", "Abbey Road");
   CHECK_ALBUMS("{\"v\":1,\"match\":{\"field\":\"group\",\"op\":\"is\",\"value\":\"g1\"}}", "Arrival");
   CHECK_ALBUMS("{\"v\":1,\"match\":{\"field\":\"on_device\",\"op\":\"is\",\"value\":true}}", "Arrival|Abbey Road");
-  CHECK_ALBUMS("{\"v\":1,\"match\":{\"field\":\"last_played\",\"op\":\"empty\"}}", "Low Singles");
-  CHECK_ALBUMS("{\"v\":1,\"order\":[{\"field\":\"artist\"}]}", "Arrival|Abbey Road|Low Singles");
+  CHECK_ALBUMS("{\"v\":1,\"match\":{\"field\":\"last_played\",\"op\":\"empty\"}}", "");
+  /* A condition on singles anywhere in the rule, here under a not, lets it pick them. */
+  CHECK_ALBUMS("{\"v\":1,\"match\":{\"all\":[{\"field\":\"last_played\",\"op\":\"empty\"},"
+               "{\"not\":{\"field\":\"singles\",\"op\":\"is\",\"value\":false}}]}}",
+               "Low Singles");
+  CHECK_ALBUMS("{\"v\":1,\"order\":[{\"field\":\"artist\"}]}", "Arrival|Abbey Road");
   CHECK_ALBUMS("{\"v\":1,\"match\":{\"field\":\"singles\",\"op\":\"is\",\"value\":true}}", "Low Singles");
   CHECK_ALBUMS("{\"v\":1,\"match\":{\"field\":\"singles\",\"op\":\"is\",\"value\":false}}", "Arrival|Abbey Road");
 }
@@ -681,7 +685,7 @@ static int count(mc_library *lib, mc_smart_subject subject, const char *rule) {
 
 static void test_count(mc_library *lib) {
   CHECK(count(lib, MC_SMART_TRACKS, "{\"v\":1}") == 5);
-  CHECK(count(lib, MC_SMART_ALBUMS, "{\"v\":1}") == 3);
+  CHECK(count(lib, MC_SMART_ALBUMS, "{\"v\":1}") == 2); /* not the single */
   CHECK(count(lib, MC_SMART_TRACKS, "{\"v\":1,\"match\":{\"field\":\"genre\",\"op\":\"contains\",\"value\":\"RO\"}}") ==
         2);
   CHECK(count(lib, MC_SMART_TRACKS,
@@ -689,7 +693,7 @@ static void test_count(mc_library *lib) {
               "{\"field\":\"on_device\",\"op\":\"is\",\"value\":true}]}}") == 1);
   CHECK(count(lib, MC_SMART_ALBUMS, "{\"v\":1,\"match\":{\"field\":\"group\",\"op\":\"is\",\"value\":\"g1\"}}") == 1);
   CHECK(count(lib, MC_SMART_TRACKS, "{\"v\":1,\"match\":{\"any\":[]}}") == 5);
-  CHECK(count(lib, MC_SMART_ALBUMS, "{\"v\":1,\"match\":{\"not\":{\"all\":[{\"any\":[]}]}}}") == 3);
+  CHECK(count(lib, MC_SMART_ALBUMS, "{\"v\":1,\"match\":{\"not\":{\"all\":[{\"any\":[]}]}}}") == 2);
   CHECK(count(lib, MC_SMART_TRACKS,
               "{\"v\":1,\"match\":{\"name\":\"Pop\",\"any\":[{\"field\":\"genre\",\"op\":\"is\",\"value\":\"pop\"},"
               "{\"all\":[]}]}}") == 2);
@@ -746,7 +750,7 @@ static void test_limit_duration(mc_library *lib) {
             unlimited);
   /* An album counts as its tracks' total. */
   CHECK_STR(albums(lib, "{\"v\":1,\"order\":[{\"field\":\"title\"}],\"limit_duration\":1}"), "Abbey Road");
-  CHECK_STR(albums(lib, "{\"v\":1,\"order\":[{\"field\":\"title\"}],\"limit_duration\":1000000}"), "Abbey Road|Arrival|Low Singles");
+  CHECK_STR(albums(lib, "{\"v\":1,\"order\":[{\"field\":\"title\"}],\"limit_duration\":1000000}"), "Abbey Road|Arrival");
   /* It's one limit or the other, a whole number of seconds. */
   CHECK(mc_smart_validate(MC_SMART_TRACKS, "{\"v\":1,\"limit\":5,\"limit_duration\":60}") == MC_ERR_FORMAT);
   CHECK(mc_smart_validate(MC_SMART_TRACKS, "{\"v\":1,\"limit_duration\":0}") == MC_ERR_FORMAT);

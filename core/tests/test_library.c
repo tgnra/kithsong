@@ -1591,10 +1591,11 @@ static void test_playable(const char *scratch) {
   if (!lib) return;
   sqlite3 *db = mc_library_db(lib);
   /* t1 has its original here, t3 only a transcode sync brought; t2 and t4 have no file here
-   * (an archive device has them, say). al2 has nothing here. */
+   * (an archive device has them, say). al2 has nothing here, and two tracks, so it's
+   * an album and not a single. */
   CHECK(exec(db, "INSERT INTO albums (uid, title) VALUES ('al1', 'Here'), ('al2', 'Away');"
                  "INSERT INTO tracks (uid, album_uid, title) VALUES ('t1', 'al1', 'One'), ('t2', 'al1', 'Two'),"
-                 " ('t3', 'al1', 'Three'), ('t4', 'al2', 'Four');"
+                 " ('t3', 'al1', 'Three'), ('t4', 'al2', 'Four'), ('t5', 'al2', 'Five');"
                  "INSERT INTO files (uid, track_uid, path, format, source_file_uid, source_peer_uid) VALUES"
                  " ('f1', 't1', 'Here/01 One.flac', 'flac', NULL, NULL),"
                  " ('f3', 't3', 'Here/03 Three.opus', 'opus', 'orig3', 'peer');") == SQLITE_OK);
@@ -1739,10 +1740,10 @@ static void test_empty_here(const char *scratch) {
   if (!lib) return;
   sqlite3 *db = mc_library_db(lib);
   CHECK(exec(db, "DELETE FROM smart_lists") == SQLITE_OK); /* v10's examples */
-  /* al1 has one track of two here, al2 none. */
+  /* al1 has one track of two here, al2 neither of its two (two, so it's not a single). */
   CHECK(exec(db, "INSERT INTO albums (uid, title) VALUES ('al1', 'Here'), ('al2', 'Away');"
                  "INSERT INTO tracks (uid, album_uid, title) VALUES ('t1', 'al1', 'One'), ('t2', 'al1', 'Two'),"
-                 " ('t3', 'al2', 'Three');"
+                 " ('t3', 'al2', 'Three'), ('t4', 'al2', 'Unheard');"
                  "INSERT INTO files (uid, track_uid, path, format) VALUES ('f1', 't1', 'Here/01 One.flac', 'flac');") ==
         SQLITE_OK);
 

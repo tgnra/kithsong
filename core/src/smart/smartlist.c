@@ -533,8 +533,24 @@ typedef enum mode { M_LIST, M_COUNT, M_ART, M_PLAYABLE } mode;
   "EXISTS (SELECT 1 FROM tracks ft JOIN files f ON f.track_uid = ft.uid WHERE ft.album_uid = " uid ")"
 
 /* The condition for what a rule picks, before any limit. */
+/* Whether node, or anything under it, is a condition on field. */
+static int mentions_field(yyjson_val *node, const char *field, int depth) {
+  if (depth > MAX_DEPTH || !yyjson_is_obj(node)) return 0;
+  if (yyjson_equals_str(yyjson_obj_get(node, "field"), field)) return 1;
+  if (mentions_field(yyjson_obj_get(node, "not"), field, depth + 1)) return 1;
+  for (int k = 0; k < 2; k++) {
+    yyjson_val *list = yyjson_obj_get(node, k ? "any" : "all"), *child;
+    size_t idx, max;
+    yyjson_arr_foreach(list, idx, max, child) if (mentions_field(child, field, depth + 1)) return 1;
+  }
+  return 0;
+}
+
+/* A smart album group leaves singles out, as the album listings do, unless its rule says
+ * something about them itself ("singles" is true, say, for a group of singles). */
 static void put_picks(query *q, yyjson_val *match) {
   if (q->subject == MC_SMART_TRACKS) put(q, TRACK_NOT_IN_MIX " AND ");
+  else if (!mentions_field(match, "singles", 0)) put(q, "NOT " ALBUM_IS_SINGLE " AND ");
   /* Without a match, or with one that's ignored, everything matches. */
   if (!match || !put_match(q, match, 0, 0)) put(q, "1");
 }
