@@ -2,6 +2,19 @@
 
 What has been changed in each release of Kithsong, newest first.
 
+## 1.0.3
+
+### All Platforms
+
+- When importing a release already in the library, a track whose length is well off MusicBrainz's isn't treated as the same track, so another version (such as a single's extended mix) is kept rather than skipped
+
+### Windows
+
+- Adds Mark Played to album menus: counts a play of each track without scrobbling
+- Fixes a crash when opening the Edit dialog
+- Fixes the window controls not working while maximised
+- The import view handles tracks split off into singles
+
 ## 1.0.1
 
 ### All Platforms
