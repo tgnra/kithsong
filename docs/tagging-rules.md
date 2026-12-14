@@ -402,6 +402,9 @@ The full rules are in `core/include/kithcore/tagger.h` ("Duplicates"). In short:
     artist's tracks with no album, and each one is judged separately.
   - Tracks pair up by release track id, then recording id, then disc and track number with
     the title, then title.
+  - But never when the library track's length is more than 10 seconds (or 5%, if that's
+    more) off MusicBrainz's length for the incoming track. That's another version, such as
+    a single's extended mix tagged with the album, so both are kept.
 - **Quality** of a file: lossless beats lossy. After that it's bits per sample and sample
   rate for lossless, or bitrate weighted by codec for lossy (MP3 1.0, Opus 1.6). Less than
   10% apart counts as equal.

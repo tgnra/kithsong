@@ -465,6 +465,56 @@ static void test_partial(void) {
   mc_library_close(lib);
 }
 
+/* A library track well off the MusicBrainz length of the track a file matched is another
+ * version (a single's extended mix tagged with the album, say): it isn't paired, so the
+ * incoming track is added beside it rather than skipped. Close lengths, or none known, pair
+ * as before. The library's tracks are 200 s long. */
+static void test_length_mismatch(void) {
+  mc_library *lib = make_library("length", MBID_ALBUM, "flac", 2500, 96000, 24);
+  CHECK(lib != NULL);
+  if (!lib) return;
+  mc_db_album a = album_desc(MBID_ALBUM);
+  incoming x;
+  mc_dupe_plan p;
+
+  /* Within 10 s: the same track, so a worse copy is skipped. */
+  make_incoming(&x, "close", 3, MBID_ALBUM, "flac", 900, 44100, 16);
+  for (int i = 0; i < 3; i++) x.in[i].mb_length_ms = 209000;
+  CHECK(mc_dupes_plan(lib, &a, x.in, 3, &p) == MC_OK);
+  CHECK(p.skips == 3);
+  mc_dupe_plan_free(&p);
+
+  /* Track 2's library file is a different length from MusicBrainz's: it isn't paired by
+   * release track id, recording id, number or title, so that file is imported. */
+  make_incoming(&x, "far", 3, MBID_ALBUM, "flac", 900, 44100, 16);
+  for (int i = 0; i < 3; i++) x.in[i].mb_length_ms = 200000;
+  x.in[1].mb_length_ms = 120000;
+  CHECK(mc_dupes_plan(lib, &a, x.in, 3, &p) == MC_OK);
+  CHECK(p.skips == 2);
+  CHECK(p.d[0].action == MC_DUPE_SKIP && p.d[2].action == MC_DUPE_SKIP);
+  CHECK(p.d[1].action == MC_DUPE_IMPORT);
+  CHECK(p.album_uid[0]); /* still the same release */
+  CHECK(!p.whole);
+  mc_dupe_plan_free(&p);
+
+  /* 5% of a long track is more than 10 s: 12 s off 400 s still pairs. */
+  make_incoming(&x, "long", 3, MBID_ALBUM, "flac", 900, 44100, 16);
+  CHECK(sqlite3_exec(mc_library_db(lib), "UPDATE tracks SET duration_ms = 400000", NULL, NULL, NULL) == SQLITE_OK);
+  for (int i = 0; i < 3; i++) x.in[i].mb_length_ms = 412000;
+  CHECK(mc_dupes_plan(lib, &a, x.in, 3, &p) == MC_OK);
+  CHECK(p.skips == 3);
+  mc_dupe_plan_free(&p);
+
+  /* No length on the library's side: paired as before. */
+  make_incoming(&x, "nolen", 3, MBID_ALBUM, "flac", 900, 44100, 16);
+  CHECK(sqlite3_exec(mc_library_db(lib), "UPDATE tracks SET duration_ms = NULL", NULL, NULL, NULL) == SQLITE_OK);
+  for (int i = 0; i < 3; i++) x.in[i].mb_length_ms = 60000;
+  CHECK(mc_dupes_plan(lib, &a, x.in, 3, &p) == MC_OK);
+  CHECK(p.skips == 3);
+  mc_dupe_plan_free(&p);
+  mc_library_close(lib);
+}
+
 /* Without MusicBrainz ids: album artist, title and the track list find the album. Tracks
  * the library lacks are added to it, the rest skipped. */
 static void test_by_name_and_gaps(void) {
@@ -527,7 +577,7 @@ static void test_exact_file(void) {
   mc_db_track row = {0};
   row.title = "Not the Same Title";
   row.format = "mp3";
-  mc_dupe_in in = {&row, src, file_size(src), {"mp3", 128, 44100, 0}};
+  mc_dupe_in in = {&row, src, file_size(src), {"mp3", 128, 44100, 0}, 0};
   mc_dupe_plan p;
   CHECK(mc_dupes_plan(lib, &loose, &in, 1, &p) == MC_OK);
   CHECK(p.d[0].action == MC_DUPE_SKIP && p.skips == 1);
@@ -778,7 +828,7 @@ static void test_no_album(void) {
   mc_db_track row = t;
   row.path = NULL;
   row.format = "flac";
-  mc_dupe_in in = {&row, src, file_size(src), {"flac", 900, 44100, 16}};
+  mc_dupe_in in = {&row, src, file_size(src), {"flac", 900, 44100, 16}, 0};
   mc_dupe_plan p;
   CHECK(mc_dupes_plan(lib, &loose, &in, 1, &p) == MC_OK);
   CHECK(p.d[0].action == MC_DUPE_SWAP && p.swaps == 1);
@@ -982,6 +1032,7 @@ int main(int argc, char **argv) {
   test_swap_same_name();
   test_worse_and_equal();
   test_partial();
+  test_length_mismatch();
   test_by_name_and_gaps();
   test_exact_file();
   test_swap_retag();

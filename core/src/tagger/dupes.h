@@ -42,7 +42,16 @@ typedef struct mc_dupe_in {
   const char *src_path;   /* absolute path of the file to import */
   int64_t size;
   mc_audio_quality quality;
+  /* MusicBrainz's length of the release track it was matched to, or 0 if unknown (no
+   * match, or MusicBrainz hasn't one). A library track whose length is well off it is
+   * another version of the song, so the two aren't paired (MC_DUPE_LENGTH_SLACK_MS). */
+  int mb_length_ms;
 } mc_dupe_in;
+
+/* How far a library track's length may be from an incoming track's MusicBrainz length for
+ * them to pair: this, or 5% of the length if that's more. Masters and rips of one recording
+ * differ by a second or two; an extended mix or a radio edit differs by much more. */
+#define MC_DUPE_LENGTH_SLACK_MS 10000
 
 typedef enum mc_dupe_action {
   MC_DUPE_IMPORT, /* new to the library: import as usual */

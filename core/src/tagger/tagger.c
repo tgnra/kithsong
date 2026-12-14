@@ -1886,6 +1886,7 @@ typedef struct placement {
   int swap;
   const char *old_rel;
   char *final_rel;
+  int mb_length_ms; /* the matched track's length on MusicBrainz, or 0 */
 } placement;
 
 static void placements_free(placement *p, int n) {
@@ -2232,6 +2233,7 @@ static int apply_dupes(mc_library *lib, mc_db_album *album, mc_db_track *rows,
     in[i].size = f->size;
     in[i].quality = (mc_audio_quality){audio_format(f->path), f->tags.bitrate_kbps,
                                        f->tags.sample_rate, f->tags.bits_per_sample};
+    in[i].mb_length_ms = places[i].mb_length_ms;
   }
   mc_status st = mc_dupes_plan(lib, album, in, count, dp);
   free(in);
@@ -2476,6 +2478,7 @@ static void write_item(mc_import *imp, mc_library *lib, int idx, int match) {
       pl->tags = tags;
       pl->write_tags = 1;
       pl->releasetrackid = tr->id;
+      pl->mb_length_ms = tr->length_ms;
 
       track_from_tags(f, t);
       t->title = tr->title;

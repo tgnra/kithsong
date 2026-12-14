@@ -111,7 +111,10 @@ mc_status mc_musicbrainz_reachable(int timeout_ms);
  *     album: the artist's tracks with no album, holding the same recording (or, without
  *     ids, the same title).
  *     Incoming tracks are paired with the album's tracks by release track id, recording id,
- *     disc and track number with the same title, then title alone.
+ *     disc and track number with the same title, then title alone; but never with a track
+ *     whose length is more than 10 seconds (or 5%, if more) off the MusicBrainz length of
+ *     the track the incoming file matched, when both are known: that's another version,
+ *     such as a single's extended mix, and is kept apart.
  *   - Quality of one file, best first:
  *       1. lossless beats lossy (lossy: MP3 and Opus; FLAC, WAV and AIFF are lossless);
  *       2. between lossless files: more bits per sample, then a higher sample rate;

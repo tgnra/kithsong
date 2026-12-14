@@ -127,6 +127,7 @@ typedef struct lib_track {
   char uid[MC_UID_STRLEN];
   char *title;
   int disc, number;
+  int duration_ms; /* 0 if unknown */
   char *mb_trackid, *mb_releasetrackid;
   int has_file; /* the original's file is there */
   char file_uid[MC_UID_STRLEN];
@@ -159,7 +160,7 @@ static mc_status read_album(mc_library *lib, const char *album_uid, const char *
   *count = 0;
 #define READ_TRACKS \
   "SELECT t.uid, t.title, t.disc_no, t.track_no, t.mb_trackid, t.mb_releasetrackid," \
-  " f.uid, f.path, f.format, f.bitrate_kbps" \
+  " f.uid, f.path, f.format, f.bitrate_kbps, t.duration_ms" \
   " FROM tracks t LEFT JOIN files f ON f.uid =" \
   "  (SELECT g.uid FROM files g WHERE g.track_uid = t.uid AND g.source_file_uid IS NULL" \
   "   ORDER BY g.source_peer_uid IS NOT NULL, g.uid LIMIT 1)"
@@ -199,6 +200,7 @@ static mc_status read_album(mc_library *lib, const char *album_uid, const char *
     snprintf(r->format, sizeof r->format, "%s", format ? format : "");
     r->quality.format = r->format;
     r->quality.bitrate_kbps = sqlite3_column_int(stmt, 9);
+    r->duration_ms = sqlite3_column_int(stmt, 10);
 
     char *abs = r->file_uid[0] && r->path ? mc_library_abspath(lib, r->path) : NULL;
     if (abs && mc_file_exists(abs)) {
@@ -223,8 +225,19 @@ static mc_status read_album(mc_library *lib, const char *album_uid, const char *
   return MC_OK;
 }
 
-/* Pairs incoming files with the album's tracks, strongest evidence first. pair[i] is the
- * library track of incoming file i, or -1. Returns how many were paired. */
+/* Whether a library track is too long or short to be the MusicBrainz track an incoming file
+ * was matched to: then it's another version (say, a single's extended mix tagged with the
+ * album), however its ids and title agree. Only when both lengths are known. */
+static int length_differs(const mc_dupe_in *in, const lib_track *t) {
+  if (in->mb_length_ms <= 0 || t->duration_ms <= 0) return 0;
+  int slack = in->mb_length_ms / 20;
+  if (slack < MC_DUPE_LENGTH_SLACK_MS) slack = MC_DUPE_LENGTH_SLACK_MS;
+  return abs(t->duration_ms - in->mb_length_ms) > slack;
+}
+
+/* Pairs incoming files with the album's tracks, strongest evidence first, never across
+ * lengths that differ (length_differs()). pair[i] is the library track of incoming file i,
+ * or -1. Returns how many were paired. */
 static int pair_tracks(const mc_dupe_in *in, int count, lib_track *t, int n, int no_album,
                        int *pair) {
   for (int i = 0; i < count; i++) pair[i] = -1;
@@ -236,7 +249,7 @@ static int pair_tracks(const mc_dupe_in *in, int count, lib_track *t, int n, int
       if (pair[i] >= 0) continue;
       const mc_db_track *r = in[i].row;
       for (int j = 0; j < n; j++) {
-        if (t[j].paired >= 0) continue;
+        if (t[j].paired >= 0 || length_differs(&in[i], &t[j])) continue;
         int match = 0;
         switch (pass) {
           case 0: match = same_id(r->mb_releasetrackid, t[j].mb_releasetrackid); break;
