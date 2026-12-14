@@ -253,7 +253,7 @@ struct sheet {
 };
 
 static const wchar_t *sheet_title(const sheet *s) {
-  return s->title_text[0] ? s->title_text : sheet_title(s);
+  return s->title_text[0] ? s->title_text : mc_wstr(s->title);
 }
 
 static int scale(const sheet *s, int px) {
