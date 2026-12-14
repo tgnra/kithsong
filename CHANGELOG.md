@@ -2,6 +2,20 @@
 
 What has been changed in each release of Kithsong, newest first.
 
+## 1.0.5
+
+### All Platforms
+
+- Singles are left out of smart album groups, unless the group's rule asks about singles itself
+
+### Windows
+
+- Playlists on the Playlists page have a right-click menu, as smart playlists do
+
+### Android
+
+- The full screen player's background moves to the music, as it does on a Chromecast, and settles when paused
+
 ## 1.0.3
 
 ### All Platforms
