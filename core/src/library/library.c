@@ -255,6 +255,23 @@ static const char *const k_migrations[] = {
    * singles, however many there are, and the album isn't (ALBUM_IS_SINGLE). Only ever set by
    * hand, never written to files. */
   "ALTER TABLE albums ADD COLUMN singles INTEGER NOT NULL DEFAULT 0;",
+  /* v23: files whose rows a sync deleted and that are still to be removed (sync/transfer.c),
+   * written with the delete itself so that an app that stops before the session ends still
+   * knows of them. dropped_records has what restoring an original imported here takes
+   * (library/delete_internal.h). This device's own: never logged. (IF NOT EXISTS: tests that
+   * wind user_version back keep their tables.) */
+  "CREATE TABLE IF NOT EXISTS dropped_files ("
+  "  path       TEXT NOT NULL,"
+  "  track_uid  TEXT NOT NULL,"
+  "  original   INTEGER NOT NULL,"
+  "  size_bytes INTEGER,"
+  "  mtime_ms   INTEGER"
+  ");"
+  "CREATE TABLE IF NOT EXISTS dropped_records ("
+  "  path   TEXT PRIMARY KEY,"
+  "  sha256 TEXT,"
+  "  rows   TEXT"
+  ") WITHOUT ROWID;",
 };
 #define MC_SCHEMA_VERSION ((int)(sizeof k_migrations / sizeof k_migrations[0]))
 

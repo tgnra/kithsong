@@ -976,6 +976,36 @@ static void check_pipeline(const char *root) {
   dev_stop(&d);
 }
 
+/* Every file has settled, for a sweep that looks at once. */
+static int all_settled(void *user, const char *key, int64_t size, int64_t mtime) {
+  (void)user, (void)key, (void)size, (void)mtime;
+  return 1;
+}
+
+/* An album of two tracks on a, which b gets, deleted on a; then b's app stops during the
+ * session that tells it: its rows have gone and its files haven't. */
+static void delete_and_stop(dev *a, dev *b, const char *title, track_ref t[2]) {
+  mc_sync_result ra, rb;
+  add_track(a, "Gone", title, 2002, "First", 1, 300, &t[0]);
+  add_track(a, "Gone", title, 2002, "Second", 2, 400, &t[1]);
+  CHECK(sync_now(a, b, &ra, &rb) == MC_OK);
+  CHECK(lib_file_exists(b, t[0].rel) && lib_file_exists(b, t[1].rel));
+  char sql[256], album[MC_UID_STRLEN];
+  snprintf(sql, sizeof sql, "SELECT uid FROM albums WHERE title = '%s'", title);
+  query_text(mc_library_db(a->lib), sql, album, sizeof album);
+  mc_delete_plan *dp = NULL;
+  const char *albums[] = {album};
+  CHECK(mc_delete_plan_new(a->lib, MC_DELETE_ALBUMS, albums, 1, &dp) == MC_OK);
+  CHECK(mc_delete_run(a->lib, a->config, dp, NULL) == MC_OK);
+  mc_delete_plan_free(dp);
+  mc_transfer_test_stopped = 1;
+  CHECK(sync_now(a, b, &ra, &rb) == MC_OK);
+  mc_transfer_test_stopped = 0;
+  snprintf(sql, sizeof sql, "SELECT count(*) FROM files WHERE path LIKE 'Gone/%s%%'", title);
+  CHECK(lib_int(b, sql) == 0);
+  CHECK(lib_file_exists(b, t[0].rel) && lib_file_exists(b, t[1].rel));
+}
+
 int main(int argc, char **argv) {
   mc_orphans_test_mtime_only = 1; /* make_old() can only reach the modified time */
   const char *scratch = argc > 1 ? argv[1] : ".";
@@ -1581,6 +1611,34 @@ int main(int argc, char **argv) {
     /* A session after it keeps the file, and A has the music again. */
     CHECK(sync_now(&b, &a, &rb, &ra) == MC_OK);
     CHECK(lib_file_exists(&b, own.rel) && lib_file_exists(&a, own.rel));
+  }
+
+  /* The app stops after a session deleted rows and before it removed their files. What's left
+   * isn't music to import: a sweep removes it, and so does the next session. */
+  {
+    track_ref t[2];
+    delete_and_stop(&a, &b, "Swept", t);
+    mc_orphans_args args = {.lib = b.lib, .config_dir = b.config, .settled = all_settled, .keep_music = 1};
+    mc_orphans_result r;
+    CHECK(mc_orphans_sweep(&args, &r) == MC_OK);
+    /* Song Three, whose row was deleted by hand above, is there to offer; these aren't. */
+    for (int i = 0; r.found && i < r.found->music_count; i++)
+      CHECK(!strstr(r.found->music[i], "Gone"));
+    mc_music_scan_free(r.found);
+    CHECK(!lib_file_exists(&b, t[0].rel) && !lib_file_exists(&b, t[1].rel));
+    CHECK(!lib_file_exists(&b, "Gone"));
+    CHECK(lib_int(&b, "SELECT count(*) FROM dropped_files") == 0);
+
+    /* One the user has put another file in place of since is theirs, and stays. */
+    char p[2048];
+    delete_and_stop(&a, &b, "Synced", t);
+    abs_path(&b, t[1].rel, p, sizeof p);
+    CHECK(write_wav(p, 1700, 990));
+    CHECK(sync_now(&a, &b, &ra, &rb) == MC_OK);
+    CHECK(rb.files_deleted == 1);
+    CHECK(!lib_file_exists(&b, t[0].rel) && lib_file_exists(&b, t[1].rel));
+    CHECK(lib_int(&b, "SELECT count(*) FROM dropped_files") == 0);
+    CHECK(lib_int(&b, "SELECT count(*) FROM dropped_records") == 0);
   }
 
   /* B goes from Opus to a budget that originals fit, but its disk has room for one of them at a

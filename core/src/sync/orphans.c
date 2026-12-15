@@ -5,6 +5,9 @@
  *  - what a set-aside library's rows name: merging libraries when pairing (up to v0.9.4) left
  *    tracks it couldn't bring in where they were, out of the library, and they may be the only
  *    copy anywhere (see known_snapshot);
+ *  - files of tracks another device deleted, which sync has still to remove (dropped_files in
+ *    library.db): a sweep removes those first (mc_transfer_drop_left()), and leaves alone any
+ *    it couldn't, rather than offer to import what was just deleted;
  *  - covers: cover/folder/front .jpg/.jpeg/.png (mc_coverart_is_name()) in a folder with a
  *    known file in or under it. There's no row for one, and the album's folder is all that
  *    ties it to anything;
@@ -256,7 +259,7 @@ static int on_entry(void *user, const mc_tree_entry *e) {
 
 typedef struct known {
   strs rows;   /* keys of this library's files rows */
-  strs others; /* keys of what set-aside libraries' rows name */
+  strs others; /* keys of what set-aside libraries' rows name, and of files sync is to remove */
   strs dirs;   /* keys of every folder holding either, at any depth */
 } known;
 
@@ -279,10 +282,12 @@ static int add_dirs(known *k, const char *key) {
   return 1;
 }
 
-/* Every path a query's first column gives, into list. */
-static mc_status read_paths(sqlite3 *db, known *k, strs *list) {
+/* Every path in table, into list. */
+static mc_status read_paths(sqlite3 *db, const char *table, known *k, strs *list) {
+  char sql[64];
+  snprintf(sql, sizeof sql, "SELECT path FROM %s", table);
   sqlite3_stmt *stmt;
-  if (sqlite3_prepare_v2(db, "SELECT path FROM files", -1, &stmt, NULL) != SQLITE_OK)
+  if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) != SQLITE_OK)
     return MC_ERR_DB;
   mc_status st = MC_OK;
   int rc;
@@ -324,7 +329,7 @@ static mc_status known_snapshot(mc_library *lib, const char *name, known *k) {
   mc_status st = abs ? MC_ERR_DB : MC_ERR_NOMEM;
   if (abs && mc_db_open(abs, &db, SQLITE_OPEN_READONLY) == SQLITE_OK) {
     sqlite3_busy_timeout(db, 5000);
-    st = read_paths(db, k, &k->others);
+    st = read_paths(db, "files", k, &k->others);
   }
   sqlite3_close_v2(db);
   free(abs);
@@ -498,7 +503,8 @@ static mc_status read_known(mc_library *lib, const scan *s, known *k) {
   sqlite3 *db = mc_library_db(lib);
   if (sqlite3_exec(db, "BEGIN", NULL, NULL, NULL) != SQLITE_OK) return MC_ERR_DB;
   int open = unsettled(db);
-  mc_status st = open < 0 ? MC_ERR_DB : open ? MC_ERR_LOCKED : read_paths(db, k, &k->rows);
+  mc_status st = open < 0 ? MC_ERR_DB : open ? MC_ERR_LOCKED : read_paths(db, "files", k, &k->rows);
+  if (st == MC_OK) st = read_paths(db, "dropped_files", k, &k->others);
   sqlite3_exec(db, "COMMIT", NULL, NULL, NULL);
   for (int i = 0; st == MC_OK && i < s->snapshots.count; i++)
     st = known_snapshot(lib, s->snapshots.items[i], k);
@@ -605,6 +611,17 @@ static int settled(const mc_orphans_args *a, const found *f, int64_t cutoff) {
   return ok;
 }
 
+/* Whether the sweep may remove another file. */
+typedef struct go_on {
+  const mc_orphans_args *a;
+  mc_folder_watch *w;
+} go_on;
+
+static int may_go(void *user) {
+  go_on *g = user;
+  return !(g->a->stopping && g->a->stopping(g->a->user)) && mc_folder_watch_clear(g->w);
+}
+
 static mc_status sweep_watched(const mc_orphans_args *a, mc_folder_watch *w, mc_orphans_result *r) {
   mc_library *lib = a->lib;
   const char *dir = mc_library_dir(lib);
@@ -613,6 +630,7 @@ static mc_status sweep_watched(const mc_orphans_args *a, mc_folder_watch *w, mc_
   free(db);
   /* A drive that didn't mount leaves an empty folder, or none: the open handle wouldn't tell. */
   if (!here) return refuse(MC_ERR_NOT_FOUND, "library.db isn't in the folder", dir);
+  mc_transfer_drop_left(lib, a->config_dir, may_go, &(go_on){a, w});
 
   int64_t cutoff = (int64_t)mc_wall_ms() - MC_ORPHANS_GRACE_MS;
   scan s = {.lib = lib, .args = a, .st = MC_OK};

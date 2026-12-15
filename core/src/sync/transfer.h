@@ -40,6 +40,14 @@ mc_status mc_transfer_run(mc_session *s);
  * what mc_transfer_begin() set up. */
 void mc_transfer_end(mc_session *s, int ok);
 
+/* Removes the files of deleted tracks that a session didn't get to, since the app stopped
+ * during it or a file couldn't be removed then: before the next session's exchange and before
+ * every sweep, which would take them for music to import. A file changed since stays. may_go
+ * (may be NULL) is asked before each; 0 leaves the rest for later. The caller holds the folder
+ * or watches it (library/folder_gate.h). Gives how many went. */
+int mc_transfer_drop_left(mc_library *lib, const char *config_dir, int (*may_go)(void *user),
+                          void *user);
+
 /* Before a session's HELLO, with this device's other own rows: writes the sync_status the
  * last file phase left pending, so the group exchange carries it. */
 void mc_transfer_write_status(mc_sync *sync, mc_sync_conn *c);
@@ -54,6 +62,9 @@ extern int (*mc_transfer_test_corrupt)(const char *track);
 /* Tests only: when set, a sender ignores FILE_REQ's max, as versions before it did, so the
  * receiver has to refuse a file too big for it at FILE_HDR. 0 by default. */
 extern int mc_transfer_test_old_sender;
+/* Tests only: when set, mc_transfer_end() leaves the library folder as it is, as an app that
+ * stopped during the session would. 0 by default. */
+extern int mc_transfer_test_stopped;
 
 /* Whether some file of t's track here is in the format t wants, and not stale (made from an
  * older file of the track): the track isn't missing. *cache keeps the query for the next

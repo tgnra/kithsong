@@ -1465,6 +1465,7 @@ static mc_status insert_file(mc_library *lib, const char *track, const char *rel
 }
 
 int (*mc_transfer_test_corrupt)(const char *track) = NULL;
+int mc_transfer_test_stopped = 0;
 int mc_transfer_test_old_sender = 0;
 
 static mc_status ask_cover(mc_session *s, const char *album, const char *sha256);
@@ -2541,19 +2542,20 @@ static mc_status read_files(mc_library *lib, file_row **out, int *count) {
 #define IMPORTED(f) f ".source_file_uid IS NULL AND " f ".source_peer_uid IS NULL"
 /* What a delete of the track needs to be restored, for those of the files f it selects. */
 #define NOTE_RECORDS \
-  " INSERT OR IGNORE INTO sync_dropped_records (path, sha256, rows)" \
+  " INSERT OR IGNORE INTO dropped_records (path, sha256, rows)" \
   " SELECT f.path, f.sha256, mc_delete_record(f.track_uid, f.uid) FROM files f WHERE " IMPORTED("f")
 
-/* Files rows deleted during the library exchange are noted here (a temp trigger, so only
- * this connection's writes, and rolled back with them). A delete arrives parents first, so
- * originals imported here have their records (library/delete_internal.h) noted before their
- * artist or album goes; a track that outlives those has its record dropped with the table. */
+/* Files rows deleted during the library exchange are noted in dropped_files and
+ * dropped_records, by temp triggers, so only this connection's writes. The tables are the
+ * library's own: a note commits or rolls back with the delete it's of, and outlives an app
+ * that stops before the session ends (see mc_transfer_drop_left()). A delete arrives parents
+ * first, so originals imported here have their records (library/delete_internal.h) noted
+ * before their artist or album goes; a track that outlives those has its record dropped by
+ * drop_deleted_tracks(). */
 static const char k_watch_sql[] =
-  "CREATE TEMP TABLE IF NOT EXISTS sync_dropped_files (path TEXT, track_uid TEXT, original INTEGER);"
-  "CREATE TEMP TABLE IF NOT EXISTS sync_dropped_records (path TEXT PRIMARY KEY, sha256 TEXT, rows TEXT);"
   "CREATE TEMP TRIGGER IF NOT EXISTS sync_files_dropped AFTER DELETE ON main.files BEGIN"
-  " INSERT INTO sync_dropped_files (path, track_uid, original)"
-  " VALUES (old.path, old.track_uid, " IMPORTED("old") ");"
+  " INSERT INTO dropped_files (path, track_uid, original, size_bytes, mtime_ms)"
+  " VALUES (old.path, old.track_uid, " IMPORTED("old") ", old.size_bytes, old.mtime_ms);"
   " END;"
   "CREATE TEMP TRIGGER IF NOT EXISTS sync_track_dropped BEFORE DELETE ON main.tracks BEGIN"
   NOTE_RECORDS " AND f.track_uid = old.uid;"
@@ -2571,50 +2573,161 @@ static const char k_unwatch_sql[] =
   "DROP TRIGGER IF EXISTS temp.sync_files_dropped;"
   "DROP TRIGGER IF EXISTS temp.sync_track_dropped;"
   "DROP TRIGGER IF EXISTS temp.sync_album_dropped;"
-  "DROP TRIGGER IF EXISTS temp.sync_artist_dropped;"
-  "DROP TABLE IF EXISTS temp.sync_dropped_files;"
-  "DROP TABLE IF EXISTS temp.sync_dropped_records;";
+  "DROP TRIGGER IF EXISTS temp.sync_artist_dropped;";
+
+/* A path noted in dropped_files. */
+typedef struct dropped {
+  char *path, *sha, *record;
+  int64_t last; /* its newest note's rowid */
+  int64_t size, mtime;
+  int original, stamped; /* stamped: the row had a size and time */
+  int wanted;            /* a files row has the path again, or the track is still here */
+} dropped;
+
+static void dropped_free(dropped *d, int n) {
+  for (int i = 0; i < n; i++) {
+    free(d[i].path);
+    free(d[i].sha);
+    free(d[i].record);
+  }
+  free(d);
+}
+
+static mc_status read_dropped(mc_library *lib, dropped **out, int *count) {
+  *out = NULL;
+  *count = 0;
+  sqlite3_stmt *stmt;
+  /* With a lone max(), the other columns are those of the newest note. */
+  if (sqlite3_prepare_v2(mc_library_db(lib),
+                         "SELECT d.path, max(d.rowid), d.size_bytes, d.mtime_ms, d.original,"
+                         " EXISTS (SELECT 1 FROM files f WHERE f.path = d.path)"
+                         " OR EXISTS (SELECT 1 FROM tracks t WHERE t.uid = d.track_uid),"
+                         " (SELECT r.sha256 FROM dropped_records r WHERE r.path = d.path),"
+                         " (SELECT r.rows FROM dropped_records r WHERE r.path = d.path)"
+                         " FROM dropped_files d GROUP BY d.path",
+                         -1, &stmt, NULL) != SQLITE_OK)
+    return MC_ERR_DB;
+  dropped *all = NULL;
+  int n = 0, cap = 0, rc;
+  mc_status st = MC_OK;
+  while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+    if (n == cap) {
+      int grown = cap ? cap * 2 : 64;
+      dropped *more = realloc(all, (size_t)grown * sizeof *more);
+      if (!more) {
+        st = MC_ERR_NOMEM;
+        break;
+      }
+      all = more;
+      cap = grown;
+    }
+    const char *path = (const char *)sqlite3_column_text(stmt, 0);
+    const char *sha = (const char *)sqlite3_column_text(stmt, 6);
+    const char *record = (const char *)sqlite3_column_text(stmt, 7);
+    dropped *d = &all[n++];
+    memset(d, 0, sizeof *d);
+    d->path = path ? mc_strdup(path) : NULL;
+    d->sha = sha ? mc_strdup(sha) : NULL;
+    d->record = record ? mc_strdup(record) : NULL;
+    d->last = sqlite3_column_int64(stmt, 1);
+    d->size = sqlite3_column_int64(stmt, 2);
+    d->mtime = sqlite3_column_int64(stmt, 3);
+    d->stamped = sqlite3_column_type(stmt, 2) != SQLITE_NULL && sqlite3_column_type(stmt, 3) != SQLITE_NULL;
+    d->original = sqlite3_column_int(stmt, 4);
+    d->wanted = sqlite3_column_int(stmt, 5);
+    if (!d->path || (sha && !d->sha) || (record && !d->record)) {
+      st = MC_ERR_NOMEM;
+      break;
+    }
+  }
+  if (st == MC_OK && rc != SQLITE_DONE) st = MC_ERR_DB;
+  sqlite3_finalize(stmt);
+  if (st != MC_OK) {
+    dropped_free(all, n);
+    return st;
+  }
+  *out = all;
+  *count = n;
+  return MC_OK;
+}
+
+/* Forgets the notes of those of d that are dealt with (path set to NULL: it isn't). */
+static void forget_dropped(mc_library *lib, const dropped *d, int n) {
+  if (mc_library_begin_write(lib) != MC_OK) return; /* looked at again next time */
+  sqlite3_stmt *stmt = NULL;
+  int ok = sqlite3_prepare_v2(mc_library_db(lib),
+                              "DELETE FROM dropped_files WHERE path = ?1 AND rowid <= ?2", -1,
+                              &stmt, NULL) == SQLITE_OK;
+  for (int i = 0; ok && i < n; i++) {
+    if (!d[i].path) continue;
+    sqlite3_bind_text(stmt, 1, d[i].path, -1, SQLITE_STATIC);
+    sqlite3_bind_int64(stmt, 2, d[i].last);
+    ok = sqlite3_step(stmt) == SQLITE_DONE;
+    sqlite3_reset(stmt);
+  }
+  sqlite3_finalize(stmt);
+  ok = ok && sqlite3_exec(mc_library_db(lib),
+                          "DELETE FROM dropped_records WHERE path NOT IN (SELECT path FROM dropped_files)",
+                          NULL, NULL, NULL) == SQLITE_OK;
+  if (!ok || mc_library_commit(lib) != MC_OK) mc_library_rollback(lib);
+}
 
 /* Removes the files of tracks the exchange deleted (another device deleted them, see
- * kithcore/delete.h). Originals imported here go to the trash, unless there's none, with a
- * record so they can be got back from it as after a delete here; files received from peers
- * are simply removed. */
-static void drop_deleted_tracks(mc_session *s) {
-  mc_library *lib = s->conn->lib;
-  sqlite3_stmt *stmt;
+ * kithcore/delete.h), and gives how many. Originals imported here go to the trash, unless
+ * there's none, with a record so they can be got back from it as after a delete here; files
+ * received from peers are simply removed. left: the notes are an earlier session's, so a file
+ * that isn't as its row had it is someone else's by now and stays. One that can't be removed
+ * keeps its note for the next time. may_go (may be NULL) is asked before each. */
+static int drop_deleted_tracks(mc_library *lib, const char *config_dir, int left,
+                               int (*may_go)(void *user), void *user) {
+  dropped *d;
+  int n, removed = 0;
+  if (read_dropped(lib, &d, &n) != MC_OK) {
+    mc_log("kithcore: sync: can't read which deleted tracks' files to remove\n");
+    return 0;
+  }
   sqlite3 *store = NULL;
-  if (sqlite3_prepare_v2(mc_library_db(lib),
-                         "SELECT d.path, max(d.original), r.sha256, r.rows"
-                         " FROM temp.sync_dropped_files d"
-                         " LEFT JOIN temp.sync_dropped_records r ON r.path = d.path"
-                         " WHERE NOT EXISTS (SELECT 1 FROM main.files f WHERE f.path = d.path)"
-                         " AND NOT EXISTS (SELECT 1 FROM main.tracks t WHERE t.uid = d.track_uid)"
-                         " GROUP BY d.path",
-                         -1, &stmt, NULL) != SQLITE_OK)
-    return;
-  while (sqlite3_step(stmt) == SQLITE_ROW) {
-    const char *rel = (const char *)sqlite3_column_text(stmt, 0);
-    int original = sqlite3_column_int(stmt, 1);
-    const char *sha = (const char *)sqlite3_column_text(stmt, 2);
-    const char *record = (const char *)sqlite3_column_text(stmt, 3);
-    char *abs = deletable_path(lib, rel);
+  for (int i = 0; i < n; i++) {
+    int done = 1;
+    char *abs = d[i].wanted ? NULL : deletable_path(lib, d[i].path);
     int64_t size = 0, mtime = 0;
-    if (abs && mc_file_info(abs, &size, &mtime) == MC_OK) {
-      int trashed = original && mc_transfer_trash(abs) == MC_OK;
-      if (trashed || mc_remove(abs) == MC_OK) {
-        s->files_deleted++;
-        prune_dirs(lib, rel);
-      }
-      if (trashed && record) {
-        if (!store) store = mc_delete_records_open(s->sync->config_dir);
-        if (!store || mc_delete_save_record(store, lib, abs, rel, size, mtime, sha, record) != MC_OK)
-          mc_log("kithcore: sync: couldn't save how to restore %s\n", rel);
+    if (abs && mc_file_info(abs, &size, &mtime) == MC_OK &&
+        (!left || (d[i].stamped && size == d[i].size && mtime == d[i].mtime))) {
+      if (may_go && !may_go(user)) {
+        done = 0;
+      } else {
+        int trashed = d[i].original && mc_transfer_trash(abs) == MC_OK;
+        done = trashed || mc_remove(abs) == MC_OK;
+        if (done) {
+          removed++;
+          prune_dirs(lib, d[i].path);
+        } else {
+          mc_log("kithcore: sync: couldn't remove %s; trying again later\n", d[i].path);
+        }
+        if (trashed && d[i].record) {
+          if (!store) store = mc_delete_records_open(config_dir);
+          if (!store || mc_delete_save_record(store, lib, abs, d[i].path, size, mtime, d[i].sha, d[i].record) != MC_OK)
+            mc_log("kithcore: sync: couldn't save how to restore %s\n", d[i].path);
+        }
       }
     }
     free(abs);
+    if (!done) {
+      free(d[i].path);
+      d[i].path = NULL;
+    }
   }
-  sqlite3_finalize(stmt);
   mc_delete_records_close(store);
+  if (n) forget_dropped(lib, d, n);
+  dropped_free(d, n);
+  return removed;
+}
+
+int mc_transfer_drop_left(mc_library *lib, const char *config_dir, int (*may_go)(void *user),
+                          void *user) {
+  int n = drop_deleted_tracks(lib, config_dir, 1, may_go, user);
+  if (n) mc_log("kithcore: sync: removed %d files of deleted tracks an earlier sync left\n", n);
+  return n;
 }
 
 static int archived(const mc_transfer *x, const char *track) {
@@ -3064,6 +3177,8 @@ void mc_transfer_begin(mc_session *s) {
   if (s->xfer) return;
   s->xfer = calloc(1, sizeof *s->xfer);
   forgive_returned(s->conn->lib);
+  /* Before the exchange, so a track that comes back as a new one finds its name free. */
+  s->files_deleted += mc_transfer_drop_left(s->conn->lib, s->sync->config_dir, NULL, NULL);
   if (s->xfer && sqlite3_exec(mc_library_db(s->conn->lib), k_watch_sql, NULL, NULL, NULL) != SQLITE_OK)
     mc_log("kithcore: sync: can't watch for deleted files: %s\n",
             sqlite3_errmsg(mc_library_db(s->conn->lib)));
@@ -3089,7 +3204,8 @@ void mc_transfer_end(mc_session *s, int ok) {
   if (!x) return;
   mc_library *lib = s->conn->lib;
   uint64_t t0 = mc_mono_ms();
-  drop_deleted_tracks(s);
+  if (mc_transfer_test_stopped) ok = 0;
+  else s->files_deleted += drop_deleted_tracks(lib, s->sync->config_dir, 0, NULL, NULL);
   sqlite3_exec(mc_library_db(lib), k_unwatch_sql, NULL, NULL, NULL);
   if (ok && x->fetched && x->too_big) {
     /* Without what it found too big, so that isn't counted missing (plan.h). Not if that
