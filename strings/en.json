@@ -1370,6 +1370,7 @@
 
     "open_player": "Open the player",
     "close_player": "Close the player",
+    "now_playing_marker": { "text": "Now playing", "note": "For accessibility: read before the title of the track that's playing, which a track list marks with a play icon before its name." },
     "open_queue": { "text": "Show the queue", "note": "For accessibility: the chevron on the full player that slides it away to show the queue." },
     "close_queue": { "text": "Back to the player", "note": "For accessibility: the chevron at the top of the queue that slides the full player back." },
     "go_to_named_artist": { "text": "Go to {0}", "note": "On a track's menu, for a track credited to several artists (\"A feat. B\"): one for each, opening that artist's page. {0} is the artist's name." },

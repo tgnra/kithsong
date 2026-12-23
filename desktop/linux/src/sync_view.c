@@ -851,6 +851,12 @@ static void on_item_toggled(GtkCheckButton *check, gpointer data) {
   schedule();
 }
 
+/* Not on the factory's teardown: GTK has taken the row's child from it by then. */
+static void on_check_destroy(GtkWidget *check, gpointer data) {
+  (void)data;
+  if (g_sv.checks) g_ptr_array_remove_fast(g_sv.checks, check); /* not if the page has gone */
+}
+
 /* Each row is a check button holding the item's text and detail, so a click anywhere on it
  * ticks it. */
 static void on_item_setup(GtkSignalListItemFactory *factory, GtkListItem *li, gpointer data) {
@@ -870,6 +876,7 @@ static void on_item_setup(GtkSignalListItemFactory *factory, GtkListItem *li, gp
   gtk_widget_set_margin_start(check, 6);
   gtk_widget_set_margin_end(check, 6);
   g_signal_connect(check, "toggled", G_CALLBACK(on_item_toggled), NULL);
+  g_signal_connect(check, "destroy", G_CALLBACK(on_check_destroy), NULL);
   if (g_sv.checks) g_ptr_array_add(g_sv.checks, check);
   gtk_list_item_set_child(li, check);
   gtk_list_item_set_activatable(li, FALSE);
@@ -895,12 +902,6 @@ static void on_item_unbind(GtkSignalListItemFactory *factory, GtkListItem *li, g
   (void)factory, (void)data;
   GtkWidget *check = gtk_list_item_get_child(li);
   if (check) g_object_set_data(G_OBJECT(check), "item", NULL);
-}
-
-static void on_item_teardown(GtkSignalListItemFactory *factory, GtkListItem *li, gpointer data) {
-  (void)factory, (void)data;
-  GtkWidget *check = gtk_list_item_get_child(li);
-  if (check && g_sv.checks) g_ptr_array_remove_fast(g_sv.checks, check);
 }
 
 /* Reloads everything, keeping the pending edits. keep: it's the same sync, so a focused budget
@@ -1528,7 +1529,6 @@ static GtkWidget *build_what_group(void) {
   g_signal_connect(factory, "setup", G_CALLBACK(on_item_setup), NULL);
   g_signal_connect(factory, "bind", G_CALLBACK(on_item_bind), NULL);
   g_signal_connect(factory, "unbind", G_CALLBACK(on_item_unbind), NULL);
-  g_signal_connect(factory, "teardown", G_CALLBACK(on_item_teardown), NULL);
   GtkNoSelection *model = gtk_no_selection_new(G_LIST_MODEL(g_object_ref(g_sv.store)));
   GtkWidget *list = gtk_list_view_new(GTK_SELECTION_MODEL(model), factory);
   gtk_widget_add_css_class(list, "sync-picker");

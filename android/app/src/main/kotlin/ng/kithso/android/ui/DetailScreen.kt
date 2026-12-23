@@ -2,6 +2,13 @@ package ng.kithso.android.ui
 
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.height
 import androidx.compose.material3.Checkbox
@@ -166,6 +173,8 @@ fun DetailScreen(
     // in its colours. A playlist's or album group's picture is looked up after the library is
     // read, so it may come later.
     val library by source.library.collectAsState()
+    // The track playing now: its row is marked with a play icon before its title.
+    val playingUid = actions.playback?.track?.uid
     val picture = remember(library, ref) { library?.artOf(ref) }
     // Merged into another artist, here or by a sync, or its last track gone: nothing to show.
     val artistGone = remember(library, ref) {
@@ -411,6 +420,7 @@ fun DetailScreen(
                                 onClick = { onPlay(singles, i) },
                                 selected = if (selecting) selectionKey(track) in selectedKeys else null,
                                 onToggle = { toggle(track) },
+                                playing = playingUid != null && track.uid == playingUid,
                             )
                         }
                     }
@@ -457,6 +467,7 @@ fun DetailScreen(
                             onClick = { onPlay(tracks, i) },
                             selected = if (selecting) selectionKey(track) in selectedKeys else null,
                             onToggle = { toggle(track) },
+                            playing = playingUid != null && track.uid == playingUid,
                         )
                     }
                 }
@@ -814,7 +825,9 @@ private fun SelectionBar(
 /**
  * A track; in the tablet layout it drags onto a playlist. While tracks are being ticked
  * ([selected] isn't null) it has a check box, and a tap or long press ticks or unticks it
- * ([onToggle]) instead of playing it or opening its menu.
+ * ([onToggle]) instead of playing it or opening its menu. The track playing now ([playing])
+ * has a play icon before its title, which slides in from the left and fades in as it starts
+ * playing, and slides out and fades as another track takes over.
  */
 @Composable
 private fun TrackRow(
@@ -824,6 +837,7 @@ private fun TrackRow(
     onClick: () -> Unit,
     selected: Boolean? = null,
     onToggle: () -> Unit = {},
+    playing: Boolean = false,
 ) {
     ListItem(
         leadingContent = if (selected != null) {
@@ -841,7 +855,26 @@ private fun TrackRow(
                 }
             }
         },
-        headlineContent = { Text(track.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        headlineContent = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.animateContentSize(),
+            ) {
+                AnimatedVisibility(
+                    visible = playing,
+                    enter = slideInHorizontally(tween(PlayingIconMs)) { -it } + fadeIn(tween(PlayingIconMs)),
+                    exit = slideOutHorizontally(tween(PlayingIconMs)) { -it } + fadeOut(tween(PlayingIconMs)),
+                ) {
+                    Icon(
+                        Icons.Play,
+                        contentDescription = stringResource(R.string.now_playing_marker),
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(end = 8.dp),
+                    )
+                }
+                Text(track.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        },
         supportingContent = if (showAlbum) {
             { Text(trackByline(track.artist, track.album), maxLines = 1, overflow = TextOverflow.Ellipsis) }
         } else null,
@@ -928,6 +961,9 @@ private fun EditAlbumRow(album: Album, onRemove: () -> Unit, handle: Modifier, l
 private const val ENTRY_KEY = "entry:"
 private const val ALBUM_KEY = "album:"
 private const val SINGLE_KEY = "single:"
+
+/** How long the play icon before the playing track's title takes to slide and fade in or out. */
+private const val PlayingIconMs = 220
 
 // A playlist track's key in the list: its entry, which is unique and stays the same as it moves.
 private fun entryKey(track: Track): String? = track.entryUid?.let { ENTRY_KEY + it }
