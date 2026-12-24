@@ -141,7 +141,8 @@ typedef struct mc_library_move_result {
  * progress may be NULL. *result is always filled; free it with mc_library_move_result_free().
  * Returns MC_OK if the library is now in dst (some old files may be left behind, see
  * left_behind), else an error with the library still in src: MC_ERR_CANCELLED if the callback
- * cancelled it, with the partial copy removed. */
+ * cancelled it, with the partial copy removed. If a move by renaming fails and something won't
+ * go back either, it stays in dst, never deleted, and failed_path is where. */
 mc_status mc_library_move(const char *src, const char *dst, mc_settings *settings,
                           mc_library_move_fn progress, void *user, mc_library_move_result *result);
 void mc_library_move_result_free(mc_library_move_result *result);

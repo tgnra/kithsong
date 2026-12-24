@@ -688,7 +688,9 @@ static mc_status journal_write(mc_library *lib, const plan *p, const char *state
 /* Puts the files back as they were, whatever step the swap got to, and can be interrupted and
  * done again: a copy that's gone from tmp with its backup still there is in its place, so it
  * goes back to tmp first (dest may be another job's rel), then the backups go back, then the
- * copies are deleted. Returns whether every file is back. */
+ * copies are deleted. A file that can't be put back keeps its copy: without it, doing this again
+ * would take what's at dest by then, another job's old file say, for the copy. Returns whether
+ * every file is back. */
 static int undo_jobs(mc_library *lib, const plan *p) {
   int all = 1;
   for (int i = p->count - 1; i >= 0; i--) {
@@ -712,7 +714,7 @@ static int undo_jobs(mc_library *lib, const plan *p) {
   }
   for (int i = 0; i < p->count; i++) {
     const job *j = &p->jobs[i];
-    if (rel_exists(lib, j->tmp)) {
+    if (rel_exists(lib, j->tmp) && !rel_exists(lib, j->bak)) {
       char *tmp = mc_library_abspath(lib, j->tmp);
       if (tmp) mc_remove(tmp);
       free(tmp);
@@ -1023,6 +1025,8 @@ static mc_status attempt_edit(mc_library *lib, const edit_ops *ops, void *user, 
   return st;
 }
 
+static mc_status recover(mc_library *lib);
+
 /* Runs an edit from start to end, on a connection of its own. */
 static mc_status run_edit(mc_library *lib, const edit_ops *ops, void *user) {
   mc_library *own = NULL;
@@ -1033,6 +1037,7 @@ static mc_status run_edit(mc_library *lib, const edit_ops *ops, void *user) {
   if (g_ready) mc_mutex_lock(&g_lock);
   uids skip = {0};
   int again = 1;
+  st = recover(own);
   for (int i = 0; st == MC_OK && again && i < MAX_ATTEMPTS; i++)
     st = attempt_edit(own, ops, user, &skip, &again);
   if (st == MC_OK && again) st = MC_ERR_IN_USE; /* something keeps changing them */
@@ -1051,16 +1056,16 @@ static char *journal_read(mc_library *lib) {
   return text;
 }
 
-void mc_edit_recover(mc_library *lib) {
+/* Settles what an earlier edit's journal lists, under g_lock: at an open, and before an edit,
+ * whose own journal takes its place. MC_ERR_IN_USE if a file still can't be put back, when only
+ * the journal knows where it is. */
+static mc_status recover(mc_library *lib) {
   char *text = journal_read(lib);
-  if (!text) return;
-  free(text);
-  /* One may be an edit under way on another handle, which finishes first. */
-  if (g_ready) mc_mutex_lock(&g_lock);
-  text = journal_read(lib);
+  if (!text) return MC_OK;
+  mc_status st = MC_OK;
   plan p = {0};
-  char *line = text ? strchr(text, '\n') : NULL;
-  int undo = text && !strncmp(text, "undo\n", 5), ok = line != NULL;
+  char *line = strchr(text, '\n');
+  int undo = !strncmp(text, "undo\n", 5), ok = line != NULL;
   while (ok && line && line[1]) {
     char *start = line + 1;
     line = strchr(start, '\n');
@@ -1088,8 +1093,21 @@ void mc_edit_recover(mc_library *lib) {
   }
   if (ok && (undo ? undo_jobs(lib, &p) : finish_jobs(lib, &p, 0)))
     mc_library_meta_set(lib, KEY_SWAP, NULL);
+  else if (undo)
+    for (int i = 0; ok && i < p.count; i++)
+      if (rel_exists(lib, p.jobs[i].bak) && !rel_exists(lib, p.jobs[i].rel)) st = MC_ERR_IN_USE;
   plan_clear(&p);
   free(text);
+  return st;
+}
+
+void mc_edit_recover(mc_library *lib) {
+  char *text = journal_read(lib);
+  if (!text) return;
+  free(text);
+  /* One may be an edit under way on another handle, which finishes first. */
+  if (g_ready) mc_mutex_lock(&g_lock);
+  recover(lib);
   if (g_ready) mc_mutex_unlock(&g_lock);
 }
 
@@ -1618,6 +1636,8 @@ mc_status mc_album_tags_set(mc_library *lib, const char *album_uid, const mc_alb
     else st = mb_lookup_release(id, &rel, watch_call(lib, &cancel, &call));
     if (watch_cancelled(lib)) st = MC_ERR_CANCELLED;
     if (st == MC_OK && !rel.id) st = MC_ERR_NOT_FOUND;
+    /* The id of a release since merged into another gives that one, under its own id. */
+    if (st == MC_OK && strcmp(rel.id, id) && release_taken(lib, album_uid, rel.id)) st = MC_ERR_EXISTS;
     if (st == MC_OK) {
       e.rel = &rel;
       st = match_album(lib, &cur, &e);
@@ -1853,6 +1873,7 @@ static mc_status art_write(mc_library *lib, const char *album_uid, const mc_buff
   mc_folder_hold(mc_library_dir(lib));
   if (g_ready) mc_mutex_lock(&g_lock);
   int again = 1;
+  st = recover(own);
   for (int i = 0; st == MC_OK && again && i < MAX_ATTEMPTS; i++)
     st = art_attempt(own, album_uid, img, ext, chosen, &again);
   if (st == MC_OK && again) st = MC_ERR_IN_USE; /* something keeps moving it */
@@ -3036,7 +3057,12 @@ static mc_status choices_run(mc_library *lib, const char *sql, const char *query
   char *words[CHOICE_WORDS];
   int n = 0;
   char *copy = mc_strdup(key);
-  for (char *w = copy ? strtok(copy, " ") : NULL; w && n < CHOICE_WORDS; w = strtok(NULL, " ")) words[n++] = w;
+  for (char *w = copy; w && n < CHOICE_WORDS;) { /* not strtok(), which two threads would share */
+    w += strspn(w, " ");
+    if (!*w) break;
+    words[n++] = w;
+    if ((w = strchr(w, ' '))) *w++ = '\0';
+  }
   char cond[CHOICE_WORDS * 48 + 1] = "";
   for (int i = 0; albums && i < n; i++) {
     size_t len = strlen(cond);

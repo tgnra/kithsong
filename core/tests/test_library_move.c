@@ -133,6 +133,7 @@ static void reset_hooks(void) {
   mc_move_test_free_space = -1;
   mc_move_test_fail_at = 0;
   mc_move_test_no_rename = 0;
+  mc_move_test_fail_rename = 0;
 }
 
 static void test_checks(void) {
@@ -426,6 +427,33 @@ static void test_rename(void) {
   reset_hooks();
 }
 
+/* A rename fails part-way, and what had moved can't go back: it stays where it is, rather than
+ * being taken for the leftovers of a copy and deleted. */
+static void test_rename_stuck(void) {
+  char src[1200], dst[1200], rel[1200];
+  make_library();
+  path(src, sizeof src, "src");
+  path(dst, sizeof dst, "stuck");
+  remove_tree(dst);
+  mc_move_test_fail_rename = 2;
+  mc_library_move_result result;
+  CHECK(mc_library_move(src, dst, NULL, NULL, NULL, &result) == MC_ERR_IO);
+  CHECK(!result.renamed);
+  CHECK(result.failed_path && !strncmp(result.failed_path, dst, strlen(dst)) && mc_file_exists(result.failed_path));
+  mc_library_move_result_free(&result);
+  CHECK(exists("src/library.db"));
+  int moved = 0;
+  for (int i = 0; i < NFILES; i++) {
+    snprintf(rel, sizeof rel, "stuck%s", k_files[i][0] + 3);
+    int there = has_file(rel, k_files[i][1]);
+    moved += there;
+    CHECK(there || has_file(k_files[i][0], k_files[i][1]));
+  }
+  CHECK(moved > 0);
+  reset_hooks();
+  remove_tree(dst);
+}
+
 int main(int argc, char **argv) {
   /* Full, as a library folder is; the database's absolute path has to look like one. */
   char *dir = mc_full_path(argc > 1 ? argv[1] : ".");
@@ -438,5 +466,6 @@ int main(int argc, char **argv) {
   test_copy();
   test_cancel();
   test_rename();
+  test_rename_stuck();
   return TEST_RESULT();
 }

@@ -11,6 +11,9 @@
 extern int64_t mc_move_test_free_space;
 /* > 0: copying the nth file (from 1) fails, as a full disk or a vanished file would. */
 extern int mc_move_test_fail_at;
+/* > 0: the nth rename between the folders (from 1) and every one after it fails, as when
+ * something opens the library's files as they move. */
+extern int mc_move_test_fail_rename;
 /* Copy even on the same volume. */
 extern int mc_move_test_no_rename;
 

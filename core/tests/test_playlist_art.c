@@ -307,6 +307,7 @@ static void test_smart(mc_library *lib) {
     CHECK(path && !mc_file_exists(path));
   }
   mc_free(path);
+  mc_free(again);
   path = NULL;
 
   /* Albums by title, last first: No Art and Elsewhere have no cover here, nor has 7, and 6

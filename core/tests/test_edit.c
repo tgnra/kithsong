@@ -48,6 +48,7 @@ static int same_str(const char *a, const char *b) {
 #define REL_A "11111111-2222-3333-4444-555555555555"
 #define REL_B "22222222-2222-3333-4444-555555555555"
 #define REL_NEW "33333333-2222-3333-4444-555555555555"
+#define REL_MERGED "55555555-2222-3333-4444-555555555555" /* since merged into REL_NEW */
 #define RG_NEW "44444444-2222-3333-4444-555555555555"
 
 /* --- Files --- */
@@ -1102,6 +1103,79 @@ static void test_crash_after(const char *base) {
   lib_close(&l);
 }
 
+/* An edit after one that left its files half way puts those back first: its own journal takes
+ * the place of the only thing that knew where they were. */
+static void test_crash_then_edit(const char *base) {
+  for (int n = 2; n <= 6; n += 2) {
+    lib_dir l;
+    lib_open(&l, base, "crash3");
+    char album[MC_UID_STRLEN], other[MC_UID_STRLEN];
+    album_spec s = {"Album", "Ann", ANN, NULL, 2000, 3, k_titles};
+    add_album(&l, &s, album);
+    album_spec s2 = {"Second", "Bob", BOB, NULL, 2001, 1, k_titles};
+    add_album(&l, &s2, other);
+    record_hashes(&l);
+    mc_edit_test_abandon_rename = n;
+    rename_album(&l, album);
+    mc_edit_test_abandon_rename = 0;
+    CHECK(rename_album(&l, other) == MC_OK);
+    CHECK_STR(path_of(&l, track_at(&l, album, 1)), "Ann/Album (2000)/01 One.wav");
+    CHECK(files_check_out(&l));
+    CHECK(count_strays(l.path) == 0);
+    CHECK(q_int(&l, "SELECT count(*) FROM meta WHERE key = 'edit_swap'", NULL, NULL) == 0);
+    lib_close(&l);
+  }
+}
+
+static void write_text(const char *path, const char *text) {
+  FILE *f = mc_fopen(path, "wb");
+  CHECK(f != NULL);
+  if (!f) return;
+  fputs(text, f);
+  fclose(f);
+}
+
+static int holds_text(const char *path, const char *text) {
+  char buf[64];
+  FILE *f = mc_fopen(path, "rb");
+  if (!f) return 0;
+  size_t n = fread(buf, 1, sizeof buf - 1, f);
+  fclose(f);
+  buf[n] = '\0';
+  return !strcmp(buf, text);
+}
+
+/* Undone twice, as the first time one file couldn't go back (its folder is missing here). Its
+ * new name was the other's old one, which is back by then and isn't its copy. */
+static void test_undo_twice(const char *base) {
+  lib_dir l;
+  lib_open(&l, base, "undo2");
+  CHECK(mc_mkdirs(abs_of(&l, "A")) == MC_OK);
+  write_text(abs_of(&l, "A/.kithsong-1.wav.old"), "one");
+  write_text(abs_of(&l, "A/.kithsong-2.wav.old"), "two");
+  write_text(abs_of(&l, "A/02.wav"), "new one");
+  write_text(abs_of(&l, "A/03.wav"), "new two");
+  CHECK(mc_library_meta_set(l.lib, "edit_swap",
+                            "undo\nGone/01.wav\tA/02.wav\tA/.kithsong-1.wav\tA/.kithsong-1.wav.old\n"
+                            "A/02.wav\tA/03.wav\tA/.kithsong-2.wav\tA/.kithsong-2.wav.old\n") == MC_OK);
+  for (int i = 0; i < 3; i++) {
+    if (i == 2) CHECK(mc_mkdirs(abs_of(&l, "Gone")) == MC_OK);
+    mc_library_close(l.lib);
+    CHECK(mc_library_open(l.path, &l.lib) == MC_OK);
+    CHECK(holds_text(abs_of(&l, "A/02.wav"), "two"));
+    CHECK(q_int(&l, "SELECT count(*) FROM meta WHERE key = 'edit_swap'", NULL, NULL) == (i < 2));
+    if (i == 1) { /* and no edit begins meanwhile */
+      char album[MC_UID_STRLEN];
+      album_spec s = {"Album", "Ann", ANN, NULL, 2000, 1, k_titles};
+      add_album(&l, &s, album);
+      CHECK(rename_album(&l, album) == MC_ERR_IN_USE);
+    }
+  }
+  CHECK(holds_text(abs_of(&l, "Gone/01.wav"), "one"));
+  CHECK(count_strays(l.path) == 0);
+  lib_close(&l);
+}
+
 /* --- Releases --- */
 
 static int g_lookups, g_cover_fetches;
@@ -1138,7 +1212,7 @@ static mc_status fake_lookup(const char *id, mb_release *out) {
   memset(out, 0, sizeof *out);
   g_lookups++;
   if (g_lookup_status != MC_OK) return g_lookup_status;
-  if (!strcmp(id, REL_NEW)) return mb_release_parse(k_new_json, sizeof k_new_json - 1, out);
+  if (!strcmp(id, REL_NEW) || !strcmp(id, REL_MERGED)) return mb_release_parse(k_new_json, sizeof k_new_json - 1, out);
   if (!strcmp(id, REL_B)) return mb_release_parse(k_poor_json, sizeof k_poor_json - 1, out);
   return MC_ERR_NOT_FOUND;
 }
@@ -1365,6 +1439,13 @@ static void test_rematch_refused(const char *base) {
   CHECK(mc_album_tags_set(l.lib, album, &a) == MC_ERR_EXISTS);
   CHECK(g_lookups == 0);
   check_unchanged(&l, album, &was);
+  /* Nor by an id MusicBrainz has since merged into it, which only the answer tells. */
+  free(a.mb_albumid);
+  a.mb_albumid = mc_strdup(REL_MERGED);
+  CHECK(mc_album_tags_set(l.lib, album, &a) == MC_ERR_EXISTS);
+  check_unchanged(&l, album, &was);
+  free(a.mb_albumid);
+  a.mb_albumid = mc_strdup(REL_NEW);
 
   /* Had that release once: sync would still take the two for one. */
   mc_album_tags b;
@@ -2454,6 +2535,8 @@ int main(int argc, char **argv) {
   test_in_use(base);
   test_crash(base);
   test_crash_after(base);
+  test_crash_then_edit(base);
+  test_undo_twice(base);
   test_search(base);
   test_rematch(base);
   test_rematch_refused(base);

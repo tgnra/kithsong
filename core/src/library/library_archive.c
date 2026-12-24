@@ -492,15 +492,20 @@ static mc_status extract_db(const mc_zip_source *src, const char *path) {
 typedef struct names {
   char **items;
   int count;
+  int failed; /* out of memory: some are missing */
 } names;
 
 static void note_name(void *user, const char *name, int is_dir) {
   (void)is_dir;
   names *n = user;
   char **grown = realloc(n->items, (size_t)(n->count + 1) * sizeof *grown);
-  if (!grown) return;
+  if (!grown) {
+    n->failed = 1;
+    return;
+  }
   n->items = grown;
   if ((n->items[n->count] = mc_strdup(name))) n->count++;
+  else n->failed = 1;
 }
 
 static int has_name(const names *n, const char *name) {
@@ -666,8 +671,13 @@ static mc_status restore_source(mc_library *lib, const mc_zip_source *src, const
 
   /* Then the files, into the library folder: library.db is there already, so the zip's is
    * left out, and the manifest is removed after. */
-  names before = {NULL, 0};
-  mc_list_dir(lib->dir, note_name, &before);
+  names before = {NULL, 0, 0};
+  /* Without the whole list, undoing would delete what was there before. */
+  int listed = mc_list_dir(lib->dir, note_name, &before) == MC_OK && !before.failed;
+  if (st == MC_OK && !listed) {
+    st = MC_ERR_IO;
+    *problem = MC_ARCHIVE_WRITE;
+  }
   restore_ctx r = {progress, user, {0}, info.bytes, 0};
   if (st == MC_OK) {
     /* No limit on what it holds and no session budget: those are the importer's, against zip
@@ -694,7 +704,7 @@ static mc_status restore_source(mc_library *lib, const mc_zip_source *src, const
   if (st == MC_OK && (st = replace_db(lib, db)) != MC_OK) *problem = MC_ARCHIVE_WRITE;
   if (st == MC_OK && too_big) *too_big = dropped;
   mc_unzip_stats_free(&r.stats);
-  if (st != MC_OK) {
+  if (st != MC_OK && listed) {
     sweep s = {lib->dir, &before};
     mc_list_dir(lib->dir, remove_new, &s);
   }

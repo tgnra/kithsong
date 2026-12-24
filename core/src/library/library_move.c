@@ -17,11 +17,13 @@
 #include "library/folder_gate.h"
 #include "library/library_internal.h"
 #include "library/move_internal.h"
+#include "util/log.h"
 #include "util/platform.h"
 
 int64_t mc_move_test_free_space = -1;
 int mc_move_test_fail_at = 0;
 int mc_move_test_no_rename = 0;
+int mc_move_test_fail_rename = 0;
 
 /* Debug builds: the hooks from the environment, see move_internal.h. */
 static void env_hooks(void) {
@@ -479,8 +481,11 @@ static int top_level(const entry *e) {
   return 1;
 }
 
+static int renames; /* for mc_move_test_fail_rename */
+
 /* Moves entry e from one folder to the other, by renaming. */
 static mc_status rename_entry(const entry *e, const char *from, const char *to) {
+  if (mc_move_test_fail_rename > 0 && ++renames >= mc_move_test_fail_rename) return MC_ERR_IO;
   char *a = join(from, e->rel), *b = join(to, e->rel);
   mc_status st = a && b ? mc_rename_in_place(a, b) : MC_ERR_NOMEM;
   free(a);
@@ -488,8 +493,32 @@ static mc_status rename_entry(const entry *e, const char *from, const char *to) 
   return st;
 }
 
-/* Renames the top-level entries into dst. On failure renames back what it moved. */
-static mc_status rename_all(mover *m) {
+#define BACK_TRIES 20
+#define BACK_WAIT_MS 50
+
+/* Renames the top-level entries of [0, end) back from dst, trying for a while: what's in the
+ * way is most likely a scanner with a file open. Returns how many stayed in dst, the last of
+ * them as the result's failed_path. */
+static int rename_back(mover *m, int end) {
+  int stayed = 0, tries = BACK_TRIES;
+  for (int i = end - 1; i >= 0; i--) {
+    const entry *e = &m->t->items[i];
+    if (!top_level(e)) continue;
+    mc_status st;
+    while ((st = rename_entry(e, m->dst, m->src)) != MC_OK && --tries > 0) mc_sleep_ms(BACK_WAIT_MS);
+    if (st == MC_OK) continue;
+    stayed++;
+    mc_log("kithcore: move: couldn't move %s back\n", e->rel);
+    free(m->result->failed_path);
+    m->result->failed_path = join(m->dst, e->rel);
+  }
+  return stayed;
+}
+
+/* Renames the top-level entries into dst. On failure renames back what it moved, and *stuck is
+ * how many wouldn't go. */
+static mc_status rename_all(mover *m, int *stuck) {
+  renames = 0;
   report(m, MC_MOVE_PHASE_COPYING, NULL);
   int i;
   mc_status st = MC_OK;
@@ -500,8 +529,7 @@ static mc_status rename_all(mover *m) {
     m->p.bytes_done = m->p.bytes_total;
     return MC_OK;
   }
-  for (i -= 2; i >= 0; i--) /* the one that failed didn't move */
-    if (top_level(&m->t->items[i])) rename_entry(&m->t->items[i], m->dst, m->src);
+  *stuck = rename_back(m, i - 1); /* the one that failed didn't move */
   return st;
 }
 
@@ -683,11 +711,15 @@ static mc_status move_library(const char *src, const char *dst, mc_settings *set
   }
 
   mover m = {src_full, dst_full, src, &t, progress, user, result, {0}, 0, 0};
-  int copied = 0;
+  int copied = 0, stuck = 0;
   m.p.files_total = t.files;
   m.p.bytes_total = t.bytes;
-  if (info.same_volume) result->renamed = rename_all(&m) == MC_OK;
-  if (!result->renamed) {
+  if (info.same_volume) result->renamed = rename_all(&m, &stuck) == MC_OK;
+  if (stuck) {
+    /* Some of the library is only in dst: copying would fail on it, and undoing that copy
+     * would delete it. */
+    st = MC_ERR_IO;
+  } else if (!result->renamed) {
     /* Copying after all (a rename failed): that needs the room the check didn't ask for. */
     int64_t free_bytes = -1;
     if (info.same_volume && mc_free_space(dst_full, &free_bytes) == MC_OK && free_bytes < needed_for(t.bytes)) {
@@ -707,8 +739,7 @@ static mc_status move_library(const char *src, const char *dst, mc_settings *set
   if (st != MC_OK) {
     if (result->renamed) {
       report(&m, MC_MOVE_PHASE_UNDOING, NULL);
-      for (int i = t.count - 1; i >= 0; i--)
-        if (top_level(&t.items[i])) rename_entry(&t.items[i], dst_full, src_full);
+      rename_back(&m, t.count);
       result->renamed = 0;
     } else if (copied) { /* then the check or the settings failed */
       report(&m, MC_MOVE_PHASE_UNDOING, NULL);

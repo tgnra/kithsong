@@ -26,6 +26,8 @@ The source of truth is [core/src/library/schema_v1.sql](../core/src/library/sche
 | 18 | `play_events`: the play log |
 | 19 | `track_analysis`, `analysis_failed`: local audio analysis (both tables are unused) |
 | 20 | index `changelog_origin`, for the version vector |
+| 21 | `file_failed`: originals imported here that failed a check |
+| 22 | `albums.singles`: albums the user treats as singles |
 
 ## Location
 
@@ -159,7 +161,8 @@ The album listings, search and the artist's albums leave singles out.
 `mc_library_list_artist_singles()` lists them, plus the tracks with no album, for the
 artist's page. See [tagging-rules.md](tagging-rules.md#singles). The exception is a mix of
 one track. All of these treat it as an album, not a single (see
-[Album flags](#album-flags)).
+[Album flags](#album-flags)). The user can also have a longer album treated as singles
+(`albums.singles`, also there), and then each of its tracks is listed as one.
 
 Before v12, a loose track went into one album per artist, titled "&lt;artist&gt; Singles",
 with `kind = 'singles'` (v2). v12 doesn't move or rewrite anything. These albums stay, as
@@ -201,6 +204,10 @@ as logged fields of the album.
   `mc_album_flags_set()` only records a choice if the value differs from what the album
   already is, so saving the dialog for the other flag leaves a detected mix as detected. Once
   a choice is made, either way, length no longer counts, and it can't go back to 0.
+
+- `albums.singles`, 0 or 1 (v22): the album is treated as singles. Its tracks are listed as
+  singles, however many there are, and the album is left out wherever singles are. It's never
+  a mix while this is set.
 
 A mix needs an album row. A track with no album (see [Singles](#singles)) gets a one-track
 album with the track's title, credit and year:
@@ -574,7 +581,7 @@ since each kind only joins its own table. That's why kinds are only ever added.
 | Table              | Synced | Notes |
 |--------------------|--------|-------|
 | `artists`          | yes    | one artist each, never a credit of several |
-| `albums`           | yes    | `art_hash` is the SHA-256 of the album folder's `cover.jpg`. `artist_uid` is the first credited artist, and `artist_credit` the credit as shown (NULL: that artist's name). `no_scrobble`, `mix`: see [Album flags](#album-flags). `art_chosen` is the SHA-256 of a cover the user chose, or NULL. Import and downloads leave that cover alone, and sync brings it to devices showing a different one (see "A cover the user chose" in [tagging-rules.md](tagging-rules.md)) |
+| `albums`           | yes    | `art_hash` is the SHA-256 of the album folder's `cover.jpg`. `artist_uid` is the first credited artist, and `artist_credit` the credit as shown (NULL: that artist's name). `no_scrobble`, `mix`, `singles`: see [Album flags](#album-flags). `art_chosen` is the SHA-256 of a cover the user chose, or NULL. Import and downloads leave that cover alone, and sync brings it to devices showing a different one (see "A cover the user chose" in [tagging-rules.md](tagging-rules.md)) |
 | `tracks`           | yes    | `added_ms`: when the track was first imported (Unix ms), NULL for tracks imported before v3. `file_rev`: a new uid each time an import replaces the track's original with a higher-quality file, NULL until the first time. `artist_uid` and `artist_credit` as for albums |
 | `track_artists`    | yes    | a track's credited artists in order, uid derived from the track and position; see [Artist credits](#artist-credits) |
 | `album_artists`    | yes    | an album's credited artists, the same way |
