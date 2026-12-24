@@ -204,6 +204,11 @@ fun ImportItemScreen(importer: Importer, key: ItemKey, bottomPadding: Dp, onBack
         val match = d.matches.getOrNull(index)
         val picks = remember(key, index) { mutableStateMapOf<Int, Candidate>() }
         val offline = progress?.offline == true
+        // A search puts the matches in a new order: start again from the best, as the desktops do.
+        val onSearched = {
+            chosen = null
+            picks.clear()
+        }
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val wide = maxWidth >= TwoPaneWidth
             Column(Modifier.fillMaxSize()) {
@@ -212,7 +217,7 @@ fun ImportItemScreen(importer: Importer, key: ItemKey, bottomPadding: Dp, onBack
                     Column(Modifier.windowInsetsPadding(pageSides())) { ItemHeader(d, busy, onBack) }
                     Row(Modifier.weight(1f).fillMaxWidth()) {
                         LazyColumn(Modifier.weight(1f).fillMaxSize(), contentPadding = sides) {
-                            searchSection(d, locked, offline, importer)
+                            searchSection(d, locked, offline, importer, onSearched)
                             matchesSection(d, index, locked) { chosen = it }
                         }
                         LazyColumn(Modifier.weight(1.3f).fillMaxSize(), contentPadding = sides) {
@@ -222,7 +227,7 @@ fun ImportItemScreen(importer: Importer, key: ItemKey, bottomPadding: Dp, onBack
                 } else {
                     LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = sides) {
                         item(key = "header") { ItemHeader(d, busy, onBack) }
-                        searchSection(d, locked, offline, importer)
+                        searchSection(d, locked, offline, importer, onSearched)
                         matchesSection(d, index, locked) { chosen = it }
                         tracksSection(d, match, picks, busy, importer)
                     }
@@ -297,11 +302,22 @@ private fun ItemHeader(d: ReviewDetails, busy: Boolean, onBack: () -> Unit) {
 
 // Search again with the user's terms, as the desktops' review has under its matches; and more
 // widely, while MusicBrainz can be reached (offline it would only wait, see mc_import_search_wider).
-private fun LazyListScope.searchSection(d: ReviewDetails, busy: Boolean, offline: Boolean, importer: Importer) {
+private fun LazyListScope.searchSection(
+    d: ReviewDetails,
+    busy: Boolean,
+    offline: Boolean,
+    importer: Importer,
+    onSearched: () -> Unit,
+) {
     item(key = "search") {
         var artist by rememberSaveable(d.key) { mutableStateOf(d.info.artist) }
         var title by rememberSaveable(d.key) { mutableStateOf(d.info.album) }
-        val search = { if (title.isNotBlank()) importer.search(d.key, artist, title) }
+        val search = {
+            if (title.isNotBlank()) {
+                importer.search(d.key, artist, title)
+                onSearched()
+            }
+        }
         SettingsHeading(stringResource(R.string.import_search_again))
         Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(
@@ -323,7 +339,13 @@ private fun LazyListScope.searchSection(d: ReviewDetails, busy: Boolean, offline
             )
             FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
                 if (!offline) {
-                    TextButton(onClick = { importer.searchWider(d.key) }, enabled = !busy && !d.info.searchedWider) {
+                    TextButton(
+                        onClick = {
+                            importer.searchWider(d.key)
+                            onSearched()
+                        },
+                        enabled = !busy && !d.info.searchedWider,
+                    ) {
                         Text(stringResource(R.string.import_search_wider))
                     }
                 }

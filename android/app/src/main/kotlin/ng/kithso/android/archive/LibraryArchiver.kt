@@ -4,6 +4,8 @@ import android.content.Context
 import android.net.Uri
 import android.os.StatFs
 import android.provider.DocumentsContract
+import android.system.ErrnoException
+import android.system.Os
 import android.util.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -68,6 +70,13 @@ class LibraryArchiver(
         scope.launch(Dispatchers.IO) {
             val outcome = try {
                 context.contentResolver.openFileDescriptor(uri, "w")?.use { pfd ->
+                    // From Android 10 "w" doesn't empty a file that's there already: the end of a
+                    // longer one would stay after the zip, which is read from its end.
+                    try {
+                        Os.ftruncate(pfd.fileDescriptor, 0)
+                    } catch (e: ErrnoException) {
+                        Log.i(TAG, "The export goes to a stream, not a file", e)
+                    }
                     CoreLibrary(libraryDir().path).use { lib ->
                         LibraryArchive.export(lib, tempDir.path, pfd.fd, ::progress)
                     }

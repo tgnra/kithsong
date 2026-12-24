@@ -87,6 +87,17 @@ internal fun queueOpensOnRelease(progress: Float, velocity: Float, flingVelocity
 /** [this] with the item at [from] moved to [to]. */
 internal fun <T> List<T>.moved(from: Int, to: Int): List<T> = toMutableList().apply { add(to, removeAt(from)) }
 
+/**
+ * Where [id], dropped in the order [dragged], goes in up next as it is [now]: right after what's
+ * above it in [dragged] and still there, as an entry may have begun to play, or been queued, while
+ * it was dragged. -1 if it has gone itself.
+ */
+internal fun dropPlace(dragged: List<Int>, now: List<Int>, id: Int): Int {
+    if (id !in now) return -1
+    val others = now - id
+    return others.indexOf(dragged.takeWhile { it != id }.lastOrNull { it in others }) + 1
+}
+
 /** How fast a release must be moving to count as a fling, whatever the position. */
 private val QueueFlingVelocity = 400.dp
 
@@ -269,13 +280,16 @@ internal fun QueuePage(playback: Playback, slide: QueueSlide?, modifier: Modifie
     val more = playback.continueShuffling
     reorder.isMovable = { it != ContinueKey }
     reorder.onMove = { from, to ->
-        val i = rows.indexOfFirst { it.id == from }
-        val j = rows.indexOfFirst { it.id == to }
-        if (i >= 0 && j >= 0) dragging = rows.moved(i, j)
+        // Read here, not as last composed: moves and the drop can come together.
+        val now = dragging ?: playback.upNext
+        val i = now.indexOfFirst { it.id == from }
+        val j = now.indexOfFirst { it.id == to }
+        if (i >= 0 && j >= 0) dragging = now.moved(i, j)
     }
     reorder.onDrop = { key ->
-        val to = rows.indexOfFirst { it.id == key }
-        if (to >= 0 && to != entries.indexOfFirst { it.id == key }) playback.moveUpNext(key as Int, to)
+        val now = playback.upNext.map { it.id }
+        val to = dropPlace(dragging?.map { it.id } ?: now, now, key as Int)
+        if (to >= 0 && to != now.indexOf(key)) playback.moveUpNext(key, to)
         dragging = null
     }
     val title = stringResource(R.string.queue)

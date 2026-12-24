@@ -60,6 +60,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /** Where a pairing has got to, as the pairing dialog shows it. */
@@ -289,6 +291,9 @@ open class Syncer(
     // Only touched on [thread].
     private var sync: CoreSync? = null
     private val holders = HashSet<String>()
+    // Held while sync is opened and started: opening it lets go of [thread] for a moment, and
+    // another [hold] then would open it twice.
+    private val starting = Mutex()
     private val multicastLock: WifiManager.MulticastLock? by lazy {
         // Without it Android drops incoming multicast, and discovery (mDNS) hears nothing.
         context.applicationContext.getSystemService(WifiManager::class.java)
@@ -469,10 +474,9 @@ open class Syncer(
     fun hold(holder: String) {
         scope.launch(thread) {
             holders += holder
+            val started = starting.withLock { state.value.running.not().also { if (it) start() } }
             val sync = sync
-            if (!state.value.running) {
-                start()
-            } else if (sync != null) {
+            if (!started && sync != null) {
                 if (holder == HOLDER_APP) {
                     sync.setAutomatic(true)
                     reportPower()
@@ -852,7 +856,7 @@ open class Syncer(
         state.value = state.value.change()
     }
 
-    // On [thread].
+    // On [thread], under [starting].
     private suspend fun start() {
         val sync = sync ?: try {
             configDir.mkdirs()
@@ -865,6 +869,8 @@ open class Syncer(
             update { copy(error = context.getString(R.string.sync_error_open)) }
             return
         }
+        // Everything let go of it while it was being opened.
+        if (holders.isEmpty()) return
         multicastLock?.acquire()
         // Started for the service alone (the app left the screen just before): no new sessions.
         sync.setAutomatic(HOLDER_APP in holders)

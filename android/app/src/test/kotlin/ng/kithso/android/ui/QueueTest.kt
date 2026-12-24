@@ -27,6 +27,19 @@ class QueueTest {
     }
 
     @Test
+    fun `a row is dropped after what's above it, whatever began to play or was queued meanwhile`() {
+        assertEquals(2, dropPlace(listOf(2, 3, 1, 4), listOf(1, 2, 3, 4), 1))
+        assertEquals(0, dropPlace(listOf(4, 1, 2), listOf(1, 2, 4), 4))
+        // 1 began to play while 2 was dragged to the end, or 3 to the middle.
+        assertEquals(2, dropPlace(listOf(1, 3, 4, 2), listOf(2, 3, 4), 2))
+        assertEquals(0, dropPlace(listOf(1, 3, 2), listOf(2, 3), 3))
+        // 9 was queued next.
+        assertEquals(2, dropPlace(listOf(1, 3, 2), listOf(9, 1, 2, 3), 3))
+        // The one dragged began to play.
+        assertEquals(-1, dropPlace(listOf(1, 3, 2), listOf(1, 2), 3))
+    }
+
+    @Test
     fun `a saved place is the list's, not up next's`() {
         assertEquals(2, listPlaceOf(2, 5, next = 3, before = 1))
         assertEquals(3, listPlaceOf(7, 5, next = 3, before = 2))

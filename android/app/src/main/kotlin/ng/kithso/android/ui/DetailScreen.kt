@@ -92,6 +92,7 @@ import ng.kithso.android.playback.shuffleAlbums
 import ng.kithso.android.ui.art.AlbumArt
 import ng.kithso.android.ui.theme.ArtBackdrop
 import ng.kithso.android.ui.theme.rememberArtColors
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 
@@ -203,8 +204,12 @@ fun DetailScreen(
     // Where the dragged track or album was before this drag.
     var dragFrom by remember { mutableIntStateOf(-1) }
     reorder.isMovable = { it is String && (it.startsWith(ENTRY_KEY) || it.startsWith(ALBUM_KEY)) }
+    // The orders as last moved: the last move and the drop can come together, with nothing composed between.
+    val tracksNow = { edited ?: list?.tracks.orEmpty() }
+    val albumsNow = { editedAlbums ?: list?.albums.orEmpty() }
     reorder.onMove = { from, to ->
         if (from is String && from.startsWith(ALBUM_KEY)) {
+            val albums = albumsNow()
             val i = albums.indexOfFirst { ALBUM_KEY + it.uid == from }
             val j = albums.indexOfFirst { ALBUM_KEY + it.uid == to }
             if (i >= 0 && j >= 0) {
@@ -212,6 +217,7 @@ fun DetailScreen(
                 editedAlbums = albums.toMutableList().apply { add(j, removeAt(i)) }
             }
         } else {
+            val tracks = tracksNow()
             val i = tracks.indexOfFirst { entryKey(it) == from }
             val j = tracks.indexOfFirst { entryKey(it) == to }
             if (i >= 0 && j >= 0) {
@@ -222,10 +228,12 @@ fun DetailScreen(
     }
     reorder.onDrop = { key ->
         if (key is String && key.startsWith(ALBUM_KEY)) {
+            val albums = albumsNow()
             val i = albums.indexOfFirst { ALBUM_KEY + it.uid == key }
             val album = albums.getOrNull(i)?.uid
             if (album != null && dragFrom >= 0 && i != dragFrom) editor?.moveInAlbumGroup(ref.uid, album, albums.getOrNull(i - 1)?.uid)
         } else {
+            val tracks = tracksNow()
             val i = tracks.indexOfFirst { entryKey(it) == key }
             val entry = tracks.getOrNull(i)?.entryUid
             if (entry != null && dragFrom >= 0 && i != dragFrom) editor?.moveEntry(ref.uid, entry, tracks.getOrNull(i - 1)?.entryUid)
@@ -477,6 +485,7 @@ fun DetailScreen(
                     actions,
                     // Out of a manual playlist, by its entries.
                     playlist = ref.uid.takeIf { editable },
+                    scope,
                     onClear = { selectedKeys = emptySet() },
                     modifier = Modifier.align(Alignment.TopStart),
                 )
@@ -739,11 +748,12 @@ private fun SelectionBar(
     selected: List<Track>,
     actions: PlaylistActions,
     playlist: String?,
+    // Outlives the bar, which goes as the adding to the queue starts.
+    scope: CoroutineScope,
     onClear: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val playback = actions.playback
     val editor = actions.editor
     Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, shadowElevation = 3.dp, modifier = modifier.fillMaxWidth()) {

@@ -89,6 +89,8 @@ class CoreImport(
         val catalog: String = "",
         /** In release order; for a single, just it. */
         val tracks: List<MatchTrack> = emptyList(),
+        /** The album's own tags rather than a release: [assign] numbers a file on it, and [accept] then imports it. */
+        val existingTags: Boolean = false,
     )
 
     /** One track of a [Match] (mc_import_match_track). [file] indexes the item's [files], or is -1 for none. */
@@ -175,6 +177,7 @@ class CoreImport(
                 track = f[at + 10],
                 releaseType = f[at + 11],
                 catalog = f[at + 12],
+                existingTags = f[at + 13] != "0",
                 tracks = tracks[i].orEmpty(),
             )
         }
@@ -214,7 +217,9 @@ class CoreImport(
 
     /**
      * Makes [file] of [fromItem] (which may be [item]) track [track] of [match], then writes
-     * [item] with that match (mc_import_assign). Neither may be busy.
+     * [item] with that match (mc_import_assign), unless it's [Match.existingTags], which waits for
+     * [accept]. Neither may be busy. A file of another item's can change where the existing tags
+     * are among the [matches], and so the indices of those after them.
      */
     fun assign(item: Int, match: Int, track: Int, fromItem: Int, file: Int) = nativeAssign(handle, item, match, track, fromItem, file)
 
@@ -270,7 +275,7 @@ class CoreImport(
 
     private companion object {
         // jni_bridge.c
-        const val MATCH_FIELDS = 13
+        const val MATCH_FIELDS = 14
         const val TRACK_FIELDS = 7
         const val FILE_FIELDS = 6
 

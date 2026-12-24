@@ -40,7 +40,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -62,6 +61,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import ng.kithso.core.CoreSync
@@ -863,9 +863,8 @@ private const val LOST_NAMED = 6
 /** Asks before removing the tracks no device has any more, naming them. It can't be undone. */
 @Composable
 internal fun LostDialog(problems: SyncProblems, onRemove: suspend (List<String>) -> LostRemoval, onDismiss: () -> Unit) {
-    val context = LocalContext.current
+    val context = LocalContext.current.applicationContext
     val resources = LocalResources.current
-    val scope = rememberCoroutineScope()
     val lost = problems.lost
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -886,7 +885,8 @@ internal fun LostDialog(problems: SyncProblems, onRemove: suspend (List<String>)
             TextButton(
                 onClick = {
                     onDismiss()
-                    scope.launch {
+                    // Not a scope of the dialog's, which has just closed.
+                    MainScope().launch {
                         val text = when (val outcome = onRemove(lost.map { it.uid })) {
                             LostRemoval.Removed -> null
                             is LostRemoval.Kept -> resources.getQuantityString(R.plurals.sync_lost_kept, outcome.tracks, outcome.tracks)

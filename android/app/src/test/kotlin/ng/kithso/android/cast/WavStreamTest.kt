@@ -69,6 +69,17 @@ class WavStreamTest {
     }
 
     @Test
+    fun aBlockEndingOnAFrameOutLeavesNoSeam() {
+        // At twice the rate, a block of an odd size ends where the next frame out falls: that's
+        // the block's last frame, given with the next block.
+        val ramp = ShortArray(18) { (it / 2 * 100).toShort() }
+        val resampler = Resampler()
+        val out = resampler.process(ramp.copyOfRange(0, 10), 5, 96000).asList() +
+            resampler.process(ramp.copyOfRange(10, 18), 4, 96000).asList()
+        assertEquals(listOf(0, 200, 400, 600), out.filterIndexed { i, _ -> i % 2 == 0 }.map { it.toInt() })
+    }
+
+    @Test
     fun aNewRateStartsAfresh() {
         val resampler = Resampler()
         resampler.process(ShortArray(20) { 1000 }, 10, 44100)

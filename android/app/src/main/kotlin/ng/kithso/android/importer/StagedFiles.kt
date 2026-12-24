@@ -262,10 +262,12 @@ internal class StagedFiles(
 
     private class TooBig : IOException()
 
-    private companion object {
+    internal companion object {
         const val TAG = "kithsong"
         const val BUFFER_SIZE = 256 * 1024
         const val SPACE_MARGIN = 64L * 1024 * 1024
+        // Under the file system's 255, with room for unique()'s number.
+        const val MAX_NAME_BYTES = 240
         val CHILD_COLUMNS = arrayOf(
             Document.COLUMN_DOCUMENT_ID,
             Document.COLUMN_DISPLAY_NAME,
@@ -295,7 +297,24 @@ internal class StagedFiles(
         // A name the file system takes: no separators or NULs, not "." or "..".
         fun safeName(name: String): String {
             val clean = name.replace('/', '_').replace('\u0000', '_').trim()
-            return if (clean.isEmpty() || clean == "." || clean == "..") "_" else clean.take(200)
+            return if (clean.isEmpty() || clean == "." || clean == "..") "_" else shortened(clean)
+        }
+
+        // [name] in at most MAX_NAME_BYTES, keeping its extension, which says what the file is.
+        private fun shortened(name: String): String {
+            if (name.toByteArray().size <= MAX_NAME_BYTES) return name
+            val dot = name.lastIndexOf('.')
+            val ext = if (dot > 0 && name.length - dot <= 8) name.substring(dot) else ""
+            val room = MAX_NAME_BYTES - ext.toByteArray().size
+            var bytes = 0
+            var end = 0
+            while (end < name.length) {
+                val c = name.codePointAt(end)
+                bytes += if (c < 0x80) 1 else if (c < 0x800) 2 else if (c < 0x10000) 3 else 4
+                if (bytes > room) break
+                end += Character.charCount(c)
+            }
+            return name.substring(0, end) + ext
         }
 
         fun unique(name: String, used: MutableSet<String>): String {

@@ -32,10 +32,12 @@ class ArchiveService : Service() {
     private val scope = MainScope()
     private var wakeLock: PowerManager.WakeLock? = null
     private var foreground = false
+    private var lastStartId = 0
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        lastStartId = startId
         val app = application as KithsongApp
         val archiver = app.archiver
         if (intent?.action == ACTION_CANCEL) archiver.cancel()
@@ -55,12 +57,15 @@ class ArchiveService : Service() {
                 archiver.job.collect { job ->
                     if (job == null || job.isOver) {
                         if (job != null && !app.isVisible) showOutcome(this@ArchiveService, job)
-                        stop()
+                        stopIfNotStarted()
                     } else {
                         notifyIfAllowed(this@ArchiveService, NOTIFICATION_ID, progressNotification(job))
                     }
                 }
             }
+        } else if (!archiver.isRunning) {
+            // What it was started for is over already, which the collector may not hear of.
+            stopIfNotStarted()
         }
         return START_NOT_STICKY
     }
@@ -75,6 +80,12 @@ class ArchiveService : Service() {
         wakeLock?.takeIf { it.isHeld }?.release()
         scope.cancel()
         super.onDestroy()
+    }
+
+    // It's over: stops, unless it was started again meanwhile for more. Stopping then, before that
+    // start has arrived, would crash the app, as a service started so must go to the foreground.
+    private fun stopIfNotStarted() {
+        if (stopSelfResult(lastStartId)) ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
     }
 
     private fun stop() {

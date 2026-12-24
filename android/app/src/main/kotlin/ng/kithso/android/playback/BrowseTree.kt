@@ -433,7 +433,12 @@ internal class BrowseTree(private val context: Context, private val source: () -
             if (id.startsWith("$GROUP_ALBUM:")) {
                 val rest = id.substringAfter(':')
                 if (':' !in rest) return null
-                return CollectionRef(CollectionRef.Kind.Album, rest.substringAfter(':'), URLDecoder.decode(rest.substringBefore(':'), "UTF-8"))
+                val group = try {
+                    URLDecoder.decode(rest.substringBefore(':'), "UTF-8")
+                } catch (e: IllegalArgumentException) {
+                    return null // not an id of ours: any app can ask for one
+                }
+                return CollectionRef(CollectionRef.Kind.Album, rest.substringAfter(':'), group)
             }
             val kind = when (id.substringBefore(':', "")) {
                 "album" -> CollectionRef.Kind.Album

@@ -19,16 +19,23 @@ Not goals:
 - casting from the desktops
 - speaker groups set up in Google Home (to us they're ordinary devices, so they should work,
   but they're untested)
-- casting video
+- casting videos (the picture is only for the music)
 
 ## How it works
 
-The phone sends the device one constant, live stream. It's a single WAV URL served from the
-phone (`CastServer.kt`) for the whole cast, and it carries whatever the phone's player is
-playing. The receiver doesn't know about tracks. It doesn't show track titles, and it has no
-next or previous controls. Skipping, seeking, pausing and the queue are all handled on the
-phone, which changes what goes down the stream. Plays are counted on the phone, the same as
-without Cast.
+The phone sends the device one constant, live stream, served from the phone (`LocalServer.kt`)
+for the whole cast, which carries whatever the phone's player is playing:
+
+- A device with a screen gets it as video: HLS, H.264 and AAC in MPEG-TS segments
+  (`HlsStream.kt`, `HlsServer.kt`, `TsMuxer.kt`). The picture is the art backdrop moving to the
+  music, with the track's art, title, artist and album (`CastRenderer.kt`, `CastPicture.kt`).
+  Its bit rate follows what the network takes (`StreamRate.kt`).
+- One without a screen, or that won't play the video, gets only the sound, as one endless WAV
+  file (`WavServer.kt`).
+
+The receiver doesn't know about tracks: titles are only in the picture, and it has no next or
+previous controls. Skipping, seeking, pausing and the queue are all handled on the phone, which
+changes what goes down the stream. Plays are counted on the phone, the same as without Cast.
 
 The Cast SDK handles the rest of the session:
 

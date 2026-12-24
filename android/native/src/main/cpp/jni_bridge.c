@@ -536,12 +536,12 @@ JNI_FN(jobjectArray, CoreImport, nativeItemInfo, jlong handle, jint item) {
   return out;
 }
 
-#define MATCH_FIELDS 13
+#define MATCH_FIELDS 14
 
 /* The item's candidates, best first, flattened MATCH_FIELDS strings each, in
  * CoreImport.Match's order: album, album artist, release, year, confidence in thousandths,
  * track count, format, country, label, whether it's a single, a single's track title, release
- * type and catalogue number. */
+ * type, catalogue number and existing_tags. */
 JNI_FN(jobjectArray, CoreImport, nativeItemMatches, jlong handle, jint item) {
   mc_import_item *it = NULL;
   JNI_CHECK(mc_import_item_get(import_of(handle), item, &it), NULL);
@@ -556,7 +556,8 @@ JNI_FN(jobjectArray, CoreImport, nativeItemMatches, jlong handle, jint item) {
           put_string(env, out, at + 7, m->country) && put_string(env, out, at + 8, m->label) &&
           put_int(env, out, at + 9, m->is_single) &&
           put_string(env, out, at + 10, m->is_single && m->track_count ? m->tracks[0].title : NULL) &&
-          put_string(env, out, at + 11, m->release_type) && put_string(env, out, at + 12, m->catalog)))
+          put_string(env, out, at + 11, m->release_type) && put_string(env, out, at + 12, m->catalog) &&
+          put_int(env, out, at + 13, m->existing_tags)))
       out = NULL;
   }
   mc_import_item_free(it);

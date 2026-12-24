@@ -57,6 +57,13 @@ class BrowseIdsTest {
     }
 
     @Test
+    fun anIdAnotherAppMadeUpIsNothing() {
+        assertNull(parseRef("groupalbum:%zz:a"))
+        assertNull(parseButton("play:groupalbum:%:a"))
+        assertNull(parseTrack("track:groupalbum:%4:a:0"))
+    }
+
+    @Test
     fun buttonsNameTheirCollection() {
         val group = CollectionRef(CollectionRef.Kind.AlbumGroup, "g:1")
         assertEquals(BrowseTree.Button.Play to inGroup, parseButton("play:" + inGroup.id))

@@ -579,8 +579,9 @@ class CoreMediaPlayer(
                 if (path != null && path != items[fromIndex + i].path) core.setQueuePath(fromIndex + i, path)
             }
             items = items.take(fromIndex) + mediaItems + items.drop(toIndex)
+            // Whether it plays is as before, so the audio focus isn't asked for again: refused, as
+            // during a call, that would keep the music from going on after it.
             renameUpNext()
-            update()
         }
         return Futures.immediateVoidFuture()
     }

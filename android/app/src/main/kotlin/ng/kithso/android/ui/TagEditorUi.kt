@@ -116,6 +116,7 @@ import ng.kithso.core.EditWatch
 import ng.kithso.core.ReleaseInfo
 import ng.kithso.core.TrackFields as TagBits
 import ng.kithso.core.TrackTags
+import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
@@ -496,6 +497,7 @@ private fun TagPage(
     var askMerge by remember { mutableStateOf<String?>(null) } // the other artist, while the question's up
     val saveAs: (TagValues) -> Unit = saveAs@{ now ->
         val was = form.saved ?: return@saveAs
+        if (form.saving) return@saveAs // a second Save while the name was looked up
         form.saving = true
         form.failed = false
         form.message = resources.getString(R.string.edit_saving)
@@ -506,7 +508,8 @@ private fun TagPage(
 
             override fun cancelled() = form.stopping
         }
-        scope.launch {
+        // Not the page's scope: the save goes on when the phone's turned, and the queue has to hear of it.
+        MainScope().launch {
             val result = editor.save(form.target, was, now, watch)
             form.saved = result.saved // what did get saved is saved: a second try leaves it out
             if (result.saved != was) {

@@ -52,7 +52,7 @@ class Resampler(private val outRate: Int = STREAM_RATE) {
             inRate = rate
             place = 0.0
         }
-        val out: ShortArray
+        var out: ShortArray
         if (rate == outRate) {
             out = input.copyOf(frames * 2)
         } else {
@@ -71,7 +71,7 @@ class Resampler(private val outRate: Int = STREAM_RATE) {
                 t += step
             }
             place = t - frames
-            if (n < out.size) return out.copyOf(n)
+            if (n < out.size) out = out.copyOf(n)
         }
         last[0] = input[(frames - 1) * 2].toInt()
         last[1] = input[(frames - 1) * 2 + 1].toInt()

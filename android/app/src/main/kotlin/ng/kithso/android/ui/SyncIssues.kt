@@ -19,7 +19,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -28,6 +27,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.launch
 import ng.kithso.android.R
 import ng.kithso.android.sync.LostRemoval
@@ -162,11 +162,11 @@ fun rememberSyncIssues(syncer: Syncer, deviceUid: String? = null): () -> Unit {
 /** What starts taking over from a lost archive, saying so if the core refuses. */
 @Composable
 fun rememberTakeOver(syncer: Syncer): (String) -> Unit {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
+    val context = LocalContext.current.applicationContext
     return remember(syncer) {
         { uid ->
-            scope.launch {
+            // Not a scope of the dialog's, which closes as this starts.
+            MainScope().launch {
                 if (!syncer.takeOverArchive(uid)) {
                     Toast.makeText(context, context.getString(R.string.sync_takeover_failed), Toast.LENGTH_LONG).show()
                 }

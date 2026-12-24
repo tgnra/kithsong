@@ -21,8 +21,10 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -90,6 +92,24 @@ data class RelatedItem(
 /** A file picked for a missing track: [path] of item [fromItem], for [track] of the match. */
 @Immutable
 data class TrackPick(val track: Int, val fromItem: Int, val path: String)
+
+/** What [candidateOf] gives for the item's existing tags. */
+internal const val EXISTING_TAGS = -1
+
+/**
+ * Which candidate [match] of [matches] is, not counting the existing tags among them
+ * ([EXISTING_TAGS]): they can move, or go, as files are assigned, but the rest keep their order.
+ */
+internal fun candidateOf(matches: List<CoreImport.Match>, match: Int): Int {
+    val existing = matches.indexOfFirst { it.existingTags }
+    return if (match == existing) EXISTING_TAGS else if (existing in 0 until match) match - 1 else match
+}
+
+/** Where [candidate] (see [candidateOf]) is among [matches] now; -1 for existing tags that aren't. */
+internal fun matchOf(matches: List<CoreImport.Match>, candidate: Int): Int {
+    val existing = matches.indexOfFirst { it.existingTags }
+    return if (candidate == EXISTING_TAGS) existing else if (existing in 0..candidate) candidate + 1 else candidate
+}
 
 /** How an import is going, as the import card and the notification show it. */
 @Immutable
@@ -217,7 +237,8 @@ open class Importer(
         val edits = ArrayDeque<Edit>()
     }
 
-    private class Assign(val item: Int, val match: Int, val pick: TrackPick) {
+    // [candidate]: the match, as [candidateOf] has it.
+    private class Assign(val item: Int, val candidate: Int, val pick: TrackPick) {
         var sent = false
     }
 
@@ -346,13 +367,20 @@ open class Importer(
     /**
      * Imports [key] with candidate [match], its missing tracks filled by [picks]. The first
      * assign writes the item, and those after it re-file it, so its batch stays open until the
-     * last has been seen through.
+     * last has been seen through. The existing tags aren't written until all are on them.
      */
     fun accept(key: ItemKey, match: Int, picks: List<TrackPick>) {
         if (picks.isEmpty()) return accept(key, match)
         scope.launch(thread) {
             val batch = batches.getOrNull(key.batch) ?: return@launch
-            picks.mapTo(batch.assigns) { Assign(key.item, match, it) }
+            val session = batch.session ?: return@launch
+            val candidate = try {
+                candidateOf(session.matches(key.item), match)
+            } catch (e: KithCoreException) {
+                Log.w(TAG, "Couldn't read the matches of item $key", e)
+                return@launch
+            }
+            picks.mapTo(batch.assigns) { Assign(key.item, candidate, it) }
             nextAssign(batch)
         }
     }
@@ -521,11 +549,19 @@ open class Importer(
             Log.e(TAG, "Import stopped", e)
             withContext(thread) { copyProblems += context.getString(R.string.import_read_failed) }
         } finally {
-            withContext(NonCancellable + thread) {
+            afterwards {
                 copyProblems += files.takeProblems()
                 runnerFinished()
             }
         }
+    }
+
+    // Runs [block] on [thread] as a runner or copy ends, unless it was cancelled: [cancel] has
+    // finished its import then, and a slow read may have kept it going into the next one, which
+    // it would otherwise finish.
+    private suspend fun afterwards(block: () -> Unit) {
+        val job = currentCoroutineContext().job
+        withContext(NonCancellable + thread) { if (!job.isCancelled) block() }
     }
 
     private fun stagedFiles(): StagedFiles {
@@ -573,7 +609,7 @@ open class Importer(
             Log.e(TAG, "Import stopped", e)
             withContext(thread) { copyProblems += context.getString(R.string.import_read_failed) }
         } finally {
-            withContext(NonCancellable + thread) { runnerFinished() }
+            afterwards { runnerFinished() }
         }
     }
 
@@ -601,7 +637,7 @@ open class Importer(
             }
             for (batch in plan) copyAndRun(files, withContext(thread) { sourceBatches + addedRun++ }, batch)
         } finally {
-            withContext(NonCancellable + thread) { copyProblems += files.takeProblems() }
+            afterwards { copyProblems += files.takeProblems() }
         }
     }
 
@@ -627,7 +663,7 @@ open class Importer(
             withContext(thread) { copyProblems += context.getString(R.string.import_read_failed) }
             return emptyList()
         } finally {
-            withContext(NonCancellable + thread) {
+            afterwards {
                 copyProblems += files.takeProblems()
                 publish()
             }
@@ -672,12 +708,18 @@ open class Importer(
                 stagingDir = File(root, "unzip").apply { mkdirs() }.path,
             )
             val session = try {
-                source.startImport(listOf(path.path), options) { event, arg -> events.trySend(Event(batch, event, arg)) }
+                // Not cancellable: a session started as the import is cancelled would be lost, and
+                // never closed.
+                withContext(NonCancellable) {
+                    source.startImport(listOf(path.path), options) { event, arg -> events.trySend(Event(batch, event, arg)) }
+                }
             } catch (e: KithCoreException) {
                 Log.e(TAG, "Couldn't start the import", e)
                 null
             }
-            if (session == null) {
+            if (batch.closed) {
+                session?.close() // cancelled meanwhile
+            } else if (session == null) {
                 copyProblems += context.getString(R.string.library_open_failed)
                 batch.closed = true
                 batch.dir.deleteRecursively()
@@ -751,24 +793,39 @@ open class Importer(
                     return
                 }
                 if (state.isBusy) return
-                val tracks = session.matches(next.item).getOrNull(next.match)?.tracks.orEmpty()
+                val matches = session.matches(next.item)
+                val match = matchOf(matches, next.candidate)
+                val tracks = matches.getOrNull(match)?.tracks.orEmpty()
                 if (tracks.getOrNull(next.pick.track)?.let { it.file >= 0 } != false) {
-                    batch.assigns.removeFirst() // it's on the track, or the track has gone
+                    assigned(batch, session, match) // it's on the track, or the track has gone
                     continue
                 }
                 if (next.sent) return
                 val file = session.files(next.pick.fromItem).indexOfFirst { it.path == next.pick.path }
                 if (file < 0) {
-                    batch.assigns.removeFirst()
+                    assigned(batch, session, match)
                     continue
                 }
-                session.assign(next.item, next.match, next.pick.track, next.pick.fromItem, file)
+                session.assign(next.item, match, next.pick.track, next.pick.fromItem, file)
                 next.sent = true
                 return
             } catch (e: KithCoreException) {
                 Log.w(TAG, "Couldn't use a file as a track", e)
                 batch.assigns.removeFirst()
             }
+        }
+    }
+
+    // The batch's first pick is over. The last on an item's existing tags, which are its [match]
+    // now, has them used: unlike a release, the core leaves the item in review till then.
+    private fun assigned(batch: Batch, session: CoreImport, match: Int) {
+        val done = batch.assigns.removeFirst()
+        if (done.candidate != EXISTING_TAGS || match < 0 || batch.assigns.any { it.item == done.item }) return
+        if (session.itemState(done.item) != CoreImport.State.Review) return
+        try {
+            session.accept(done.item, match)
+        } catch (e: KithCoreException) {
+            Log.w(TAG, "Couldn't use the existing tags of item ${done.item}", e)
         }
     }
 

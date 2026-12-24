@@ -35,10 +35,12 @@ class ImportService : Service() {
     private val scope = MainScope()
     private var wakeLock: PowerManager.WakeLock? = null
     private var foreground = false
+    private var lastStartId = 0
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        lastStartId = startId
         val app = application as KithsongApp
         val importer = app.importer
         when (intent?.action) {
@@ -62,12 +64,15 @@ class ImportService : Service() {
                 importer.progress.collect { progress ->
                     if (progress == null || progress.phase.isOver) {
                         if (progress != null && !app.isVisible) showSummary(progress)
-                        stop()
+                        stopIfNotStarted()
                     } else {
                         NotificationManagerCompat.from(this@ImportService).notifyIfAllowed(NOTIFICATION_ID, notification(progress))
                     }
                 }
             }
+        } else if (!importer.isRunning) {
+            // What it was started for is over already, which the collector may not hear of.
+            stopIfNotStarted()
         }
         return START_NOT_STICKY
     }
@@ -82,6 +87,12 @@ class ImportService : Service() {
         wakeLock?.takeIf { it.isHeld }?.release()
         scope.cancel()
         super.onDestroy()
+    }
+
+    // It's over: stops, unless it was started again meanwhile for more. Stopping then, before that
+    // start has arrived, would crash the app, as a service started so must go to the foreground.
+    private fun stopIfNotStarted() {
+        if (stopSelfResult(lastStartId)) ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
     }
 
     private fun stop() {
