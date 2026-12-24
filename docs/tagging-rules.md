@@ -367,15 +367,20 @@ library.db
   Folders left empty, or holding only a cover, are removed.
 - The year is left out of the folder name when it isn't known. As-is imports use the
   existing tags, then the file name for the title.
+- An as-is album with no album artist tag is filed under the artist at least half of its files
+  are by (a "feat." guest doesn't count), or else under Various Artists.
+- An as-is album joins one in the library with the same artist and title, unless both have a
+  year and the years differ.
 - Names are made safe for Windows everywhere (it's the strictest of our platforms), so a
   library can move between systems:
   - `<>:"/\|?*` and control characters become `_`
   - leading dots and trailing dots or spaces are dropped
   - device names such as `CON` get a `_`
   - each part is cut to about 100 bytes.
-- If the destination is taken, the same release track imported again from outside the
-  library replaces its old copy. Anything else gets ` (2)`, ` (3)`, ... appended. (A release
-  that's already in the library doesn't get this far: see [Duplicates](#duplicates).)
+- If the destination is taken, the new file gets ` (2)`, ` (3)`, ... appended. (A track that's
+  already in the library doesn't get this far: see [Duplicates](#duplicates).) The one
+  exception is a track whose original isn't on this device: a converted copy of it with the
+  same name is replaced.
 - A track with no album goes in its artist's folder, `<artist>/<title>.<ext>`.
 - Nothing treats an album called "&lt;artist&gt; Singles" specially. Its files are scanned
   like any other album's.
@@ -402,9 +407,19 @@ The full rules are in `core/include/kithcore/tagger.h` ("Duplicates"). In short:
     artist's tracks with no album, and each one is judged separately.
   - Tracks pair up by release track id, then recording id, then disc and track number with
     the title, then title.
-  - But never when the library track's length is more than 10 seconds (or 5%, if that's
-    more) off MusicBrainz's length for the incoming track. That's another version, such as
-    a single's extended mix tagged with the album, so both are kept.
+  - The title alone isn't enough when both have a track number and they differ, since an album
+    can have two tracks called "Untitled" or "Interlude". The exception is the same album
+    numbered differently: at least two titles, and most of the incoming files, are in the
+    library's album under other numbers.
+  - Two different tracks of one MusicBrainz release never pair, even if they're the same
+    recording.
+  - Nor does a library track whose length is more than 10 seconds (or 5%, if that's more) off
+    MusicBrainz's length for the incoming track, or off the file's own length when there's
+    none (an import with existing tags). That's another version, such as a single's extended
+    mix tagged with the album, or another song called "Demo", so both are kept.
+  - Only an item's files from outside the library are compared. Once some of them are
+    imported, accepting the item again files those anew and still skips the ones the library
+    already had.
 - **Quality** of a file: lossless beats lossy. After that it's bits per sample and sample
   rate for lossless, or bitrate weighted by codec for lossy (MP3 1.0, Opus 1.6). Less than
   10% apart counts as equal.

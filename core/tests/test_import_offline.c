@@ -193,7 +193,14 @@ static mc_status fail_recordings(const char *artist, const char *title, mb_relea
   return g_mb_failing ? MC_ERR_NET : MC_OK;
 }
 
-static const mb_fake k_failing = {fail_search, NULL, fail_recordings, NULL, NULL};
+/* As mb_lookup_release answers for a tag that isn't an id. */
+static mc_status bad_id(const char *id, mb_release *out) {
+  (void)id;
+  memset(out, 0, sizeof *out);
+  return MC_ERR_INVALID_ARG;
+}
+
+static const mb_fake k_failing = {fail_search, bad_id, fail_recordings, NULL, NULL};
 
 /* Waits until the session has items and every one is in state, or timeout_ms passes. */
 static int wait_all(mc_import *imp, mc_import_state state, uint32_t timeout_ms) {
@@ -357,6 +364,28 @@ int main(int argc, char **argv) {
     mc_import_free(imp);
   }
   CHECK(ev.offline_events == 0);
+
+  /* An id in the tags that isn't one doesn't hide that the searches failed. */
+  char src5[1100], lib5[1100];
+  snprintf(src5, sizeof src5, "%s/src5/Album", root);
+  snprintf(lib5, sizeof lib5, "%s/lib5", root);
+  CHECK(mc_mkdirs(src5) == MC_OK && mc_mkdirs(lib5) == MC_OK);
+  mc_tags bad = {.mb_albumid = "none"};
+  for (int i = 1; i <= 2; i++) {
+    snprintf(path, sizeof path, "%s/0%d.wav", src5, i);
+    CHECK(write_track(path, "Nobody", "Bad Ids", i == 1 ? "First" : "Second", i, 0));
+    CHECK(mc_tags_write(path, &bad) == MC_OK);
+  }
+  const char *paths5[] = {src5};
+  g_mb_failing = 1;
+  mc_library *l5 = NULL;
+  imp = NULL;
+  CHECK(mc_library_open(lib5, &l5) == MC_OK);
+  CHECK(l5 && mc_import_start(l5, paths5, 1, &opts, NULL, NULL, &imp) == MC_OK);
+  if (imp) CHECK(wait_review(imp, 1, 20000) == 1);
+  mc_import_free(imp);
+  mc_library_close(l5);
+  g_mb_failing = 0;
   mb_set_fake(NULL);
   mc_library_close(lib);
 

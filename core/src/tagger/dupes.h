@@ -43,12 +43,13 @@ typedef struct mc_dupe_in {
   int64_t size;
   mc_audio_quality quality;
   /* MusicBrainz's length of the release track it was matched to, or 0 if unknown (no
-   * match, or MusicBrainz hasn't one). A library track whose length is well off it is
-   * another version of the song, so the two aren't paired (MC_DUPE_LENGTH_SLACK_MS). */
+   * match, or MusicBrainz hasn't one), when the file's own (row->duration_ms) stands in. A
+   * library track whose length is well off it is another version of the song, so the two
+   * aren't paired (MC_DUPE_LENGTH_SLACK_MS). */
   int mb_length_ms;
 } mc_dupe_in;
 
-/* How far a library track's length may be from an incoming track's MusicBrainz length for
+/* How far a library track's length may be from an incoming track's (mb_length_ms) for
  * them to pair: this, or 5% of the length if that's more. Masters and rips of one recording
  * differ by a second or two; an extended mix or a radio edit differs by much more. */
 #define MC_DUPE_LENGTH_SLACK_MS 10000
@@ -102,10 +103,17 @@ typedef struct mc_dupe_plan {
  * mc_dupe_plan_free(). */
 mc_status mc_dupes_plan(mc_library *lib, const mc_db_album *album, const mc_dupe_in *in,
                         int count, mc_dupe_plan *out);
+/* The same for the files from outside the library of an item with others in it already
+ * (imported before, say, and now matched anew): own_rel is where those own_count files are, relative to
+ * the library folder. The library's tracks of them aren't compared with, and an album of
+ * nothing else isn't one that's here. The plan's album is for them too. matched: the item
+ * has a MusicBrainz match, not just its existing tags, so the plan may be whole. */
+mc_status mc_dupes_plan_item(mc_library *lib, const mc_db_album *album, const mc_dupe_in *in, int count,
+                             const char *const *own_rel, int own_count, int matched, mc_dupe_plan *out);
 void mc_dupe_plan_free(mc_dupe_plan *plan);
 /* Makes a new track's row and tags (of an MC_DUPE_IMPORT) those of a track of the plan's
  * album, which has_album_tags says is there: the album's fields come from it, and its release
- * track id goes, as it's another release's. They point into the plan. */
+ * track id goes if it's another release's. They point into the plan. */
 void mc_dupes_join_album(const mc_dupe_plan *plan, mc_db_track *row, mc_tags *tags);
 
 /* The last step of a swap, once its rows are saved (mc_import_db_write with

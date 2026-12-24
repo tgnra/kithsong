@@ -157,6 +157,13 @@ typedef struct request {
   int match;
   int track, from_item, file; /* REQ_ASSIGN; file for REQ_REMOVE and REQ_SPLIT, the removed index
                                * for REQ_PUT_BACK; from_item and file for REQ_MOVE (item: to) */
+  /* What the indices meant when it was queued (note_targets), as requests before it may move
+   * files and sort matches: the file (into mc_import.files, or -1), the match by its
+   * pair_key(), and the track of an "Existing tags" match. */
+  int file_id;
+  char *match_key;
+  int match_recording;
+  int own_disc, own_number;
   char *artist;
   char *title;
   struct request *next;
@@ -188,7 +195,8 @@ struct mc_import {
    * and so are an item's files (mc_import_assign moves files between items). They change only
    * on the import thread, which can read them without the lock. Everything else about items
    * and files is written only before publishing, except what join_discs and join_held change
-   * (an item's album, files' disc tags), under the lock too. */
+   * (an item's album, files' disc tags) and where a written file is now (write_item), under
+   * the lock too. */
   item *items;
   int item_count, item_cap; /* items grows only on the import thread (split_file), under lock */
 
@@ -1026,6 +1034,7 @@ static void clear_own(item *it) {
 
 static const mc_tags *item_tags(mc_import *imp, const item *it, int i);
 static int file_track(const file_entry *f);
+static char *as_is_artist(mc_import *imp, const item *it, const mc_tags **by);
 
 /* A track number too big to be one ("2020"): not one to make that many tracks for. */
 #define OWN_MAX_TRACK 199
@@ -1080,7 +1089,9 @@ static void build_own(mc_import *imp, item *it) {
     if (!taken) map[i] = j;
   }
   c->rel.title = mc_strdup(it->album);
-  c->rel.artist = mc_strdup(it->artist);
+  const mc_tags *by;
+  c->rel.artist = as_is_artist(imp, it, &by);
+  if (!c->rel.artist) c->rel.artist = mc_strdup(it->artist);
   c->rel.disc_total = discs;
   c->weak = 1;
   c->map = map;
@@ -1122,7 +1133,7 @@ static int compare_candidates(const void *a, const void *b) {
 typedef struct cand_list {
   candidate *c;
   int n, cap;
-  mc_status net; /* first network error, for the "why are there no candidates" message */
+  mc_status net; /* first error, a network one before others, for the "why are there no candidates" message */
   char why[160]; /* and what it was, if MC_ERR_NET (mb_call) */
   mb_call call;  /* for every lookup filling the list */
 } cand_list;
@@ -1150,7 +1161,9 @@ static candidate *cand_push(cand_list *l) {
 }
 
 static void note_error(cand_list *l, mc_status st) {
-  if (st == MC_OK || st == MC_ERR_NOT_FOUND || l->net != MC_OK) return;
+  if (st == MC_OK || st == MC_ERR_NOT_FOUND || l->net == MC_ERR_NET) return;
+  /* An id in the tags that isn't one mustn't hide that MusicBrainz couldn't be reached. */
+  if (l->net != MC_OK && st != MC_ERR_NET) return;
   l->net = st;
   if (st == MC_ERR_NET) snprintf(l->why, sizeof l->why, "%s", l->call.why);
 }
@@ -1281,21 +1294,20 @@ static int known_release(const item *also, const cand_list *l, const char *id) {
   return 0;
 }
 
-/* Rescores a release candidate with the best fitting album title and artist among the
- * item's own and the keys'. */
+/* Rescores a release candidate, its files on the tracks they're on (where the user may have
+ * put them), with the best fitting album title and artist among the item's own and the
+ * keys'. */
 static void rescore(const item *it, const mc_tags *tags, const mc_search_keys *k, candidate *c) {
   if (c->from_recording) return;
   const char *albums[3] = {it->album, k->album, k->folder_album};
   const char *artists[2 + MC_KEYS_MAX] = {it->artist, k->various ? "Various Artists" : NULL};
   for (int i = 0; i < k->artist_count; i++) artists[2 + i] = k->artists[i];
-  int *map = malloc((size_t)it->file_count * sizeof *map);
-  if (!map) return;
   for (int a = 0; a < 3; a++) {
     if (!albums[a] || (a && same_text(albums[a], albums[0]))) continue;
     for (int r = 0; r < 2 + k->artist_count; r++) {
       if (!artists[r]) continue;
       mc_release_score score;
-      if (mc_score_release(&c->rel, tags, it->file_count, albums[a], artists[r], map, &score) == MC_OK &&
+      if (mc_score_release_map(&c->rel, tags, it->file_count, albums[a], artists[r], c->map, &score) == MC_OK &&
           score.distance < c->distance) {
         c->distance = score.distance;
         c->weak = score.weak;
@@ -1303,7 +1315,6 @@ static void rescore(const item *it, const mc_tags *tags, const mc_search_keys *k
       }
     }
   }
-  free(map);
 }
 
 /* Scores a candidate again from its map as it is now, after mc_import_assign changed it:
@@ -1460,6 +1471,7 @@ static int widen_item(mc_import *imp, int idx) {
     dist[i] = c.distance;
     with[i].album = c.album;
     with[i].artist = c.artist;
+    with[i].weak = c.weak;
   }
   mc_search_keys_clear(&k);
   free(tags);
@@ -1475,6 +1487,7 @@ static int widen_item(mc_import *imp, int idx) {
     free(it->cands[i].artist);
     it->cands[i].album = with[i].album;
     it->cands[i].artist = with[i].artist;
+    it->cands[i].weak = with[i].weak;
   }
   free(with);
   candidate *grown = l.n ? realloc(it->cands, (size_t)(it->cand_count + l.n) * sizeof *grown) : it->cands;
@@ -1875,6 +1888,8 @@ typedef struct placement {
   file_entry *f;
   mc_tags tags; /* what to write; only used when write_tags is set */
   int write_tags;
+  /* For a file of a track the library has but not its original: a file already at its place
+   * that is that track's is replaced, not kept beside it (place_files). Else NULL. */
   const char *releasetrackid;
   char *src_rel;  /* the file's current path in the library, or NULL if it's outside */
   char *dest_rel; /* where it goes, relative to the library folder */
@@ -1996,7 +2011,7 @@ static const char *place_files(mc_import *imp, mc_library *lib, placement *p, in
     if (mc_file_exists(pl->dest_abs)) {
       if (!pl->swap && !pl->src_rel &&
           mc_import_db_is_track_at(lib, pl->dest_rel, pl->releasetrackid)) {
-        /* The same track imported again from elsewhere: replace the old copy. */
+        /* A copy of the track whose original this is: replaced. */
         if (mc_copy_file(src, pl->dest_abs, 1) != MC_OK) return mc_str(MC_STR_IMPORT_ERROR_COPY);
         pl->op = OP_REPLACED;
         continue;
@@ -2020,6 +2035,7 @@ static const char *place_files(mc_import *imp, mc_library *lib, placement *p, in
       if (mc_copy_file(src, pl->dest_abs, 0) != MC_OK)
         return mc_str(MC_STR_IMPORT_ERROR_COPY_FULL);
       pl->op = OP_COPIED;
+      mc_clear_read_only(pl->dest_abs); /* the copy of a read-only file is, and gets tagged */
     }
   }
   return NULL;
@@ -2165,15 +2181,6 @@ static const char *ensure_cover(mc_import *imp, mc_library *lib, const mc_db_alb
   return result;
 }
 
-static int all_outside(mc_library *lib, const placement *p, int n) {
-  for (int i = 0; i < n; i++) {
-    char *rel = mc_library_relpath(lib, p[i].f->path);
-    free(rel);
-    if (rel) return 0;
-  }
-  return 1;
-}
-
 static const char *base_name(const char *rel) {
   const char *slash = strrchr(rel, '/');
   return slash ? slash + 1 : rel;
@@ -2189,13 +2196,11 @@ static char *swap_path(const char *old_rel, const char *format) {
   return out;
 }
 
-/* An item with files from inside the library isn't compared with it, but one that's no
- * file of the library's yet (a folder put there by hand, say) still records what it came
- * from. One the library has keeps its own hash. Fills in dp->d just for those hashes. */
+/* Files from inside the library aren't compared with it, but one that's no file of the
+ * library's yet (a folder put there by hand, say) still records what it came from. One the
+ * library has keeps its own hash. hashes: one for each of the files, pointed to by rows. */
 static void hash_sources(mc_library *lib, mc_db_track *rows, const placement *places, int count,
-                         mc_dupe_plan *dp) {
-  if (!(dp->d = calloc((size_t)count, sizeof *dp->d))) return;
-  dp->count = count;
+                         char (*hashes)[MC_SHA256_STRLEN]) {
   sqlite3_stmt *known = NULL;
   if (sqlite3_prepare_v2(mc_library_db(lib), "SELECT 1 FROM files WHERE path = ?1", -1, &known, NULL) != SQLITE_OK)
     return;
@@ -2206,26 +2211,52 @@ static void hash_sources(mc_library *lib, mc_db_track *rows, const placement *pl
     int have = rel && sqlite3_step(known) == SQLITE_ROW;
     sqlite3_reset(known);
     free(rel);
-    if (!have && mc_sha256_file(places[i].f->path, dp->d[i].source_sha256) == MC_OK)
-      rows[i].source_sha256 = dp->d[i].source_sha256;
+    if (!have && mc_sha256_file(places[i].f->path, hashes[i]) == MC_OK) rows[i].source_sha256 = hashes[i];
   }
   sqlite3_finalize(known);
 }
 
-/* Compares the item with the library (dupes.c) and drops, retargets or redirects its files
- * to suit; matched says the item has a MusicBrainz match (for a whole release, see dupes.h).
- * Returns the new count; *planned is set when the comparison ran. */
-static int apply_dupes(mc_library *lib, mc_db_album *album, mc_db_track *rows,
-                       placement *places, int count, int matched, mc_dupe_plan *dp,
-                       int *planned) {
+/* Compares the item's files from outside the library with it (dupes.c) and drops, retargets
+ * or redirects them to suit; matched says the item has a MusicBrainz match (for a whole
+ * release, see dupes.h). Its files that are inside already (it was imported before) are only
+ * filed anew, in the same album. Returns the new count; *planned is set when the comparison
+ * ran. */
+static int apply_dupes(mc_import *imp, const item *it, mc_library *lib, mc_db_album *album,
+                       mc_db_track *rows, placement *places, int count, int matched, pool *owned,
+                       mc_dupe_plan *dp, int *planned) {
   *planned = 0;
   if (count <= 0) return count;
-  if (!all_outside(lib, places, count)) {
-    hash_sources(lib, rows, places, count, dp);
-    return count;
+  /* Files inside after those from outside; places' order means nothing else. */
+  int all = count, inside = 0;
+  for (int i = 0; i < count;) {
+    char *rel = mc_library_relpath(lib, places[i].f->path);
+    if (rel) {
+      placement pl = places[i];
+      mc_db_track row = rows[i];
+      count--, inside++;
+      places[i] = places[count], rows[i] = rows[count];
+      places[count] = pl, rows[count] = row;
+    } else {
+      i++;
+    }
+    free(rel);
   }
-  mc_dupe_in *in = calloc((size_t)count, sizeof *in);
-  if (!in) return count;
+  if (inside) {
+    char (*hashes)[MC_SHA256_STRLEN] = pool_add(owned, calloc((size_t)inside, sizeof *hashes));
+    if (hashes) hash_sources(lib, rows + count, places + count, inside, hashes);
+  }
+  const char **own = pool_add(owned, calloc((size_t)it->file_count + 1, sizeof *own));
+  mc_dupe_in *in = calloc((size_t)count + 1, sizeof *in);
+  if (!count || !in || !own) {
+    free(in);
+    return all;
+  }
+  /* With those the match has no track for. */
+  int own_count = 0;
+  for (int i = 0; i < it->file_count; i++) {
+    char *rel = pool_add(owned, mc_library_relpath(lib, imp->files[it->files[i]].path));
+    if (rel) own[own_count++] = rel;
+  }
   for (int i = 0; i < count; i++) {
     const file_entry *f = places[i].f;
     in[i].row = &rows[i];
@@ -2235,18 +2266,18 @@ static int apply_dupes(mc_library *lib, mc_db_album *album, mc_db_track *rows,
                                        f->tags.sample_rate, f->tags.bits_per_sample};
     in[i].mb_length_ms = places[i].mb_length_ms;
   }
-  mc_status st = mc_dupes_plan(lib, album, in, count, dp);
+  mc_status st = mc_dupes_plan_item(lib, album, in, count, own, own_count, matched, dp);
   free(in);
-  if (st != MC_OK) return count; /* import as before */
+  if (st != MC_OK) return all; /* import without comparing */
   *planned = 1;
-  if (!matched) dp->whole = 0; /* as-is: no match to win, so the library's tags do */
 
   if (dp->album_uid[0]) album->existing_uid = dp->album_uid;
   album->update_existing = dp->whole;
   const char *album_dir = dp->whole ? NULL : dp->album_dir;
   int kept = 0;
-  for (int i = 0; i < count; i++) {
-    mc_dupe_decision *d = &dp->d[i];
+  static mc_dupe_decision refiled; /* MC_DUPE_IMPORT */
+  for (int i = 0; i < all; i++) {
+    mc_dupe_decision *d = i < count ? &dp->d[i] : &refiled;
     placement pl = places[i];
     mc_db_track row = rows[i];
     if (d->action == MC_DUPE_SKIP) {
@@ -2257,7 +2288,8 @@ static int apply_dupes(mc_library *lib, mc_db_album *album, mc_db_track *rows,
       row.track_uid = d->track_uid;
       row.update_track = dp->whole;
     }
-    row.source_sha256 = d->source_sha256[0] ? d->source_sha256 : NULL;
+    if (d->action == MC_DUPE_ATTACH) pl.releasetrackid = row.mb_releasetrackid;
+    if (i < count) row.source_sha256 = d->source_sha256[0] ? d->source_sha256 : NULL;
     if (d->has_tags) { /* a copy of the library's track: tagged as it */
       pl.tags = d->tags;
       pl.write_tags = 1;
@@ -2339,6 +2371,59 @@ static const char *as_is_album(mc_import *imp, const item *it, const mc_tags **l
   if (it->joined) return it->album;
   if (it->kind == MC_IMPORT_ALBUM && !it->rip_untitled && it->album) return it->album;
   return (*lead)->album;
+}
+
+/* The artist before any "feat." in a file's artist tag, malloc'd. */
+static char *main_artist(const char *artist) {
+  mc_credit_split split = {0};
+  char *name = NULL;
+  if (mc_credit_split_text(artist, NULL, NULL, &split) == MC_OK && split.count) name = mc_strdup(split.parts[0].name);
+  mc_credit_split_clear(&split);
+  return name ? name : mc_strdup(artist);
+}
+
+/* Who an album is by where its lead file names no album artist: the album artist other files
+ * name, else the artist all of them have, else the one that at least half of them are by,
+ * alone or with guests, else Various Artists. Malloc'd, NULL if none has an artist. *by is
+ * the tags it's from, or NULL if it's no file's whole tag. */
+static char *as_is_artist(mc_import *imp, const item *it, const mc_tags **by) {
+  int same, n = 0, best = -1, most = 0, tie = 0;
+  char *name = NULL;
+  const char *whose = common_tag(imp, it->files, it->file_count, offsetof(mc_tags, album_artist), &same);
+  if (!whose) {
+    whose = common_tag(imp, it->files, it->file_count, offsetof(mc_tags, artist), &same);
+    if (!whose) {
+      *by = NULL;
+      return NULL;
+    }
+    char **names = same ? NULL : calloc((size_t)it->file_count, sizeof *names);
+    for (int i = 0; names && i < it->file_count; i++)
+      if (item_tags(imp, it, i)->artist && (names[i] = main_artist(item_tags(imp, it, i)->artist))) n++;
+    for (int i = 0; names && i < it->file_count; i++) {
+      int count = 0, seen = 0;
+      for (int j = 0; j < it->file_count; j++)
+        if (same_text(names[i], names[j])) count++, seen |= j < i;
+      if (seen || count < most) continue;
+      tie = count == most;
+      most = count;
+      best = i;
+    }
+    if (names) {
+      int one = best >= 0 && 2 * most >= n && !tie;
+      whose = NULL;
+      for (int i = 0; one && !whose && i < it->file_count; i++) /* a tag saying just that */
+        if (same_text(item_tags(imp, it, i)->artist, names[best])) whose = item_tags(imp, it, i)->artist;
+      if (!whose) name = mc_strdup(one ? names[best] : "Various Artists");
+    }
+    for (int i = 0; names && i < it->file_count; i++) free(names[i]);
+    free(names);
+  }
+  *by = NULL;
+  for (int i = 0; whose && i < it->file_count && !*by; i++) {
+    const mc_tags *t = item_tags(imp, it, i);
+    if (t->album_artist == whose || t->artist == whose) *by = t;
+  }
+  return whose ? mc_strdup(whose) : name;
 }
 
 /* Applies a candidate (or the existing tags, if match < 0): files are copied or moved into
@@ -2477,7 +2562,6 @@ static void write_item(mc_import *imp, mc_library *lib, int idx, int match) {
       pl->f = f;
       pl->tags = tags;
       pl->write_tags = 1;
-      pl->releasetrackid = tr->id;
       pl->mb_length_ms = tr->length_ms;
 
       track_from_tags(f, t);
@@ -2506,12 +2590,18 @@ static void write_item(mc_import *imp, mc_library *lib, int idx, int match) {
       album.title = first->title ? first->title : it->album;
       album.no_album = !album.title;
     }
-    album.artist.name = first->album_artist ? first->album_artist : first->artist ? first->artist : it->artist;
-    album.artist.mb_artistid = first->mb_albumartistid;
-    album.credit_count = first->album_artist
-      ? tag_credit_rows(lib, &owned, album.artist.name, first->album_artists, first->mb_albumartistids, &album.credit)
-      : first->artist ? tag_credit_rows(lib, &owned, album.artist.name, first->artists, first->mb_artistids, &album.credit)
-                      : tag_credit_rows(lib, &owned, album.artist.name, NULL, NULL, &album.credit);
+    /* Whose tags say who the album is by: the lead file's album artist, else as_is_artist(). */
+    const mc_tags *by = first;
+    const char *whose = NULL;
+    if (!album.no_album && !first->album_artist && !(whose = pool_add(&owned, as_is_artist(imp, it, &by)))) by = first;
+    album.artist.name = whose ? whose : first->album_artist ? first->album_artist : first->artist ? first->artist : it->artist;
+    if (by) {
+      album.artist.mb_artistid = by->mb_albumartistid;
+      album.credit_count = by->album_artist
+        ? tag_credit_rows(lib, &owned, album.artist.name, by->album_artists, by->mb_albumartistids, &album.credit)
+        : by->artist ? tag_credit_rows(lib, &owned, album.artist.name, by->artists, by->mb_artistids, &album.credit)
+                     : tag_credit_rows(lib, &owned, album.artist.name, NULL, NULL, &album.credit);
+    }
     if (album.credit_count > 1) album.artist.mb_artistid = NULL; /* the first artist's, not the credit's */
     album.year = first->year;
     album.original_year = first->original_year;
@@ -2562,7 +2652,7 @@ static void write_item(mc_import *imp, mc_library *lib, int idx, int match) {
   /* Already in the library? Skip, or swap in the better release (see tagger.h). */
   mc_dupe_plan dp = {0};
   int planned = 0;
-  if (!error) count = apply_dupes(lib, &album, rows, places, count, rel != NULL, &dp, &planned);
+  if (!error) count = apply_dupes(imp, it, lib, &album, rows, places, count, rel != NULL, &owned, &dp, &planned);
   int all_dupes = planned && count == 0;
   const char *cover_dir = planned && dp.album_dir && !dp.whole ? dp.album_dir : album_rel;
   if (planned && dp.whole && dp.album_dir) {
@@ -2609,8 +2699,10 @@ static void write_item(mc_import *imp, mc_library *lib, int idx, int match) {
       if (pl->op == OP_MOVED) prune_dirs(lib, dirname_of(pl->f->path));
       char *now = mc_strdup(pl->dest_abs);
       if (now) {
+        mc_mutex_lock(&imp->lock); /* mc_import_item_get copies it */
         free(pl->f->path);
         pl->f->path = now;
+        mc_mutex_unlock(&imp->lock);
       }
     }
   }
@@ -2642,9 +2734,75 @@ static void write_item(mc_import *imp, mc_library *lib, int idx, int match) {
 /* --- Requests from the UI --- */
 
 static void request_free(request *r) {
+  free(r->match_key);
   free(r->artist);
   free(r->title);
   free(r);
+}
+
+static const char *pair_key(const candidate *c);
+
+/* Notes what r's file and match indices refer to now, and queues it. The caller holds
+ * imp->lock and has checked them. */
+static void queue_locked(mc_import *imp, request *r) {
+  item *it = &imp->items[r->item];
+  r->file_id = -1;
+  switch (r->kind) {
+    case REQ_UNMATCH: case REQ_REMOVE: case REQ_SPLIT: r->file_id = it->files[r->file]; break;
+    case REQ_ASSIGN: case REQ_MOVE: r->file_id = imp->items[r->from_item].files[r->file]; break;
+    case REQ_PUT_BACK: r->file_id = it->removed[r->file].file; break;
+    default: break;
+  }
+  int by_match = r->kind == REQ_ACCEPT || r->kind == REQ_ASSIGN || r->kind == REQ_UNMATCH;
+  const candidate *c = by_match ? cand_of(it, r->match) : NULL;
+  if (c && r->match == OWN_MATCH && r->kind == REQ_ASSIGN) {
+    r->own_disc = c->rel.tracks[r->track].disc;
+    r->own_number = c->rel.tracks[r->track].number;
+  } else if (c && r->match != OWN_MATCH) {
+    r->match_key = mc_strdup(pair_key(c));
+    r->match_recording = c->from_recording;
+  }
+  if (imp->tail) imp->tail->next = r;
+  else imp->head = r;
+  imp->tail = r;
+  mc_cond_broadcast(&imp->wake);
+}
+
+static int is_match(const candidate *c, const request *r) {
+  const char *key = pair_key(c);
+  return key && c->from_recording == r->match_recording && !strcmp(key, r->match_key);
+}
+
+/* Points r's file and match indices at what they meant when it was queued, as requests
+ * before it may have changed them. Returns zero if that's gone, or the item can't be done
+ * this to any more, and the request is dropped. */
+static int find_targets(mc_import *imp, request *r) {
+  mc_mutex_lock(&imp->lock);
+  item *it = &imp->items[r->item];
+  int ok = 1;
+  if (r->file_id >= 0) {
+    const item *in = r->kind == REQ_ASSIGN || r->kind == REQ_MOVE ? &imp->items[r->from_item] : it;
+    int n = r->kind == REQ_PUT_BACK ? in->removed_count : in->file_count;
+    r->file = -1;
+    for (int i = 0; i < n && r->file < 0; i++)
+      if ((r->kind == REQ_PUT_BACK ? in->removed[i].file : in->files[i]) == r->file_id) r->file = i;
+    ok = r->file >= 0;
+  } else {
+    /* All its files went to other items, or it's imported: too late to skip. */
+    ok = it->file_count > 0 && !(r->kind == REQ_SKIP && it->state == MC_IMPORT_DONE);
+  }
+  if (ok && r->match_key && !(r->match < it->cand_count && is_match(&it->cands[r->match], r))) {
+    r->match = NO_MATCH;
+    for (int i = 0; i < it->cand_count && r->match < 0; i++)
+      if (is_match(&it->cands[i], r)) r->match = i;
+    ok = r->match >= 0;
+  }
+  /* The user decided about an item that has begun waiting for its other discs meanwhile. */
+  if (ok && (r->kind == REQ_ACCEPT || r->kind == REQ_AS_IS || r->kind == REQ_SKIP || r->kind == REQ_SEARCH ||
+             r->kind == REQ_WIDER))
+    it->held = 0;
+  mc_mutex_unlock(&imp->lock);
+  return ok;
 }
 
 /* Appends a request for an item; the caller holds imp->lock. */
@@ -2654,6 +2812,7 @@ static mc_status push_request_locked(mc_import *imp, req_kind kind, int idx) {
   r->kind = kind;
   r->item = idx;
   r->match = -1;
+  r->file_id = -1;
   if (imp->tail) imp->tail->next = r;
   else imp->head = r;
   imp->tail = r;
@@ -3291,6 +3450,12 @@ static void left_empty(item *it) {
   it->error = NULL;
 }
 
+static int own_track(const candidate *c, int disc, int number) {
+  for (int j = 0; j < c->rel.track_count; j++)
+    if (c->rel.tracks[j].disc == disc && c->rel.tracks[j].number == number) return j;
+  return -1;
+}
+
 /* REQ_ASSIGN (mc_import_assign): the file becomes the track, then the item is written. */
 static void assign_file(mc_import *imp, mc_library *lib, const request *r) {
   mc_mutex_lock(&imp->lock);
@@ -3299,21 +3464,26 @@ static void assign_file(mc_import *imp, mc_library *lib, const request *r) {
   /* Checked when queued, but requests before this one may have changed the items. */
   const candidate *was = cand_of(it, r->match);
   int own = r->match == OWN_MATCH;
-  int ok = !busy(it->state) && !busy(from->state) && was && r->track >= 0 && r->track < was->rel.track_count &&
+  int track = own && was ? own_track(was, r->own_disc, r->own_number) : r->track;
+  int ok = !busy(it->state) && !busy(from->state) && was && track >= 0 && track < was->rel.track_count &&
            r->file >= 0 && r->file < from->file_count;
   int file = r->file;
   if (ok && r->from_item != r->item) {
     file = move_file_locked(imp, r->item, r->from_item, r->file);
     ok = file >= 0;
     if (ok && from->file_count == 0) left_empty(from);
-    if (ok && own) build_own(imp, it); /* for the files it has now */
-    ok = ok && (!own || own_valid(it)) && r->track < cand_of(it, r->match)->rel.track_count;
+    if (ok && own) {
+      build_own(imp, it); /* for the files it has now, which can make it longer */
+      ok = own_valid(it);
+      if (ok) track = own_track(&it->own, r->own_disc, r->own_number);
+    }
+    ok = ok && track >= 0 && track < cand_of(it, r->match)->rel.track_count;
   }
   if (ok) {
     candidate *c = cand_of(it, r->match);
     for (int i = 0; i < it->file_count; i++)
-      if (c->map[i] == r->track) c->map[i] = -1; /* the file that was on it stays, unmatched */
-    c->map[file] = r->track;
+      if (c->map[i] == track) c->map[i] = -1; /* the file that was on it stays, unmatched */
+    c->map[file] = track;
     if (own) score_own(it);
     else recount(c, it->file_count);
     /* Scored again with the files as they are now, so a match that was low only for want of
@@ -3531,6 +3701,7 @@ static void split_file(mc_import *imp, mc_library *lib, const request *r) {
     clear_own(it);
     it->kind = MC_IMPORT_SINGLE;
     it->rip = it->rip_untitled = it->searched_wider = it->unreachable = 0;
+    it->joined = 0; /* one file is no album of joined discs any more */
     free(it->artist);
     free(it->album);
     free(it->error);
@@ -3607,6 +3778,7 @@ static void handle_request(mc_import *imp, mc_library *lib, request *r) {
     set_state(imp, r->item, MC_IMPORT_FAILED, mc_str(MC_STR_LIBRARY_OPEN_FAILED));
     return;
   }
+  if (!find_targets(imp, r)) return;
   switch (r->kind) {
     case REQ_ACCEPT: {
       mc_mutex_lock(&imp->lock);
@@ -3897,7 +4069,16 @@ static void import_thread(void *arg) {
   mc_library *lib = NULL;
   if (mc_library_open_internal(imp->lib_dir, &lib) != MC_OK) lib = NULL;
   for (int i = 0; i < imp->path_count && !cancelled(imp); i++) scan_path(imp, imp->paths[i]);
-  if (imp->file_count > 1) qsort(imp->files, (size_t)imp->file_count, sizeof *imp->files, compare_paths);
+  if (imp->file_count > 1) {
+    qsort(imp->files, (size_t)imp->file_count, sizeof *imp->files, compare_paths);
+    /* A file given twice, by itself and by its folder, is still one file. */
+    int n = 1;
+    for (int i = 1; i < imp->file_count; i++) {
+      if (!compare_paths(&imp->files[n - 1], &imp->files[i])) file_entry_clear(&imp->files[i]);
+      else imp->files[n++] = imp->files[i];
+    }
+    imp->file_count = n;
+  }
   emit(imp, MC_IMPORT_EV_SCANNING, imp->file_count);
 
   /* Items are built privately, then published under the lock in one go. On allocation
@@ -3918,11 +4099,12 @@ static void import_thread(void *arg) {
 
   /* Albums first, then one-file items (loose tracks, mixes), so the albums reach the review
    * first; otherwise in the order they were grouped. */
-  int *order = malloc(((size_t)imp->item_count + 1) * sizeof *order);
+  int grouped = imp->item_count; /* split_file matches the ones it adds meanwhile itself */
+  int *order = malloc(((size_t)grouped + 1) * sizeof *order);
   for (int pass = 0, n = 0; order && pass < 2; pass++)
-    for (int i = 0; i < imp->item_count; i++)
+    for (int i = 0; i < grouped; i++)
       if ((imp->items[i].file_count == 1) == pass) order[n++] = i;
-  for (int k = 0; k < imp->item_count && !cancelled(imp); k++) {
+  for (int k = 0; k < grouped && !cancelled(imp); k++) {
     int i = order ? order[k] : k;
     drain_requests(imp, lib); /* the user's decisions come before more matching */
     /* A zip that couldn't be extracted, or a disc joined to another (join_discs). */
@@ -4362,6 +4544,7 @@ void mc_import_item_free(mc_import_item *s) {
   free(s);
 }
 
+/* match (REQ_ACCEPT) is as the frontends have it. */
 static mc_status enqueue(mc_import *imp, req_kind kind, int idx, int match, const char *artist,
                          const char *title) {
   if (!imp) return MC_ERR_INVALID_ARG;
@@ -4383,13 +4566,10 @@ static mc_status enqueue(mc_import *imp, req_kind kind, int idx, int match, cons
     mc_import_state s = imp->items[idx].state;
     if (busy(s) || (s == MC_IMPORT_DONE && kind == REQ_SKIP) || imp->items[idx].file_count == 0)
       st = MC_ERR_INVALID_ARG;
+    if (kind == REQ_ACCEPT && (r->match = core_match(&imp->items[idx], match)) == NO_MATCH)
+      st = MC_ERR_INVALID_ARG;
   }
-  if (st == MC_OK) {
-    if (imp->tail) imp->tail->next = r;
-    else imp->head = r;
-    imp->tail = r;
-    mc_cond_broadcast(&imp->wake);
-  }
+  if (st == MC_OK) queue_locked(imp, r);
   mc_mutex_unlock(&imp->lock);
   if (st != MC_OK) request_free(r);
   return st;
@@ -4397,11 +4577,7 @@ static mc_status enqueue(mc_import *imp, req_kind kind, int idx, int match, cons
 
 mc_status mc_import_accept(mc_import *imp, int idx, int match) {
   if (!imp) return MC_ERR_INVALID_ARG;
-  mc_mutex_lock(&imp->lock);
-  int core = idx >= 0 && idx < imp->item_count ? core_match(&imp->items[idx], match) : NO_MATCH;
-  mc_mutex_unlock(&imp->lock);
-  if (core == NO_MATCH) return MC_ERR_INVALID_ARG;
-  return enqueue(imp, REQ_ACCEPT, idx, core, NULL, NULL);
+  return enqueue(imp, REQ_ACCEPT, idx, match, NULL, NULL);
 }
 
 mc_status mc_import_unmatch(mc_import *imp, int idx, int match, int file) {
@@ -4419,12 +4595,7 @@ mc_status mc_import_unmatch(mc_import *imp, int idx, int match, int file) {
     candidate *c = cand_of(it, r->match);
     if (c && !c->from_recording && it->state == MC_IMPORT_REVIEW && file >= 0 && file < it->file_count) st = MC_OK;
   }
-  if (st == MC_OK) {
-    if (imp->tail) imp->tail->next = r;
-    else imp->head = r;
-    imp->tail = r;
-    mc_cond_broadcast(&imp->wake);
-  }
+  if (st == MC_OK) queue_locked(imp, r);
   mc_mutex_unlock(&imp->lock);
   if (st != MC_OK) request_free(r);
   return st;
@@ -4464,12 +4635,7 @@ mc_status mc_import_assign(mc_import *imp, int idx, int match, int track, int fr
         file < from->file_count)
       st = MC_OK;
   }
-  if (st == MC_OK) {
-    if (imp->tail) imp->tail->next = r;
-    else imp->head = r;
-    imp->tail = r;
-    mc_cond_broadcast(&imp->wake);
-  }
+  if (st == MC_OK) queue_locked(imp, r);
   mc_mutex_unlock(&imp->lock);
   if (st != MC_OK) request_free(r);
   return st;
@@ -4490,12 +4656,7 @@ static mc_status enqueue_file(mc_import *imp, req_kind kind, int idx, int file) 
     int fits = kind == REQ_REMOVE ? removable(it, file) : kind == REQ_SPLIT ? splittable(it, file) : can_put_back(it, file);
     if (fits) st = MC_OK;
   }
-  if (st == MC_OK) {
-    if (imp->tail) imp->tail->next = r;
-    else imp->head = r;
-    imp->tail = r;
-    mc_cond_broadcast(&imp->wake);
-  }
+  if (st == MC_OK) queue_locked(imp, r);
   mc_mutex_unlock(&imp->lock);
   if (st != MC_OK) request_free(r);
   return st;
@@ -4523,12 +4684,7 @@ mc_status mc_import_move(mc_import *imp, int from_item, int file, int to_item) {
   r->file = file;
   mc_mutex_lock(&imp->lock);
   mc_status st = movable(imp, from_item, file, to_item) ? MC_OK : MC_ERR_INVALID_ARG;
-  if (st == MC_OK) {
-    if (imp->tail) imp->tail->next = r;
-    else imp->head = r;
-    imp->tail = r;
-    mc_cond_broadcast(&imp->wake);
-  }
+  if (st == MC_OK) queue_locked(imp, r);
   mc_mutex_unlock(&imp->lock);
   if (st != MC_OK) request_free(r);
   return st;

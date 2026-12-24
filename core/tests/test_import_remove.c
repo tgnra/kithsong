@@ -205,6 +205,75 @@ static int file_unchanged(const char *dir, const char *name, const char *title) 
   return ok;
 }
 
+/* --- Requests that change what later ones refer to --- */
+
+/* What on_event asks for, all at once, when item `when` first comes to review: on the import
+ * thread, so the requests are queued together before any is handled. */
+typedef struct burst {
+  mc_mutex lock; /* held until imp is known */
+  mc_import *imp;
+  int when, kind, done;
+} burst;
+
+static void on_event(void *user, mc_import_event ev, int arg) {
+  burst *b = user;
+  mc_mutex_lock(&b->lock);
+  mc_mutex_unlock(&b->lock);
+  if (b->done || !b->imp || ev != MC_IMPORT_EV_ITEM_CHANGED || arg != b->when ||
+      item_state(b->imp, arg) != MC_IMPORT_REVIEW)
+    return;
+  b->done = 1;
+  if (b->kind == 0) { /* Two and Three */
+    CHECK(mc_import_remove(b->imp, 0, 1) == MC_OK && mc_import_remove(b->imp, 0, 2) == MC_OK);
+  } else if (b->kind == 1) { /* the stray joins the album, then its emptied item is accepted */
+    CHECK(mc_import_move(b->imp, 1, 0, 0) == MC_OK && mc_import_accept_as_is(b->imp, 1) == MC_OK);
+  } else if (b->kind == 2) { /* imported, too late to skip */
+    CHECK(mc_import_accept(b->imp, 0, 0) == MC_OK && mc_import_skip(b->imp, 0) == MC_OK);
+  } else { /* a new item while the rest are still being matched */
+    CHECK(mc_import_split(b->imp, 0, 3) == MC_OK);
+  }
+}
+
+static void test_bursts(const char *root, const char *src) {
+  for (int kind = 0; kind < 4; kind++) {
+    char dir[1200], twice[1300];
+    snprintf(dir, sizeof dir, "%s/burst%d", root, kind);
+    snprintf(twice, sizeof twice, "%s/01.wav", src);
+    CHECK(mc_mkdirs(dir) == MC_OK);
+    const char *paths[] = {src, twice}; /* a file of the folder's too: still one file */
+    mc_import_options opts = {0};
+    mc_library *lib = NULL;
+    burst b = {.when = kind == 1 ? 1 : 0, .kind = kind};
+    CHECK(mc_library_open(dir, &lib) == MC_OK);
+    if (!lib) return;
+    mc_mutex_init(&b.lock);
+    mc_mutex_lock(&b.lock);
+    CHECK(mc_import_start(lib, paths, 2, &opts, on_event, &b, &b.imp) == MC_OK);
+    mc_mutex_unlock(&b.lock);
+    if (b.imp && kind == 0) {
+      mc_import_item *it = wait_counts(b.imp, 0, 2, 2, 20000);
+      CHECK(it != NULL);
+      if (it) CHECK(ends_with(it->files[0].path, "01.wav") && ends_with(it->files[1].path, "04.wav"));
+      mc_import_item_free(it);
+    } else if (b.imp && kind == 1) {
+      CHECK(wait_item(b.imp, 0, 5, MC_IMPORT_REVIEW, 20000));
+      mc_sleep_ms(100);
+      CHECK(wait_item(b.imp, 1, 0, MC_IMPORT_SKIPPED, 20000));
+    } else if (b.imp && kind == 2) {
+      CHECK(wait_item(b.imp, 0, 4, MC_IMPORT_DONE, 20000));
+      mc_sleep_ms(100);
+      CHECK(item_state(b.imp, 0) == MC_IMPORT_DONE);
+      CHECK(track_count(lib) == 3);
+    } else if (b.imp) {
+      CHECK(wait_all(b.imp, 3, MC_IMPORT_REVIEW, 20000));
+    }
+    CHECK(b.done);
+    mc_import_free(b.imp);
+    mc_mutex_destroy(&b.lock);
+    mc_library_close(lib);
+  }
+}
+
 int main(int argc, char **argv) {
   CHECK(mc_init() == MC_OK);
   mb_set_fake(&k_fake);
@@ -229,6 +298,8 @@ int main(int argc, char **argv) {
   CHECK(write_track(path, "Test Album", "Bonus", 4));
   snprintf(path, sizeof path, "%s/05.wav", src1);
   CHECK(write_track(path, "Wrong Album", "Stray", 5));
+
+  test_bursts(root, src1);
 
   mc_library *lib = NULL;
   mc_import *imp = NULL;

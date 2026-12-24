@@ -560,6 +560,70 @@ static void test_by_name_and_gaps(void) {
   mc_library_close(lib);
 }
 
+/* One title at two numbers is two tracks, unless the whole album is numbered otherwise. */
+static void test_track_numbers(void) {
+  mc_library *lib = make_library("numbers", MBID_ALBUM, "mp3", 128, 0, 0);
+  CHECK(lib != NULL);
+  if (!lib) return;
+  incoming x;
+  mc_dupe_plan p;
+
+  /* Another "Whore", number 7: added, not taken for number 2 and swapped in for it. */
+  mc_db_album a = album_desc(NULL);
+  make_incoming(&x, "other-number", 1, NULL, "flac", 900, 44100, 16);
+  x.row[0].title = k_titles[1];
+  x.row[0].track_no = 7;
+  a.mb_releasegroupid = MBID_GROUP;
+  CHECK(mc_dupes_plan(lib, &a, x.in, 1, &p) == MC_OK);
+  CHECK(p.album_uid[0] && p.d[0].action == MC_DUPE_IMPORT);
+  mc_dupe_plan_free(&p);
+
+  /* Without a number there's only the title to go by. */
+  x.row[0].track_no = 0;
+  CHECK(mc_dupes_plan(lib, &a, x.in, 1, &p) == MC_OK);
+  CHECK(p.d[0].action == MC_DUPE_SKIP);
+  mc_dupe_plan_free(&p);
+
+  /* The album again, numbered from 11: the same tracks. */
+  make_incoming(&x, "renumbered", 3, NULL, "mp3", 128, 44100, 0);
+  for (int i = 0; i < 3; i++) x.row[i].track_no = 11 + i;
+  CHECK(mc_dupes_plan(lib, &a, x.in, 3, &p) == MC_OK);
+  CHECK(p.skips == 3);
+  mc_dupe_plan_free(&p);
+
+  /* The same recording at another number is the same track, but not where the release has it
+   * on two. */
+  static const char rec[] = "d0000000-0000-4000-8000-000000000201";
+  CHECK(sqlite3_exec(mc_library_db(lib), "UPDATE tracks SET mb_trackid = 'd0000000-0000-4000-8000-000000000201'"
+                                         " WHERE track_no = 2", NULL, NULL, NULL) == SQLITE_OK);
+  make_incoming(&x, "recording", 1, NULL, "mp3", 128, 44100, 0);
+  x.row[0].title = "Whore (reprise)";
+  x.row[0].track_no = 7;
+  x.row[0].mb_trackid = rec;
+  CHECK(mc_dupes_plan(lib, &a, x.in, 1, &p) == MC_OK);
+  CHECK(p.d[0].action == MC_DUPE_SKIP);
+  mc_dupe_plan_free(&p);
+  x.row[0].mb_albumid = MBID_ALBUM;
+  x.row[0].mb_releasetrackid = k_reissue_rtids[0];
+  CHECK(mc_dupes_plan(lib, &a, x.in, 1, &p) == MC_OK);
+  CHECK(p.d[0].action == MC_DUPE_IMPORT);
+  mc_dupe_plan_free(&p);
+
+  /* No length from MusicBrainz: the file's own says it's another version. */
+  make_incoming(&x, "own-length", 3, NULL, "flac", 900, 44100, 16);
+  x.row[1].duration_ms = 420000;
+  CHECK(mc_dupes_plan(lib, &a, x.in, 3, &p) == MC_OK);
+  CHECK(p.swaps == 0 && p.d[1].action == MC_DUPE_IMPORT);
+  mc_dupe_plan_free(&p);
+
+  /* A better copy of all of it with only its tags: swapped in, but as the library's tracks. */
+  make_incoming(&x, "as-is", 3, MBID_ALBUM, "flac", 900, 44100, 16);
+  CHECK(mc_dupes_plan_item(lib, &a, x.in, 3, NULL, 0, 0, &p) == MC_OK);
+  CHECK(p.swaps == 3 && !p.whole && p.d[0].has_tags);
+  mc_dupe_plan_free(&p);
+  mc_library_close(lib);
+}
+
 /* A file whose bytes are already in the library is skipped wherever it is. */
 static void test_exact_file(void) {
   mc_library *lib = make_library("exact", MBID_ALBUM, "mp3", 128, 0, 0);
@@ -581,6 +645,24 @@ static void test_exact_file(void) {
   mc_dupe_plan p;
   CHECK(mc_dupes_plan(lib, &loose, &in, 1, &p) == MC_OK);
   CHECK(p.d[0].action == MC_DUPE_SKIP && p.skips == 1);
+  mc_dupe_plan_free(&p);
+
+  /* The library's was deleted outside the app: its row alone is no copy to skip for. */
+  char hash[MC_SHA256_STRLEN], sql[256];
+  CHECK(mc_sha256_file(src, hash) == MC_OK);
+  snprintf(sql, sizeof sql, "UPDATE files SET source_sha256 = '%s' WHERE path LIKE '%%03 %%'", hash);
+  CHECK(sqlite3_exec(mc_library_db(lib), sql, NULL, NULL, NULL) == SQLITE_OK);
+  char *other = mc_library_abspath(lib, "Low/Things (2001)/02 Whore.mp3");
+  CHECK(other && mc_remove(other) == MC_OK);
+  free(other);
+  CHECK(mc_dupes_plan(lib, &loose, &in, 1, &p) == MC_OK);
+  CHECK(p.d[0].action == MC_DUPE_SKIP); /* track 3's file came from it, and is there */
+  mc_dupe_plan_free(&p);
+  other = mc_library_abspath(lib, "Low/Things (2001)/03 Dinosaur Act.mp3");
+  CHECK(other && mc_remove(other) == MC_OK);
+  free(other);
+  CHECK(mc_dupes_plan(lib, &loose, &in, 1, &p) == MC_OK);
+  CHECK(p.d[0].action == MC_DUPE_IMPORT);
   mc_dupe_plan_free(&p);
 
   /* One byte different: imported. */
@@ -1034,6 +1116,7 @@ int main(int argc, char **argv) {
   test_partial();
   test_length_mismatch();
   test_by_name_and_gaps();
+  test_track_numbers();
   test_exact_file();
   test_swap_retag();
   test_new_track_joins();

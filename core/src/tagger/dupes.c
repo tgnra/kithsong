@@ -128,13 +128,14 @@ typedef struct lib_track {
   char *title;
   int disc, number;
   int duration_ms; /* 0 if unknown */
-  char *mb_trackid, *mb_releasetrackid;
+  char *mb_trackid, *mb_releasetrackid, *mb_albumid;
   int has_file; /* the original's file is there */
   char file_uid[MC_UID_STRLEN];
   char *path; /* relative */
   char format[16];
   mc_audio_quality quality;
   int paired; /* index into the incoming files, or -1 */
+  int own;    /* its file is one of the item's own (mc_dupes_plan_item): never paired */
 } lib_track;
 
 static void lib_tracks_free(lib_track *t, int n) {
@@ -142,6 +143,7 @@ static void lib_tracks_free(lib_track *t, int n) {
     free(t[i].title);
     free(t[i].mb_trackid);
     free(t[i].mb_releasetrackid);
+    free(t[i].mb_albumid);
     free(t[i].path);
   }
   free(t);
@@ -151,16 +153,22 @@ static char *col_dup(sqlite3_stmt *stmt, int col) {
   return mc_strdup((const char *)sqlite3_column_text(stmt, col));
 }
 
+/* The files of an item that are in the library folder (mc_dupes_plan_item). */
+typedef struct own_files {
+  const char *const *rel;
+  int count;
+} own_files;
+
 /* The album's tracks, each with its original (imported here first); or, with album_uid
- * NULL, artist_uid's tracks with no album. The quality is read from the file, or from the
+ * NULL, artist_uid's tracks with no album. Those of own are marked. The quality is read from the file, or from the
  * files row if the file can't be read. */
 static mc_status read_album(mc_library *lib, const char *album_uid, const char *artist_uid,
-                            lib_track **out, int *count) {
+                            const own_files *own, lib_track **out, int *count) {
   *out = NULL;
   *count = 0;
 #define READ_TRACKS \
   "SELECT t.uid, t.title, t.disc_no, t.track_no, t.mb_trackid, t.mb_releasetrackid," \
-  " f.uid, f.path, f.format, f.bitrate_kbps, t.duration_ms" \
+  " f.uid, f.path, f.format, f.bitrate_kbps, t.duration_ms, t.mb_albumid" \
   " FROM tracks t LEFT JOIN files f ON f.uid =" \
   "  (SELECT g.uid FROM files g WHERE g.track_uid = t.uid AND g.source_file_uid IS NULL" \
   "   ORDER BY g.source_peer_uid IS NOT NULL, g.uid LIMIT 1)"
@@ -196,11 +204,14 @@ static mc_status read_album(mc_library *lib, const char *album_uid, const char *
     r->mb_releasetrackid = col_dup(stmt, 5);
     copy_uid(r->file_uid, sqlite3_column_text(stmt, 6));
     r->path = col_dup(stmt, 7);
+    for (int i = 0; r->path && i < own->count && !r->own; i++)
+      r->own = own->rel[i] && !strcmp(own->rel[i], r->path);
     const char *format = (const char *)sqlite3_column_text(stmt, 8);
     snprintf(r->format, sizeof r->format, "%s", format ? format : "");
     r->quality.format = r->format;
     r->quality.bitrate_kbps = sqlite3_column_int(stmt, 9);
     r->duration_ms = sqlite3_column_int(stmt, 10);
+    r->mb_albumid = col_dup(stmt, 11);
 
     char *abs = r->file_uid[0] && r->path ? mc_library_abspath(lib, r->path) : NULL;
     if (abs && mc_file_exists(abs)) {
@@ -226,40 +237,85 @@ static mc_status read_album(mc_library *lib, const char *album_uid, const char *
 }
 
 /* Whether a library track is too long or short to be the MusicBrainz track an incoming file
- * was matched to: then it's another version (say, a single's extended mix tagged with the
- * album), however its ids and title agree. Only when both lengths are known. */
+ * was matched to, or without that length, the file itself: then it's another version (say, a
+ * single's extended mix tagged with the album), however its ids and title agree. Only when
+ * both lengths are known. */
 static int length_differs(const mc_dupe_in *in, const lib_track *t) {
-  if (in->mb_length_ms <= 0 || t->duration_ms <= 0) return 0;
-  int slack = in->mb_length_ms / 20;
+  int length = in->mb_length_ms > 0 ? in->mb_length_ms : in->row->duration_ms;
+  if (length <= 0 || t->duration_ms <= 0) return 0;
+  int slack = length / 20;
   if (slack < MC_DUPE_LENGTH_SLACK_MS) slack = MC_DUPE_LENGTH_SLACK_MS;
-  return abs(t->duration_ms - in->mb_length_ms) > slack;
+  return abs(t->duration_ms - length) > slack;
+}
+
+static int same_place(const mc_db_track *r, const lib_track *t) {
+  return r->track_no == t->number && (r->disc_no ? r->disc_no : 1) == (t->disc ? t->disc : 1);
+}
+
+/* Two different tracks of one release, which both sides say they are: the same recording or
+ * title can be on it twice. */
+static int other_track_of_release(const mc_db_track *r, const lib_track *t) {
+  return same_id(r->mb_albumid, t->mb_albumid) && r->mb_releasetrackid && *r->mb_releasetrackid &&
+         t->mb_releasetrackid && *t->mb_releasetrackid && strcmp(r->mb_releasetrackid, t->mb_releasetrackid);
+}
+
+/* The one track with incoming file i's title and a number of its own that isn't i's, or -1:
+ * the title must be on neither side twice. */
+static int moved_track(const mc_dupe_in *in, int count, int i, const lib_track *t, int n) {
+  const mc_db_track *r = in[i].row;
+  int at = -1;
+  for (int k = 0; k < count; k++)
+    if (k != i && same_ci(in[k].row->title, r->title)) return -1;
+  for (int j = 0; j < n; j++) {
+    if (!same_ci(t[j].title, r->title)) continue;
+    if (at >= 0) return -1;
+    at = j;
+  }
+  if (at < 0 || t[at].own || !r->track_no || !t[at].number || same_place(r, &t[at]) ||
+      length_differs(&in[i], &t[at]) || other_track_of_release(r, &t[at]))
+    return -1;
+  return at;
+}
+
+/* Whether the incoming files are the album under other numbers (a disc numbered on from the
+ * one before, say): at least two titles, and most of the files, are on it with other ones.
+ * One alone can as well be another of its "Untitled"s. */
+static int renumbered(const mc_dupe_in *in, int count, const lib_track *t, int n) {
+  int moved = 0;
+  for (int i = 0; i < count; i++) moved += moved_track(in, count, i, t, n) >= 0;
+  return moved >= 2 && 2 * moved > count;
 }
 
 /* Pairs incoming files with the album's tracks, strongest evidence first, never across
- * lengths that differ (length_differs()). pair[i] is the library track of incoming file i,
+ * lengths that differ (length_differs()). By title alone, only when one of them has no number,
+ * or the whole album is renumbered(): else "Untitled" number 3 would be taken for number 2,
+ * and be lost. pair[i] is the library track of incoming file i,
  * or -1. Returns how many were paired. */
 static int pair_tracks(const mc_dupe_in *in, int count, lib_track *t, int n, int no_album,
                        int *pair) {
   for (int i = 0; i < count; i++) pair[i] = -1;
   for (int j = 0; j < n; j++) t[j].paired = -1;
-  int paired = 0;
+  int paired = 0, moved = !no_album && renumbered(in, count, t, n);
   for (int pass = 0; pass < 4; pass++) {
     if (no_album && (pass == 0 || pass == 2)) continue; /* no release or track numbers */
     for (int i = 0; i < count; i++) {
       if (pair[i] >= 0) continue;
       const mc_db_track *r = in[i].row;
       for (int j = 0; j < n; j++) {
-        if (t[j].paired >= 0 || length_differs(&in[i], &t[j])) continue;
+        if (t[j].own || t[j].paired >= 0 || length_differs(&in[i], &t[j]) || other_track_of_release(r, &t[j]))
+          continue;
         int match = 0;
         switch (pass) {
           case 0: match = same_id(r->mb_releasetrackid, t[j].mb_releasetrackid); break;
           case 1: match = same_id(r->mb_trackid, t[j].mb_trackid); break;
           case 2:
-            match = r->track_no && r->track_no == t[j].number &&
-                    (r->disc_no ? r->disc_no : 1) == (t[j].disc ? t[j].disc : 1) &&
-                    same_ci(r->title, t[j].title);
+            match = r->track_no && same_place(r, &t[j]) && same_ci(r->title, t[j].title);
             break;
-          default: match = same_ci(r->title, t[j].title); break;
+          default:
+            match = same_ci(r->title, t[j].title) &&
+                    (no_album || !r->track_no || !t[j].number || same_place(r, &t[j]) ||
+                     (moved && moved_track(in, count, i, t, n) == j));
+            break;
         }
         if (match) {
           pair[i] = j;
@@ -293,7 +349,7 @@ static int find_artist(sqlite3 *db, const mc_db_artist *a, char uid[MC_UID_STRLE
  * album's tracks are in *tracks, pair[] says which incoming file is which, and *found_by_id
  * whether the album has the release's MusicBrainz release or release group id. */
 static mc_status find_release(mc_library *lib, const mc_db_album *album, const mc_dupe_in *in,
-                              int count, char album_uid[MC_UID_STRLEN], lib_track **tracks,
+                              int count, const own_files *own, char album_uid[MC_UID_STRLEN], lib_track **tracks,
                               int *ntracks,
                               int *pair, int *found_by_id) {
   sqlite3 *db = mc_library_db(lib);
@@ -315,7 +371,7 @@ static mc_status find_release(mc_library *lib, const mc_db_album *album, const m
     if (find_artist(db, who, artist)) {
       lib_track *t;
       int n;
-      mc_status st = read_album(lib, NULL, artist, &t, &n);
+      mc_status st = read_album(lib, NULL, artist, own, &t, &n);
       if (st != MC_OK) return st;
       if (pair_tracks(in, count, t, n, 1, pair) > 0) {
         *tracks = t;
@@ -356,11 +412,14 @@ static mc_status find_release(mc_library *lib, const mc_db_album *album, const m
   for (int c = 0; c < ncand; c++) {
     lib_track *t;
     int n;
-    mc_status st = read_album(lib, cands[c], NULL, &t, &n);
+    mc_status st = read_album(lib, cands[c], NULL, own, &t, &n);
     if (st != MC_OK) return st;
     int paired = pair_tracks(in, count, t, n, 0, pair);
-    /* An album by name needs at least half of the incoming tracks in its track list. */
-    int ok = by_id[c] || 2 * paired >= count;
+    /* An album by name needs at least half of the incoming tracks in its track list. One
+     * holding nothing but the item's own files is only where they were filed before. */
+    int others = own->count == 0;
+    for (int j = 0; j < n; j++) others |= !t[j].own;
+    int ok = others && (by_id[c] || 2 * paired >= count);
     if (ok) {
       memcpy(album_uid, cands[c], MC_UID_STRLEN);
       *tracks = t;
@@ -379,11 +438,18 @@ static mc_status find_release(mc_library *lib, const mc_db_album *album, const m
  * sha256, else, for a file of the same size, hashed now). */
 static int same_bytes_in_library(mc_library *lib, const mc_dupe_in *in, const char *sha) {
   if (!sha[0]) return 0;
-  sqlite3_stmt *stmt = prepare(mc_library_db(lib), "SELECT 1 FROM files"
+  sqlite3_stmt *stmt = prepare(mc_library_db(lib), "SELECT path FROM files"
                                                    " WHERE source_sha256 = ?1 OR sha256 = ?1");
   if (!stmt) return 0;
   sqlite3_bind_text(stmt, 1, sha, -1, SQLITE_STATIC);
-  int same = sqlite3_step(stmt) == SQLITE_ROW;
+  int same = 0;
+  while (!same && sqlite3_step(stmt) == SQLITE_ROW) {
+    /* A row whose file was deleted outside the app has nothing left to keep. */
+    const char *rel = (const char *)sqlite3_column_text(stmt, 0);
+    char *abs = rel ? mc_library_abspath(lib, rel) : NULL;
+    same = abs && mc_file_exists(abs);
+    free(abs);
+  }
   sqlite3_finalize(stmt);
   if (same || in->size <= 0) return same;
 
@@ -572,17 +638,24 @@ void mc_dupes_join_album(const mc_dupe_plan *plan, mc_db_track *row, mc_tags *ta
   tags->mb_albumartistids = a->mb_albumartistids;
   tags->mb_albumid = a->mb_albumid;
   tags->mb_releasegroupid = a->mb_releasegroupid;
-  tags->mb_releasetrackid = "";
+  /* Another release's track; the same release's keeps its own. */
+  int same = same_id(row->mb_albumid, a->mb_albumid);
+  if (!same) tags->mb_releasetrackid = "";
   tags->year = a->year;
   tags->original_year = a->original_year;
   tags->disc_total = a->disc_total;
   row->mb_albumid = a->mb_albumid[0] ? a->mb_albumid : NULL;
-  row->mb_releasetrackid = NULL;
+  if (!same) row->mb_releasetrackid = NULL;
   row->year = a->year;
 }
 
 mc_status mc_dupes_plan(mc_library *lib, const mc_db_album *album, const mc_dupe_in *in,
                         int count, mc_dupe_plan *out) {
+  return mc_dupes_plan_item(lib, album, in, count, NULL, 0, 1, out);
+}
+
+mc_status mc_dupes_plan_item(mc_library *lib, const mc_db_album *album, const mc_dupe_in *in, int count,
+                             const char *const *own_rel, int own_count, int matched, mc_dupe_plan *out) {
   if (!out) return MC_ERR_INVALID_ARG;
   memset(out, 0, sizeof *out);
   if (!lib || !album || count <= 0 || !in) return MC_ERR_INVALID_ARG;
@@ -597,7 +670,8 @@ mc_status mc_dupes_plan(mc_library *lib, const mc_db_album *album, const mc_dupe
 
   lib_track *t = NULL;
   int n = 0, by_id = 0;
-  mc_status st = find_release(lib, album, in, count, out->album_uid, &t, &n, pair, &by_id);
+  own_files own = {own_rel, own_count};
+  mc_status st = find_release(lib, album, in, count, &own, out->album_uid, &t, &n, pair, &by_id);
   if (st != MC_OK) {
     free(pair);
     mc_dupe_plan_free(out);
@@ -608,7 +682,7 @@ mc_status mc_dupes_plan(mc_library *lib, const mc_db_album *album, const mc_dupe
    * album aren't a release: only the paired ones count. */
   int held = 0, covered = 0, better = 0, worse = 0;
   for (int j = 0; j < n; j++) {
-    if (!t[j].has_file || (album->no_album && t[j].paired < 0)) continue;
+    if (!t[j].has_file || t[j].own || (album->no_album && t[j].paired < 0)) continue;
     held++;
     if (t[j].paired < 0) continue;
     covered++;
@@ -617,8 +691,9 @@ mc_status mc_dupes_plan(mc_library *lib, const mc_db_album *album, const mc_dupe
     worse += c < 0;
   }
   int swap = held > 0 && covered == held && worse == 0 && 2 * better > covered;
-  /* The whole release, if every track of the album is paired. */
-  out->whole = swap && by_id;
+  /* The whole release, if every track of the album is paired. As-is there's no match to win,
+   * so the library's tags do. */
+  out->whole = swap && by_id && matched && !own_count;
   for (int j = 0; j < n; j++)
     if (t[j].paired < 0) out->whole = 0;
 
@@ -663,7 +738,7 @@ mc_status mc_dupes_plan(mc_library *lib, const mc_db_album *album, const mc_dupe
     else if (ts == MC_ERR_NOMEM) st = ts;
   }
 
-  int joining = 0;
+  int joining = own_count > 0; /* the item's own files go with the rest */
   for (int i = 0; i < count; i++) joining |= out->d[i].action == MC_DUPE_IMPORT;
   if (st == MC_OK && joining && out->album_uid[0] && !out->whole && !album->no_album && n > 0) {
     mc_status ts = mc_dupes_library_tags(lib, t[0].uid, &out->album_tags);

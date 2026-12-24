@@ -59,6 +59,57 @@ static void credit_of(mc_library *lib, const char *table, const char *key, const
   query_text(lib, sql, out, cap);
 }
 
+/* Two albums of one title by one artist, by their years; and a file that changed has no known
+ * hash any more. */
+static void test_years_and_hash(const char *scratch) {
+  char path[1024], db_file[1100];
+  snprintf(path, sizeof path, "%s/test_import_db_years.d", scratch);
+  snprintf(db_file, sizeof db_file, "%s/" MC_LIBRARY_DB_NAME, path);
+  remove_db(db_file);
+  mc_library *lib = NULL;
+  CHECK(mc_library_open(path, &lib) == MC_OK);
+  if (!lib) return;
+  mc_db_album blue = {0}, green = {0}, none = {0};
+  blue.title = green.title = none.title = "Weezer";
+  blue.artist.name = green.artist.name = none.artist.name = "Weezer";
+  blue.year = 1994;
+  green.year = 2001;
+  mc_db_track a = track("w/1.flac", "My Name Is Jonas", 1), b = track("w/2.flac", "Don't Let Go", 1),
+              c = track("w/3.flac", "Photograph", 2), d = track("w/4.flac", "No One Else", 2),
+              e = track("w/5.flac", "Say It Ain't So", 7);
+  CHECK(mc_import_db_write(lib, &blue, &a, 1) == MC_OK);
+  CHECK(mc_import_db_write(lib, &green, &b, 1) == MC_OK);
+  CHECK(query_int(lib, "SELECT count(*) FROM albums") == 2);
+  CHECK(mc_import_db_write(lib, &green, &c, 1) == MC_OK);
+  CHECK(query_int(lib, "SELECT count(*) FROM albums") == 2);
+  CHECK(query_int(lib, "SELECT count(*) FROM tracks t JOIN albums al ON al.uid = t.album_uid WHERE al.year = 2001") == 2);
+  /* A cover chosen for one isn't the other's. */
+  CHECK(sqlite3_exec(mc_library_db(lib), "UPDATE albums SET art_chosen = 'blue' WHERE year = 1994", NULL, NULL,
+                     NULL) == SQLITE_OK);
+  char uid[MC_UID_STRLEN], hash[65];
+  CHECK(mc_import_db_chosen_art(lib, &blue, uid, hash) == 1);
+  CHECK(mc_import_db_chosen_art(lib, &green, uid, hash) == 0);
+  /* A reissue's year with the original's is the original album; so is one with no year. */
+  blue.year = 2016;
+  blue.original_year = 1994;
+  CHECK(mc_import_db_write(lib, &blue, &d, 1) == MC_OK);
+  CHECK(mc_import_db_write(lib, &none, &e, 1) == MC_OK);
+  CHECK(query_int(lib, "SELECT count(*) FROM albums") == 2);
+
+  a.size_bytes = 1000;
+  a.mtime_ms = 5000;
+  none.title = "Other";
+  CHECK(mc_import_db_write(lib, &none, &a, 1) == MC_OK);
+  CHECK(sqlite3_exec(mc_library_db(lib), "UPDATE files SET sha256 = 'x' WHERE path = 'w/1.flac'", NULL, NULL,
+                     NULL) == SQLITE_OK);
+  CHECK(mc_import_db_write(lib, &none, &a, 1) == MC_OK);
+  CHECK(query_int(lib, "SELECT count(*) FROM files WHERE sha256 = 'x'") == 1); /* as it was */
+  a.mtime_ms = 6000;
+  CHECK(mc_import_db_write(lib, &none, &a, 1) == MC_OK);
+  CHECK(query_int(lib, "SELECT count(*) FROM files WHERE sha256 = 'x'") == 0); /* tagged again */
+  mc_library_close(lib);
+}
+
 /* Multi-artist credits: the album's and each track's artists, the shown credit, rows past a
  * shorter credit deleted, and credits replaced in place. */
 static void test_credits(const char *scratch) {
@@ -458,6 +509,7 @@ int main(int argc, char **argv) {
 
   mc_library_close(lib);
   test_credits(argc > 1 ? argv[1] : ".");
+  test_years_and_hash(argc > 1 ? argv[1] : ".");
   test_flags(argc > 1 ? argv[1] : ".");
   return TEST_RESULT();
 }

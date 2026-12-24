@@ -250,6 +250,13 @@ static mc_status write_credit(sqlite3 *db, const char *table, const char *owner,
   return step_done(stmt);
 }
 
+/* An album found by name must be of the same year where both have one: an artist can have two
+ * albums of one title (Weezer's). The years are a release's and its original's, and one in
+ * common will do. */
+#define SAME_YEAR(year, original)                                                            \
+  "(coalesce(year, original_year) IS NULL OR coalesce(" year ", " original ") IS NULL"      \
+  " OR coalesce(year IN (" year ", " original "), 0) OR coalesce(original_year IN (" year ", " original "), 0))"
+
 static mc_status upsert_album(sqlite3 *db, const mc_db_album *al, const char *artist_uid,
                               char uid[MC_UID_STRLEN]) {
   if (al->existing_uid) {
@@ -276,11 +283,14 @@ static mc_status upsert_album(sqlite3 *db, const mc_db_album *al, const char *ar
   if (!found) {
     if (!(stmt = prepare(db, "SELECT uid FROM albums WHERE artist_uid = ?1"
                              " AND title = ?2 COLLATE NOCASE AND (mb_albumid IS NULL OR ?3 IS NULL)"
-                             " LIMIT 1")))
+                             " AND " SAME_YEAR("?4", "?5")
+                             " ORDER BY year IS ?4 DESC LIMIT 1")))
       return MC_ERR_DB;
     sqlite3_bind_text(stmt, 1, artist_uid, -1, SQLITE_STATIC);
     bind_text(stmt, 2, title);
     bind_text(stmt, 3, al->mb_albumid);
+    bind_int(stmt, 4, al->year);
+    bind_int(stmt, 5, al->original_year);
     found = select_uid(stmt, uid);
   }
 
@@ -463,8 +473,11 @@ static mc_status upsert_track(sqlite3 *db, const mc_db_track *t, const char *alb
   sqlite3_bind_text(stmt, 2, file_uid, -1, SQLITE_STATIC);
   if ((st = step_done(stmt)) != MC_OK) return st;
 
+  /* A file that changed (it was tagged again, say) has another hash, which sync or a deep
+   * check records. */
   stmt = prepare(db, found
-                       ? "UPDATE files SET format = ?3, bitrate_kbps = ?4, size_bytes = ?5,"
+                       ? "UPDATE files SET sha256 = CASE WHEN size_bytes IS ?5 AND mtime_ms IS ?6"
+                         " THEN sha256 END, format = ?3, bitrate_kbps = ?4, size_bytes = ?5,"
                          " mtime_ms = ?6, path = ?7, source_sha256 = coalesce(?8, source_sha256)"
                          " WHERE uid = ?1"
                        : "INSERT INTO files (uid, track_uid, format, bitrate_kbps, size_bytes,"
@@ -518,15 +531,18 @@ int mc_import_db_chosen_art(mc_library *lib, const mc_db_album *al, char uid[MC_
             "SELECT uid, art_chosen FROM albums WHERE art_chosen IS NOT NULL AND (uid = ?1"
             " OR (?1 IS NULL AND mb_albumid = ?2)"
             " OR (?1 IS NULL AND title = ?3 COLLATE NOCASE AND (mb_albumid IS NULL OR ?2 IS NULL)"
+            "     AND " SAME_YEAR("?6", "?7")
             "     AND artist_uid IN (SELECT uid FROM artists WHERE mb_artistid = ?5"
             "       OR (name = ?4 COLLATE NOCASE AND (mb_artistid IS NULL OR ?5 IS NULL)))))"
-            " ORDER BY mb_albumid = ?2 DESC LIMIT 1");
+            " ORDER BY mb_albumid = ?2 DESC, year IS ?6 DESC LIMIT 1");
   if (!stmt) return 0;
   bind_text(stmt, 1, al->existing_uid);
   bind_text(stmt, 2, al->mb_albumid);
   bind_text(stmt, 3, al->title && *al->title ? al->title : "Unknown Album");
   bind_text(stmt, 4, artist->name && *artist->name ? artist->name : "Unknown Artist");
   bind_text(stmt, 5, artist->mb_artistid);
+  bind_int(stmt, 6, al->year);
+  bind_int(stmt, 7, al->original_year);
   int found = 0;
   if (sqlite3_step(stmt) == SQLITE_ROW) {
     const char *u = (const char *)sqlite3_column_text(stmt, 0);

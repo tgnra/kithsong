@@ -102,8 +102,9 @@ mc_status mc_musicbrainz_reachable(int timeout_ms);
  * 75% mc_import_search_wider() runs it on request. A network error ends it early and leaves
  * searched_wider 0.
  *
- * Duplicates. Before an accepted item is written, it is compared with the library (only
- * files from outside the library folder; files inside it are being re-filed, not added):
+ * Duplicates. Before an accepted item is written, it is compared with the library (only its
+ * files from outside the library folder; those inside it, as an item's are once imported, are
+ * being re-filed, not added, and the library's tracks of them aren't compared with):
  *
  *   - The same release already in the library: an album with the same MusicBrainz release
  *     id, else the same release group id, else the same album artist and title (ignoring
@@ -111,10 +112,13 @@ mc_status mc_musicbrainz_reachable(int timeout_ms);
  *     album: the artist's tracks with no album, holding the same recording (or, without
  *     ids, the same title).
  *     Incoming tracks are paired with the album's tracks by release track id, recording id,
- *     disc and track number with the same title, then title alone; but never with a track
+ *     disc and track number with the same title, then title alone, that only if one of them
+ *     has no number, or the incoming release is the album numbered otherwise (two titles or
+ *     more, and most of its files, have another number there): a title can be on an album
+ *     twice ("Untitled"). Never two different release tracks of one release, nor a track
  *     whose length is more than 10 seconds (or 5%, if more) off the MusicBrainz length of
- *     the track the incoming file matched, when both are known: that's another version,
- *     such as a single's extended mix, and is kept apart.
+ *     the track the incoming file matched, or without one the file's own, when both are
+ *     known: that's another version, such as a single's extended mix, and is kept apart.
  *   - Quality of one file, best first:
  *       1. lossless beats lossy (lossy: MP3 and Opus; FLAC, WAV and AIFF are lossless);
  *       2. between lossless files: more bits per sample, then a higher sample rate;
@@ -144,12 +148,12 @@ mc_status mc_musicbrainz_reachable(int timeout_ms);
  *   - Otherwise the tracks already in the library are skipped: no "(2)" copies.
  *   - Tracks of the release the library lacks are added to the existing album either way.
  *     Short of a whole release, a matched one takes the album's title, album artist, year
- *     and ids rather than its match's, which can be another release of the group, and has
- *     no release track id, as its own is that release's.
+ *     and ids rather than its match's, which can be another release of the group, and then
+ *     has no release track id, as its own is that release's.
  *   - The same file again: every file new to the library records the SHA-256 of its bytes
  *     as they were before the import tagged its copy (files.source_sha256). A file whose
  *     bytes hash to a recorded source hash, or to the SHA-256 of a file in the library, is
- *     skipped as already there. Older rows have no source hash and match by current bytes.
+ *     skipped as already there, if that file still is. Older rows have no source hash and match by current bytes.
  *
  * mc_import_item.outcome says what happened.
  *

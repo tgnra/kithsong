@@ -10,6 +10,7 @@
 #include "kithcore/kithcore.h"
 #include "kithcore/tagger.h"
 #include "library/library_internal.h"
+#include "tagger/musicbrainz.h"
 #include "test.h"
 #include "util/platform.h"
 
@@ -105,6 +106,183 @@ static mc_import_item *import(mc_library *lib, const char *dir) {
   return it;
 }
 
+/* A tagged track of ms milliseconds of noise, unlike any other. */
+static int write_noise(const char *path, int bits, int ms, const char *artist, const char *album,
+                       const char *title, int track) {
+  static uint32_t noise = 1;
+  char dir[1400];
+  snprintf(dir, sizeof dir, "%s", path);
+  *strrchr(dir, '/') = '\0';
+  if (mc_mkdirs(dir) != MC_OK || !write_track(path, bits, "-", "-", 1)) return 0;
+  uint32_t data_len = (uint32_t)(8 * ms * bits / 8);
+  unsigned char hdr[44] = "RIFF....WAVEfmt ";
+  put_u32(hdr + 4, 36 + data_len);
+  put_u32(hdr + 16, 16);
+  hdr[20] = 1;
+  hdr[22] = 1;
+  put_u32(hdr + 24, 8000);
+  put_u32(hdr + 28, 8000 * (uint32_t)bits / 8);
+  hdr[32] = (unsigned char)(bits / 8);
+  hdr[34] = (unsigned char)bits;
+  memcpy(hdr + 36, "data", 4);
+  put_u32(hdr + 40, data_len);
+  FILE *f = mc_fopen(path, "wb");
+  if (!f) return 0;
+  int ok = fwrite(hdr, sizeof hdr, 1, f) == 1;
+  for (uint32_t i = 0; ok && i < data_len; i++) {
+    noise = noise * 1103515245u + 12345u;
+    ok = fputc((int)(noise >> 16 & 255), f) != EOF;
+  }
+  if (fclose(f) != 0 || !ok) return 0;
+  mc_tags tags = {0};
+  tags.artist = (char *)artist;
+  tags.album = (char *)album;
+  tags.title = (char *)title;
+  tags.track = track;
+  return mc_tags_write(path, &tags) == MC_OK;
+}
+
+#define REL_ID "11111111-2222-3333-4444-555555555555"
+
+static mc_status fake_search(const char *artist, const char *album, int track_count,
+                             char (*ids)[MC_UID_STRLEN], int max, int *n) {
+  (void)artist, (void)album, (void)track_count, (void)max;
+  memcpy(ids[0], REL_ID, MC_UID_STRLEN);
+  *n = 1;
+  return MC_OK;
+}
+
+/* A release of one track, a minute long. */
+static mc_status fake_lookup(const char *id, mb_release *out) {
+  memset(out, 0, sizeof *out);
+  if (strcmp(id, REL_ID)) return MC_ERR_NOT_FOUND;
+  out->id = mc_strdup(REL_ID);
+  out->title = mc_strdup("Mixes");
+  out->artist = mc_strdup("Band");
+  out->primary_artist = mc_strdup("Band");
+  out->disc_total = 1;
+  if (!(out->tracks = calloc(2, sizeof *out->tracks))) return MC_ERR_NOMEM;
+  out->track_count = 2;
+  for (int i = 0; i < 2; i++) {
+    mb_track *t = &out->tracks[i];
+    t->id = mc_strdup(i ? "31111112-2222-3333-4444-555555555555" : "31111111-2222-3333-4444-555555555555");
+    t->recording_id = mc_strdup(i ? "41111112-2222-3333-4444-555555555555" : "41111111-2222-3333-4444-555555555555");
+    t->title = mc_strdup(i ? "Other" : "Mix");
+    t->artist = mc_strdup("Band");
+    t->disc = 1;
+    t->number = i + 1;
+    t->length_ms = 60000;
+  }
+  return MC_OK;
+}
+
+static const mb_fake k_fake = {fake_search, fake_lookup, NULL, NULL, NULL};
+
+static int wait_state(mc_import *imp, mc_import_state state) {
+  uint64_t deadline = mc_mono_ms() + 20000;
+  while (mc_mono_ms() < deadline) {
+    mc_import_item *it = NULL;
+    int ok = mc_import_item_get(imp, 0, &it) == MC_OK && it->state == state;
+    mc_import_item_free(it);
+    if (ok) return 1;
+    mc_sleep_ms(20);
+  }
+  return 0;
+}
+
+static int query_int(mc_library *lib, const char *sql);
+
+/* What must be kept apart, or found again, by its tags alone and by a match. */
+static void test_apart(const char *root) {
+  char libdir[1100], path[1400], dir[1200];
+  snprintf(libdir, sizeof libdir, "%s/lib2", root);
+  CHECK(mc_mkdirs(libdir) == MC_OK);
+  mc_library *lib = NULL;
+  CHECK(mc_library_open(libdir, &lib) == MC_OK);
+  if (!lib) return;
+#define TRACK(name, ...) \
+  CHECK(snprintf(path, sizeof path, "%s/%s", root, name) > 0 && write_noise(path, __VA_ARGS__))
+#define FOLDER(name) (snprintf(dir, sizeof dir, "%s/%s", root, name), dir)
+
+  /* Two demos of one artist, the second longer and in better quality. */
+  TRACK("d1/x.wav", 16, 1000, "Me", NULL, "Demo", 0);
+  TRACK("d2/x.wav", 24, 30000, "Me", NULL, "Demo", 0);
+  mc_import_item_free(import(lib, FOLDER("d1")));
+  mc_import_item *it = import(lib, FOLDER("d2"));
+  CHECK(it && it->state == MC_IMPORT_DONE && it->replaced_files == 0);
+  mc_import_item_free(it);
+  CHECK(query_int(lib, "SELECT count(*) FROM tracks WHERE title = 'Demo'") == 2);
+
+  /* A compilation with no album artist; an album with one guest. */
+  TRACK("va/1.wav", 16, 100, "ABBA", "Hits", "Waterloo", 1);
+  TRACK("va/2.wav", 16, 100, "Queen", "Hits", "Bicycle", 2);
+  TRACK("va/3.wav", 16, 100, "Toto", "Hits", "Africa", 3);
+  mc_import_item_free(import(lib, FOLDER("va")));
+  CHECK(query_int(lib, "SELECT count(*) FROM albums al JOIN artists ar ON ar.uid = al.artist_uid"
+                       " WHERE al.title = 'Hits' AND ar.name = 'Various Artists'") == 1);
+  CHECK(query_int(lib, "SELECT count(*) FROM files WHERE path LIKE 'Various Artists/Hits/%'") == 3);
+  TRACK("guest/1.wav", 16, 100, "Solo feat. Guest", "Guests", "One", 1);
+  TRACK("guest/2.wav", 16, 100, "Solo", "Guests", "Two", 2);
+  TRACK("guest/3.wav", 16, 100, "Solo", "Guests", "Three", 3);
+  mc_import_item_free(import(lib, FOLDER("guest")));
+  CHECK(query_int(lib, "SELECT count(*) FROM albums al JOIN artists ar ON ar.uid = al.artist_uid"
+                       " JOIN album_artists aa ON aa.album_uid = al.uid"
+                       " WHERE al.title = 'Guests' AND ar.name = 'Solo'") == 1);
+  /* Every track with another guest. */
+  TRACK("all/1.wav", 16, 100, "Host feat. A", "All Guests", "One", 1);
+  TRACK("all/2.wav", 16, 100, "Host feat. B", "All Guests", "Two", 2);
+  mc_import_item_free(import(lib, FOLDER("all")));
+  CHECK(query_int(lib, "SELECT count(*) FROM albums al JOIN artists ar ON ar.uid = al.artist_uid"
+                       " WHERE al.title = 'All Guests' AND ar.name = 'Host'") == 1);
+
+  /* The missing track of an album added, then the item accepted again: the others are still
+   * in the library, and aren't copied beside themselves. */
+  TRACK("l1/1.wav", 16, 100, "Band", "LL", "A", 1);
+  TRACK("l1/2.wav", 16, 100, "Band", "LL", "B", 2);
+  TRACK("l2/1.wav", 16, 100, "Band", "LL", "A", 1);
+  TRACK("l2/2.wav", 16, 100, "Band", "LL", "B", 2);
+  TRACK("l2/3.wav", 16, 100, "Band", "LL", "C", 3);
+  mc_import_item_free(import(lib, FOLDER("l1")));
+  const char *paths[] = {FOLDER("l2")};
+  mc_import_options as_is = {.skip_tagging = 1}, tagged = {0};
+  mc_import *imp = NULL;
+  int before = query_int(lib, "SELECT count(*) FROM tracks");
+  CHECK(mc_import_start(lib, paths, 1, &as_is, NULL, NULL, &imp) == MC_OK);
+  if (imp) {
+    CHECK(wait_state(imp, MC_IMPORT_DONE));
+    CHECK(query_int(lib, "SELECT count(*) FROM tracks") == before + 1);
+    CHECK(mc_import_accept_as_is(imp, 0) == MC_OK);
+    mc_sleep_ms(300);
+    CHECK(wait_state(imp, MC_IMPORT_DONE));
+    CHECK(query_int(lib, "SELECT count(*) FROM tracks") == before + 1);
+    CHECK(query_int(lib, "SELECT count(*) FROM albums WHERE title = 'LL'") == 1);
+    CHECK(mc_import_item_get(imp, 0, &it) == MC_OK && it->outcome == MC_IMPORT_OUTCOME_ADDED &&
+          it->duplicate_files == 2);
+    mc_import_item_free(it);
+    mc_import_free(imp);
+  }
+
+  /* Two files of other lengths than the track both matched: the second goes beside the
+   * first, not over it. */
+  mb_set_fake(&k_fake);
+  TRACK("m1/1.wav", 16, 1000, "Band", "Mixes", "Mix", 1);
+  TRACK("m2/1.wav", 16, 2000, "Band", "Mixes", "Mix", 1);
+  for (int k = 0; k < 2; k++) {
+    paths[0] = FOLDER(k ? "m2" : "m1");
+    imp = NULL;
+    CHECK(mc_import_start(lib, paths, 1, &tagged, NULL, NULL, &imp) == MC_OK);
+    if (!imp) continue;
+    CHECK(wait_state(imp, MC_IMPORT_REVIEW));
+    CHECK(mc_import_accept(imp, 0, 0) == MC_OK);
+    CHECK(wait_state(imp, MC_IMPORT_DONE));
+    mc_import_free(imp);
+  }
+  mb_set_fake(NULL);
+  CHECK(query_int(lib, "SELECT count(DISTINCT duration_ms) FROM tracks WHERE title = 'Mix'") == 2);
+  CHECK(query_int(lib, "SELECT count(*) FROM albums WHERE title = 'Mixes'") == 1);
+  mc_library_close(lib);
+}
+
 static int query_int(mc_library *lib, const char *sql) {
   sqlite3_stmt *stmt;
   int n = -1;
@@ -185,6 +363,7 @@ int main(int argc, char **argv) {
   CHECK(query_int(lib, "SELECT count(*) FROM tracks") == 2);
 
   mc_library_close(lib);
+  test_apart(root);
   remove_tree(root);
   mc_shutdown();
   return TEST_RESULT();
