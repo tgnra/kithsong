@@ -236,6 +236,29 @@ int main(int argc, char **argv) {
     CHECK(rows[1].started_ms >= rows[0].started_ms);
   }
 
+  /* Another item, or another queue, started part-way through: a seek straight after the command
+   * doesn't carry the old play on. */
+  {
+    const char *paths[] = {longer, longer}, *uids[] = {T_LONG, T_OTHER};
+    mc_play_origin origin = {uids, MC_PLAY_CONTEXT_ALBUM, ALBUM};
+    CHECK(mc_player_set_queue(player, paths, 2, 0, &origin) == MC_OK);
+    wait_position(200);
+    CHECK(mc_player_next(player) == MC_OK);
+    CHECK(mc_player_seek_ms(player, 1000) == MC_OK);
+    wait_position(1200);
+    CHECK(take(rows, 1) == 1);
+    CHECK(same(rows[0].track_uid, T_LONG) && rows[0].end == MC_PLAY_END_SKIPPED);
+    CHECK(rows[0].listened_ms < 1000);
+    CHECK(mc_player_set_queue(player, paths, 1, 0, &origin) == MC_OK);
+    CHECK(mc_player_seek_ms(player, 500) == MC_OK);
+    wait_position(600);
+    CHECK(take(rows, 1) == 1);
+    CHECK(same(rows[0].track_uid, T_OTHER) && rows[0].end == MC_PLAY_END_REPLACED);
+    CHECK(mc_player_stop(player) == MC_OK);
+    CHECK(take(rows, 1) == 1);
+    CHECK(same(rows[0].track_uid, T_LONG) && rows[0].end == MC_PLAY_END_STOPPED);
+  }
+
   /* Paused time isn't heard. */
   {
     const char *paths[] = {longer}, *uids[] = {T_LONG};

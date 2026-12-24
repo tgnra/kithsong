@@ -62,7 +62,14 @@ static void add_one(mc_dir_watch *w, const char *rel) {
     return;
   }
   for (int i = 0; i < w->count; i++)
-    if (w->dirs[i].wd == wd) return; /* already: inotify gives the same one again */
+    if (w->dirs[i].wd == wd) { /* already: inotify gives the same one again, also after a rename */
+      char *moved = strcmp(w->dirs[i].rel, rel) ? mc_strdup(rel) : NULL;
+      if (moved) {
+        free(w->dirs[i].rel);
+        w->dirs[i].rel = moved;
+      }
+      return;
+    }
   if (w->count == w->cap) {
     int cap = w->cap ? w->cap * 2 : 64;
     watched *more = realloc(w->dirs, (size_t)cap * sizeof *more);

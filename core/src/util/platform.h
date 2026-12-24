@@ -159,10 +159,11 @@ int mc_file_exists(const char *path);
 /* Whether path is a symbolic link, or on Windows a junction (mount point): one that may
  * lead elsewhere. */
 int mc_is_link(const char *path);
-/* Copies a file. Fails if dst exists, unless overwrite is set. */
+/* Copies a file. Fails if dst exists, unless overwrite is set: then it's replaced once the copy
+ * is complete, and a copy that fails leaves it as it was. */
 mc_status mc_copy_file(const char *src, const char *dst, int overwrite);
 /* The same, calling fn (which may be NULL) as it goes with the bytes copied so far. fn returning
- * non-zero stops the copy: dst is removed, and it returns MC_ERR_CANCELLED. */
+ * non-zero stops the copy: what was copied is removed, and it returns MC_ERR_CANCELLED. */
 typedef int (*mc_copy_fn)(void *user, int64_t bytes_done);
 mc_status mc_copy_file_watched(const char *src, const char *dst, int overwrite, mc_copy_fn fn,
                                void *user);

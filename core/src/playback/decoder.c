@@ -226,6 +226,10 @@ uint64_t mc_decoder_read(mc_decoder *d, float *out, uint64_t frames) {
   return 0;
 }
 
+int mc_decoder_failed(const mc_decoder *d) {
+  return d->file && ferror(d->file);
+}
+
 void mc_decoder_seek(mc_decoder *d, uint64_t frame) {
   if (d->length && frame > d->length) frame = d->length;
   if (d->fmt == FMT_FLAC) drflac_seek_to_pcm_frame(d->flac, frame);

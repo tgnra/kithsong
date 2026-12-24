@@ -259,6 +259,14 @@ static int sync_group(const char *from, const char *to) {
   return ok;
 }
 
+static int sync_exec(const char *config, const char *sql) {
+  mc_sync_db *sdb = NULL;
+  if (mc_sync_db_open(config, &sdb) != MC_OK) return 0;
+  int ok = sqlite3_exec(mc_sync_db_handle(sdb), sql, NULL, NULL, NULL) == SQLITE_OK;
+  mc_sync_db_close(sdb);
+  return ok;
+}
+
 static void remove_files(const char *dir, const char *const *names) {
   char path[1100];
   for (; *names; names++) {
@@ -596,6 +604,17 @@ int main(int argc, char **argv) {
   CHECK(mc_scrobbler_auth_finish(sc) == MC_ERR_NET);
   set(&approved, 0);
   CHECK(sign_in(sc)); /* a new one starts afresh */
+
+  /* A play that's sent but can't be taken off the queue (a full disk) waits for the next try,
+   * rather than being sent over and over. */
+  CHECK(sync_exec(config, "CREATE TRIGGER stuck BEFORE DELETE ON scrobble_queue"
+                          " BEGIN SELECT RAISE(FAIL, 'stuck'); END"));
+  sent = get(&scrobbled);
+  CHECK(mc_scrobbler_scrobble(sc, T_OK, now) == MC_OK);
+  CHECK(wait_status(sc, 1, MC_ERR_DB, 2000));
+  mc_sleep_ms(200);
+  CHECK(get(&scrobbled) == sent + 1);
+  CHECK(sync_exec(config, "DROP TRIGGER stuck"));
 
   /* Back to Last.fm, which signs out, and its key is the build's again. */
   CHECK(mc_scrobbler_set_service(sc, NULL, NULL, NULL, NULL) == MC_OK);

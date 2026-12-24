@@ -343,8 +343,11 @@ static mc_status submit(sqlite3 *db, const mc_lastfm_service *svc, int *batch, i
   }
 
   int kept = 0;
+  mc_status del_st = MC_OK;
   sqlite3_stmt *del = NULL;
-  if (n && !again && sqlite3_prepare_v2(db, "DELETE FROM scrobble_queue WHERE seq = ?1", -1, &del, NULL) == SQLITE_OK) {
+  if (n && !again && sqlite3_prepare_v2(db, "DELETE FROM scrobble_queue WHERE seq = ?1", -1, &del, NULL) != SQLITE_OK) {
+    del_st = MC_ERR_DB;
+  } else if (n && !again) {
     for (int i = 0; i < n; i++) {
       if (!done[i]) {
         kept++;
@@ -352,7 +355,7 @@ static mc_status submit(sqlite3 *db, const mc_lastfm_service *svc, int *batch, i
       }
       if (done[i] == 2) ++*ignored;
       sqlite3_bind_int64(del, 1, seqs[i]);
-      sqlite3_step(del);
+      if (sqlite3_step(del) != SQLITE_DONE) del_st = MC_ERR_DB;
       sqlite3_reset(del);
     }
   }
@@ -361,6 +364,7 @@ static mc_status submit(sqlite3 *db, const mc_lastfm_service *svc, int *batch, i
     for (int k = 0; k < 5; k++) free(strs[i][k]);
 
   if (st != MC_OK) return st;
+  if (del_st != MC_OK) return del_st; /* still queued: back off rather than send them over and over */
   if (kept) return MC_ERR_NET; /* over the daily limit: back off */
   *progress = n > 0;
   return MC_OK;

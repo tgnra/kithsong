@@ -1520,11 +1520,18 @@ mc_status mc_player_seek_ms(mc_player *p, int64_t position_ms) {
   snapshot(p, &st);
   if (st.index >= 0 && st.index < p->count) {
     uint32_t entry = current_entry(p);
+    /* Right after a command that hasn't been carried out yet (the next track, a new queue), the
+     * play going on is still the one before it: that ends as the command had it, and this only
+     * says where the new one starts. */
+    int pending = p->cmd != CMD_NONE && !p->cmd_seek;
+    mc_play_end end = p->cmd_end;
     post(p, CMD_START, current_pos(p), st.index, position_ms,
          st.state == MC_PLAYER_PAUSED ? MC_PLAYER_PAUSED : MC_PLAYER_PLAYING);
     p->cmd_entry = entry;
-    p->cmd_seek = position_ms > 0; /* back to the start is starting it again */
-    if (p->cmd_seek) p->cmd_end = MC_PLAY_END_STOPPED; /* only if the file has gone and it can't go on */
+    /* Back to the start is starting it again, and so is anywhere in it after a stop. */
+    p->cmd_seek = position_ms > 0 && !pending && st.state != MC_PLAYER_STOPPED;
+    if (pending) p->cmd_end = end;
+    else if (p->cmd_seek) p->cmd_end = MC_PLAY_END_STOPPED; /* only if the file has gone and it can't go on */
   }
   mc_mutex_unlock(&p->lock);
   return MC_OK;

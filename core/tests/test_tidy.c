@@ -13,6 +13,7 @@
 #include "library/folder_gate.h"
 #include "library/library_internal.h"
 #include "library/tidy_internal.h"
+#include "util/dir_watch.h"
 #include "util/platform.h"
 #include "test.h"
 
@@ -443,6 +444,74 @@ static void test_service_burst(void) {
   mc_library_close(lib);
 }
 
+/* A folder renamed in the library is watched on as what it's called now, so what's put in a
+ * folder made in it later is seen. (Where folders can't be watched there's nothing to test.) */
+static void test_watch_renamed(void) {
+  char dir[1200];
+  new_case(dir, sizeof dir);
+  char *before = in(dir, "Before"), *after = in(dir, "After"), *inner = in(dir, "After/Inner");
+  CHECK(mc_mkdirs(before) == MC_OK);
+  mc_dir_watch *w = mc_dir_watch_start(dir, NULL, NULL);
+  if (w) {
+    CHECK(mc_rename(before, after, 0) == MC_OK);
+    CHECK(mc_dir_watch_wait(w, 5000) == 1);
+    while (mc_dir_watch_wait(w, 100)) {}
+    CHECK(mc_mkdirs(inner) == MC_OK);
+    CHECK(mc_dir_watch_wait(w, 5000) == 1);
+    while (mc_dir_watch_wait(w, 100)) {}
+    put(dir, "After/Inner/new.txt");
+    CHECK(mc_dir_watch_wait(w, 5000) == 1);
+    mc_dir_watch_stop(w);
+  }
+  free(before);
+  free(after);
+  free(inner);
+}
+
+static int stop_copy(void *user, int64_t done) {
+  (void)user;
+  (void)done;
+  return 1;
+}
+
+static int file_is(const char *path, const char *want) {
+  char got[64] = "";
+  FILE *f = mc_fopen(path, "rb");
+  if (!f) return 0;
+  size_t n = fread(got, 1, sizeof got - 1, f);
+  fclose(f);
+  got[n] = '\0';
+  return !strcmp(got, want);
+}
+
+static void count_entry(void *user, const char *name, int is_dir) {
+  (void)name;
+  (void)is_dir;
+  ++*(int *)user;
+}
+
+/* Copying over a file replaces it, and a copy that fails or is cancelled leaves it alone. */
+static void test_copy_over(void) {
+  char dir[1200];
+  new_case(dir, sizeof dir);
+  char *src = in(dir, "src"), *dst = in(dir, "dst"), *folder = in(dir, "folder");
+  put_at(src, "new");
+  put_at(dst, "the old one");
+  CHECK(mc_mkdirs(folder) == MC_OK);
+  CHECK(mc_copy_file_watched(src, dst, 1, stop_copy, NULL) == MC_ERR_CANCELLED);
+  CHECK(file_is(dst, "the old one"));
+  CHECK(mc_copy_file(folder, dst, 1) == MC_ERR_IO); /* opens, but can't be read */
+  CHECK(file_is(dst, "the old one"));
+  CHECK(mc_copy_file(src, dst, 1) == MC_OK);
+  CHECK(file_is(dst, "new") && file_is(src, "new"));
+  int n = 0;
+  CHECK(mc_list_dir(dir, count_entry, &n) == MC_OK);
+  CHECK(n == 3); /* nothing left behind */
+  free(src);
+  free(dst);
+  free(folder);
+}
+
 int main(int argc, char **argv) {
   CHECK(mc_init() == MC_OK);
   mc_mutex_init(&g_offers.lock);
@@ -452,6 +521,8 @@ int main(int argc, char **argv) {
   test_import_skips_other_files();
   test_service();
   test_service_burst();
+  test_watch_renamed();
+  test_copy_over();
   mc_remove_tree(g_root);
   return TEST_RESULT();
 }

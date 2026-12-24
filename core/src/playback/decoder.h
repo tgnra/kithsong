@@ -24,6 +24,9 @@ uint64_t mc_decoder_length(const mc_decoder *d);
 
 /* Reads up to frames frames into out (frames × channels floats); fewer only at the end. */
 uint64_t mc_decoder_read(mc_decoder *d, float *out, uint64_t frames);
+/* Whether reading the file has failed (a bad disk, a drive or network share gone), which
+ * mc_decoder_read() alone can't tell from the end. */
+int mc_decoder_failed(const mc_decoder *d);
 void mc_decoder_seek(mc_decoder *d, uint64_t frame);
 
 #endif

@@ -391,6 +391,10 @@ mc_status mc_mkdirs(const char *path) {
     *p = c;
   }
   BOOL ok = CreateDirectoryW(w, NULL) || GetLastError() == ERROR_ALREADY_EXISTS;
+  if (!ok) { /* a drive's root is there, but says access denied */
+    DWORD attrs = GetFileAttributesW(w);
+    ok = attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY);
+  }
   free(w);
   return ok ? MC_OK : MC_ERR_IO;
 }
@@ -464,8 +468,7 @@ static DWORD CALLBACK copy_progress(LARGE_INTEGER total, LARGE_INTEGER done, LAR
   return w->fn(w->user, done.QuadPart) ? PROGRESS_CANCEL : PROGRESS_CONTINUE;
 }
 
-mc_status mc_copy_file_watched(const char *src, const char *dst, int overwrite, mc_copy_fn fn,
-                               void *user) {
+static mc_status copy_to(const char *src, const char *dst, int overwrite, mc_copy_fn fn, void *user) {
   wchar_t *ws = mc_win_path(src), *wd = mc_win_path(dst);
   copy_watch w = {fn, user};
   BOOL ok = ws && wd && CopyFileExW(ws, wd, fn ? copy_progress : NULL, &w, NULL,
@@ -474,10 +477,6 @@ mc_status mc_copy_file_watched(const char *src, const char *dst, int overwrite, 
   free(ws);
   free(wd);
   return ok ? MC_OK : err == ERROR_REQUEST_ABORTED ? MC_ERR_CANCELLED : MC_ERR_IO;
-}
-
-mc_status mc_copy_file(const char *src, const char *dst, int overwrite) {
-  return mc_copy_file_watched(src, dst, overwrite, NULL, NULL);
 }
 
 mc_status mc_rename(const char *src, const char *dst, int replace) {
@@ -814,8 +813,24 @@ void mc_mutex_unlock(mc_mutex *mutex) {
   pthread_mutex_unlock(&mutex->m);
 }
 
+/* The clock timed waits go by: one that setting the time doesn't move, where conditions can use
+ * it. With the wall clock, one set back an hour would make a wait of 40 ms an hour long. */
+#ifdef __linux__
+#define COND_CLOCK CLOCK_MONOTONIC
+#else
+#define COND_CLOCK CLOCK_REALTIME
+#endif
+
 void mc_cond_init(mc_cond *cond) {
+#ifdef __linux__
+  pthread_condattr_t attr;
+  pthread_condattr_init(&attr);
+  pthread_condattr_setclock(&attr, COND_CLOCK);
+  pthread_cond_init(&cond->c, &attr);
+  pthread_condattr_destroy(&attr);
+#else
   pthread_cond_init(&cond->c, NULL);
+#endif
 }
 
 void mc_cond_destroy(mc_cond *cond) {
@@ -828,7 +843,7 @@ void mc_cond_wait(mc_cond *cond, mc_mutex *mutex) {
 
 void mc_cond_wait_ms(mc_cond *cond, mc_mutex *mutex, uint32_t ms) {
   struct timespec ts;
-  clock_gettime(CLOCK_REALTIME, &ts);
+  clock_gettime(COND_CLOCK, &ts);
   ts.tv_sec += ms / 1000;
   ts.tv_nsec += (long)(ms % 1000) * 1000000L;
   if (ts.tv_nsec >= 1000000000L) {
@@ -1053,8 +1068,7 @@ int mc_is_link(const char *path) {
   return lstat(path, &st) == 0 && S_ISLNK(st.st_mode);
 }
 
-mc_status mc_copy_file_watched(const char *src, const char *dst, int overwrite, mc_copy_fn fn,
-                               void *user) {
+static mc_status copy_to(const char *src, const char *dst, int overwrite, mc_copy_fn fn, void *user) {
   int in = open(src, O_RDONLY | O_CLOEXEC);
   if (in < 0) return MC_ERR_IO;
   int out = open(dst, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | (overwrite ? 0 : O_EXCL), 0644);
@@ -1090,10 +1104,6 @@ mc_status mc_copy_file_watched(const char *src, const char *dst, int overwrite, 
   if (close(out) != 0 && st == MC_OK) st = MC_ERR_IO;
   if (st != MC_OK) unlink(dst);
   return st;
-}
-
-mc_status mc_copy_file(const char *src, const char *dst, int overwrite) {
-  return mc_copy_file_watched(src, dst, overwrite, NULL, NULL);
 }
 
 mc_status mc_rename(const char *src, const char *dst, int replace) {
@@ -1442,6 +1452,30 @@ mc_status mc_remove_tree(const char *path) {
   free(t.is_dir);
   if (mc_rmdir(path) != MC_OK && st == MC_OK) st = MC_ERR_IO;
   return st;
+}
+
+/* Over a file that's there, the copy is made beside it first, so a full disk, a read error or a
+ * cancel doesn't take the old one too. */
+mc_status mc_copy_file_watched(const char *src, const char *dst, int overwrite, mc_copy_fn fn,
+                               void *user) {
+  if (!overwrite || !mc_file_exists(dst)) return copy_to(src, dst, overwrite, fn, user);
+  size_t dir = strlen(dst);
+  while (dir && dst[dir - 1] != '/' && dst[dir - 1] != MC_PATH_SEP) dir--;
+  char *tmp = malloc(dir + 40);
+  if (!tmp) return MC_ERR_NOMEM;
+  memcpy(tmp, dst, dir);
+  snprintf(tmp + dir, 40, ".kithsong-copy-%016llx", (unsigned long long)mc_wall_ms());
+  mc_status st = copy_to(src, tmp, 0, fn, user);
+  if (st == MC_OK && mc_rename(tmp, dst, 1) != MC_OK) {
+    mc_remove(tmp);
+    st = copy_to(src, dst, 1, NULL, NULL); /* open in a way that stops the rename (Windows) */
+  }
+  free(tmp);
+  return st;
+}
+
+mc_status mc_copy_file(const char *src, const char *dst, int overwrite) {
+  return mc_copy_file_watched(src, dst, overwrite, NULL, NULL);
 }
 
 const char *mc_tree_test_fail = NULL;

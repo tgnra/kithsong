@@ -219,6 +219,7 @@ static mc_status encode(const char *src_path, const char *part_path, int kbps, c
     }
     if (ope_encoder_write_float(enc, pcm, (int)got) != OPE_OK) goto done;
   }
+  if (mc_decoder_failed(dec)) goto done; /* cut short: not a copy to keep */
   if (ope_encoder_drain(enc) != OPE_OK) goto done;
   ope_encoder_destroy(enc); /* closes the file, if drain didn't */
   enc = NULL;
