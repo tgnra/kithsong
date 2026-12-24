@@ -4,7 +4,7 @@
 > place you belong. From Old English *cȳþþ*, "native land, kinsfolk", the *kith* of
 > "kith and kin".
 
-Kithsong is a local-only music library that syncs content over the local network. It can auto-tag imported music from MusicBrainz and scrobble to Last.fm. The Windows version is Win32 with `w64devkit`. The Linux version is a Flatpak that uses GTK4 and `libadwaita`. The Android version uses Jetpack Compose. There are no versions for Apple platforms. If you'd like this, open an issue or contact me!
+Kithsong is a local-only music library that syncs content over the local network. It can auto-tag imported music from MusicBrainz and scrobble to Last.fm. The Windows version is Win32 with `llvm-mingw`. The Linux version is a Flatpak that uses GTK4 and `libadwaita`. The Android version uses Jetpack Compose. There are no versions for Apple platforms. If you'd like this, open an issue or contact me!
 
 ## Screenshots
 
