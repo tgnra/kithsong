@@ -723,9 +723,8 @@ static BOOL drop_hover(drag_kind kind, const POINT *pt, char uid[MC_UID_STRLEN])
   return i >= 0;
 }
 
-/* Queue on recent row i. */
-static void add_recent_to_queue(int i) {
-  const sb_row *r = &s.rows[i];
+/* Queue on recent row r. */
+static void add_recent_to_queue(const sb_row *r) {
   mc_recent_kind kind = (mc_recent_kind)r->flags;
   mc_up_next_kind what = kind == MC_RECENT_ALBUM      ? MC_UP_NEXT_ALBUM
                        : kind == MC_RECENT_ARTIST   ? MC_UP_NEXT_ARTIST
@@ -832,7 +831,10 @@ static LRESULT CALLBACK sidebar_proc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
       UINT flags = TPM_RETURNCMD | TPM_RIGHTBUTTON | (GetSystemMetrics(SM_MENUDROPALIGNMENT) ? TPM_RIGHTALIGN : 0);
       if (i >= 0 && i < s.nrows && s.rows[i].kind == ROW_RECENT && clickable(i)) {
         HMENU menu = CreatePopupMenu();
-        mc_recent_kind kind = (mc_recent_kind)s.rows[i].flags;
+        /* Copied: the menu runs messages, and sync can bring other recents meanwhile. */
+        sb_row clicked = s.rows[i];
+        clicked.text = wcs_dup(clicked.text, NULL);
+        mc_recent_kind kind = (mc_recent_kind)clicked.flags;
         AppendMenuW(menu, MF_STRING, 5, mc_wstr_mnemonic(MC_STR_ENQUEUE));
         AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
         if (kind == MC_RECENT_ALBUM || kind == MC_RECENT_ARTIST) {
@@ -844,15 +846,16 @@ static LRESULT CALLBACK sidebar_proc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
         int cmd = TrackPopupMenu(menu, flags, pt.x, pt.y, 0, wnd, NULL);
         DestroyMenu(menu);
         if (cmd == 1 || cmd == 3) {
-          memcpy(s.clicked_recent, s.rows[i].uid, sizeof s.clicked_recent);
-          s.clicked_kind = (mc_recent_kind)s.rows[i].flags;
+          memcpy(s.clicked_recent, clicked.uid, sizeof s.clicked_recent);
+          s.clicked_kind = kind;
         }
         if (cmd == 5) {
-          add_recent_to_queue(i);
+          add_recent_to_queue(&clicked);
         } else if (cmd)
           SendMessageW(GetParent(wnd), WM_COMMAND,
                        MAKEWPARAM(GetDlgCtrlID(wnd), cmd == 1 ? SBN_REMOVE_RECENT : cmd == 3 ? SBN_EDIT_RECENT : SBN_CLEAR_RECENTS),
                        (LPARAM)wnd);
+        free(clicked.text);
         return 0;
       }
       if (i < 0 || i >= s.nrows || s.rows[i].kind != ROW_NAV || !enabled(i) ||

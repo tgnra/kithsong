@@ -199,7 +199,15 @@ static DWORD WINAPI loader_main(void *arg) {
   for (;;) {
     EnterCriticalSection(&g.lock);
     g.busy_index = -1;
-    while (!g.quit && g.queue_len == 0) SleepConditionVariableCS(&g.wake, &g.lock, INFINITE);
+    while (!g.quit && g.queue_len == 0) {
+      if (art.lib) { /* idle: nothing of ours holds the library open, say for a move */
+        LeaveCriticalSection(&g.lock);
+        cover_art_close(&art);
+        EnterCriticalSection(&g.lock);
+        continue;
+      }
+      SleepConditionVariableCS(&g.wake, &g.lock, INFINITE);
+    }
     if (g.quit) {
       LeaveCriticalSection(&g.lock);
       break;
@@ -262,11 +270,13 @@ static void fit(int w, int *cols, int *tile_w) {
 }
 
 /* Tiles are sized for the full width, so while a pane narrows the grid they keep their size
- * and only fewer fit. Keeps the first visible album in view across resizes. */
+ * and only fewer fit. Keeps the first visible album in view across resizes, and the scroll as
+ * it is when the rows stay as they were (a reload, as sync does over and over). */
 static void relayout(void) {
   RECT rc;
   GetClientRect(g.wnd, &rc);
-  int first = g.cols && g.row_h ? (g.scroll.pos / g.row_h) * g.cols : 0;
+  int cols = g.cols, row_h = g.row_h;
+  int first = cols && row_h ? (g.scroll.pos / row_h) * cols : 0;
 
   g.client_w = rc.right;
   g.client_h = rc.bottom;
@@ -310,7 +320,7 @@ static void relayout(void) {
     g.header_font = CreateFontIndirectW(&lf);
   }
 
-  g.scroll.pos = g.scroll.target = (first / g.cols) * g.row_h;
+  if (g.cols != cols || g.row_h != row_h) g.scroll.pos = g.scroll.target = (first / g.cols) * g.row_h;
   scroller_resize(&g.scroll, &rc, rows ? g.top + g.pad + rows * g.row_h - g.gap : g.top);
   update_tips();
 }
@@ -631,13 +641,14 @@ static void carry_thumbs(tile *tiles, int n, BOOL playlists) {
     if (!playlists && !tiles[i].cover_dir) continue;
     const int *at = bsearch(tiles[i].uid, order, (size_t)g.count, sizeof *order, old_tile_cmp);
     tile *old = at ? &g.tiles[*at] : NULL;
-    if (!old || !old->thumb) continue;
-    if (playlists) {
+    if (!old) continue;
+    if (playlists) { /* with or without its thumbnail, which scrolling away frees */
       tiles[i].cover_file = old->cover_file; /* until the loader looks again */
       old->cover_file = NULL;
     } else if (!old->cover_dir || wcscmp(old->cover_dir, tiles[i].cover_dir)) {
       continue;
     }
+    if (!old->thumb) continue;
     tiles[i].thumb = old->thumb;
     tiles[i].pixels = old->pixels;
     tiles[i].thumb_size = old->thumb_size;
@@ -649,6 +660,20 @@ static void carry_thumbs(tile *tiles, int n, BOOL playlists) {
 }
 
 static void ui_changed(void);
+static BOOL can_reorder(void);
+static int slot_at(int x, int y, int *row, int *col);
+static void set_drop_slot(int slot, int row, int col);
+static void end_drag(void);
+
+static BOOL same_text(const wchar_t *a, const wchar_t *b) {
+  return a && b ? !wcscmp(a, b) : a == b;
+}
+
+/* Whether anything the track list shows of a tile, besides its picture, has changed. */
+static BOOL details_changed(const tile *a, const tile *b) {
+  return !same_text(a->title, b->title) || !same_text(a->artist, b->artist) || a->year != b->year || a->mix != b->mix ||
+         a->smart != b->smart || a->random != b->random || !same_text(a->cover_dir, b->cover_dir);
+}
 
 static void reload(void) {
   g.dirty = FALSE;
@@ -669,13 +694,18 @@ static void reload(void) {
   int selected = -1;
   for (int i = 0; i < n; i++)
     if (g.selected_uid[0] && !strcmp(tiles[i].uid, g.selected_uid)) selected = i;
-  /* A renamed selection is news too: the track list shows its name. */
-  BOOL renamed = selected >= 0 && g.selected >= 0 && g.selected < g.count && g.tiles[g.selected].title &&
-                 tiles[selected].title && wcscmp(tiles[selected].title, g.tiles[g.selected].title) != 0;
-  /* So is a cover that came or went: the track list shows it too. */
-  if (selected >= 0 && g.selected >= 0 && g.selected < g.count &&
-      !tiles[selected].cover_dir != !g.tiles[g.selected].cover_dir)
-    renamed = TRUE;
+  /* An edited selection is news too: the track list shows its name, artist, year and cover. */
+  BOOL edited = selected >= 0 && g.selected >= 0 && g.selected < g.count &&
+                details_changed(&tiles[selected], &g.tiles[g.selected]);
+  /* An album being dragged may have moved, or gone; its place to drop is found again below. */
+  int drag_tile = -1;
+  BOOL dropping = g.drop_slot >= 0;
+  if (g.drag_tile >= 0) {
+    for (int i = 0; i < n && drag_tile < 0 && g.drag_tile < g.count; i++)
+      if (!strcmp(tiles[i].uid, g.tiles[g.drag_tile].uid)) drag_tile = i;
+    if (drag_tile < 0) end_drag();
+    set_drop_slot(-1, 0, 0);
+  }
   if (pictures(g.view) == pictures(g.tiles_view)) carry_thumbs(tiles, n, pictures(g.view));
   g.tiles_view = g.view;
 
@@ -702,15 +732,23 @@ static void reload(void) {
   g.any_here = FALSE;
   for (int i = 0; i < n; i++) g.any_here |= tiles[i].here;
   g.selected = selected;
+  g.drag_tile = drag_tile;
   g.hot = g.drop_tile = -1;
   if (selected < 0 && g.selected_uid[0]) { /* the selected album went */
     g.selected_uid[0] = '\0';
     notify_selection();
-  } else if (renamed) {
+  } else if (edited) {
     notify_selection();
   }
 
   relayout();
+  if (g.dragging && dropping && can_reorder()) {
+    POINT pt;
+    GetCursorPos(&pt);
+    ScreenToClient(g.wnd, &pt);
+    int row, col, slot = slot_at(pt.x, pt.y, &row, &col);
+    set_drop_slot(slot, row, col);
+  }
   request_thumbs();
   InvalidateRect(g.wnd, NULL, FALSE);
   ui_changed();

@@ -163,6 +163,18 @@ static BOOL progress_due(const mc_sync_progress *p, BOOL *changed) {
   return TRUE;
 }
 
+/* Whether anything arrived that no posted progress has told of, as when a session fails just
+ * after a batch of rows: its done event is the last chance to. */
+static BOOL take_changed(const char *uid) {
+  for (int i = 0; uid && i < PROGRESS_SLOTS; i++)
+    if (!strcmp(g_progress[i].uid, uid)) {
+      BOOL changed = g_progress[i].changed;
+      g_progress[i].changed = FALSE;
+      return changed;
+    }
+  return FALSE;
+}
+
 static void on_progress(void *user, const mc_sync_progress *progress) {
   BOOL changed = FALSE;
   /* Through the throttle first, so it sees every session start. */
@@ -205,6 +217,7 @@ static void on_sync_done(void *user, const mc_sync_result *result) {
   ev->bytes_sent = result->bytes_sent;
   ev->cancelled = result->cancelled;
   ev->peer_cancelled = result->peer_cancelled;
+  ev->library_changed = take_changed(result->device_uid);
   post(user, ev);
 }
 

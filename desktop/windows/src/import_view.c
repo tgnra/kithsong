@@ -316,14 +316,26 @@ static LRESULT CALLBACK banner_proc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
   return DefWindowProcW(wnd, msg, wp, lp);
 }
 
+static void update_status(void);
+
+/* Items waiting on MusicBrainz are being matched again: the import runs until its next idle. With
+ * none there's nothing queued, and no idle to come. */
+static void unreachable_queued(void) {
+  if (!g_view.unreachable_count) return;
+  g_view.idle = FALSE;
+  update_status();
+}
+
 static void skip_tagging(void) {
   if (!g_view.imp || mc_import_skip_tagging(g_view.imp) != MC_OK) return;
   g_view.skipped_tags = TRUE;
+  unreachable_queued();
   SendMessageW(g_view.parent, WM_APP_IMPORT_SESSION, TRUE, 0); /* relayout without the banner */
 }
 
 static void retry_unreachable(void) {
-  if (g_view.imp) mc_import_retry_unreachable(g_view.imp); /* the items say how it went */
+  if (!g_view.imp || g_view.skipped_tags || mc_import_retry_unreachable(g_view.imp) != MC_OK) return;
+  unreachable_queued(); /* the items say how it went */
 }
 
 /* --- Session --- */
@@ -748,8 +760,8 @@ static const review_row *missing_row(HWND lv, int i) {
 
 static BOOL review_busy(void) {
   const mc_import_item *it = g_view.review_snap;
-  return g_view.pending.active || !it || it->state == MC_IMPORT_PENDING || it->state == MC_IMPORT_MATCHING ||
-         it->state == MC_IMPORT_WRITING;
+  return g_view.pending.active || g_view.edit.active || !it || it->state == MC_IMPORT_PENDING ||
+         it->state == MC_IMPORT_MATCHING || it->state == MC_IMPORT_WRITING;
 }
 
 /* "Use as track 3", for track `track` of the match the rows show, into text. */

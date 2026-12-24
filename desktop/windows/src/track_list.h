@@ -19,7 +19,7 @@
  * track_list_last_request has the details. */
 #define TLN_PLAY 1
 #define TLN_ADD_TO_PLAYLIST 2 /* track_uid, to the end of playlist_uid ("" = a new playlist); here */
-#define TLN_REMOVE 3          /* entry_uid, out of the shown playlist */
+#define TLN_REMOVE 3          /* entry_uid, or with several selected entry_uids, out of the shown playlist */
 #define TLN_MOVE 4            /* entry_uid, to after after_uid ("" = to the start) */
 #define TLN_RENAME_PLAYLIST 5 /* the shown playlist */
 #define TLN_DELETE_PLAYLIST 6
@@ -62,6 +62,8 @@ typedef struct track_list_request {
   BOOL here; /* track_uid has a file on this PC; with track_uids, any of them has */
   const char *const *track_uids; /* the selection's, in order, until the next request */
   int track_count;
+  const char *const *entry_uids; /* TLN_REMOVE's with several selected, entry_count of them; else 0 */
+  int entry_count;
 } track_list_request;
 
 /* The request the last notification was for. */

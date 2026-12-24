@@ -446,6 +446,7 @@ static void on_thumb(thumb_result *r) {
     t->failed = TRUE;
   } else {
     t->stale = FALSE; /* it had a cover a moment ago: keep showing that */
+    t->failed = TRUE; /* and at its old size, don't ask again and again */
   }
   RECT rc = cover_rect(r->row, r->index);
   InvalidateRect(g.wnd, &rc, FALSE);

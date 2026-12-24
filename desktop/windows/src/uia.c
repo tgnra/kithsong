@@ -138,6 +138,17 @@ static ULONG prov_addref(prov *p) {
   return (ULONG)InterlockedIncrement(&p->refs);
 }
 
+/* A reference to an element found in the live list, under live_lock. FALSE if its last one has
+ * just gone: it's about to be freed, once prov_release() on another thread gets the lock. */
+static BOOL prov_hold(prov *p) {
+  for (LONG refs = p->refs; refs > 0;) {
+    LONG was = InterlockedCompareExchange(&p->refs, refs + 1, refs);
+    if (was == refs) return TRUE;
+    refs = was;
+  }
+  return FALSE;
+}
+
 static ULONG prov_release(prov *p) {
   LONG refs = InterlockedDecrement(&p->refs);
   if (!refs) {
@@ -790,10 +801,7 @@ void uia_refresh(uia_host *h) {
   int n = 0;
   AcquireSRWLockExclusive(&live_lock);
   for (prov *p = h->live; p && n < MAX_LIVE; p = p->next)
-    if (p->index != UIA_ROOT && p->gen == h->gen) {
-      prov_addref(p);
-      live[n++] = p;
-    }
+    if (p->index != UIA_ROOT && p->gen == h->gen && prov_hold(p)) live[n++] = p;
   ReleaseSRWLockExclusive(&live_lock);
   /* A node can have several elements; clients know it by its runtime id, so one event each. */
   BOOL told_name[MAX_LIVE] = {0}, told_status[MAX_LIVE] = {0}, told_value[MAX_LIVE] = {0};

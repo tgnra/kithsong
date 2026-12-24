@@ -155,6 +155,8 @@ static struct {
   int list_focus; /* the list's, kept while a page is open */
   BOOL reveal_focus; /* back from a page: show its row once the list has its size again */
   BOOL tracking;
+  BOOL navigated; /* the last click opened a page or left one, so its double click's second
+                   * click is ignored */
 
   /* Dragging the single pressed (v.pressed) onto a playlist, once it has moved far enough
    * from drag_from; drop_target is the playlist or group it would be added to (drag.h), or "". */
@@ -738,6 +740,12 @@ static void free_strips(void) {
   }
 }
 
+/* Drops what the mouse went down on, and a drag of it, before the tiles it counts among go. */
+static void cancel_press(void) {
+  if (v.pressed != HIT_NONE && GetCapture() == v.wnd) ReleaseCapture(); /* WM_CAPTURECHANGED ends both */
+  v.pressed = HIT_NONE;
+}
+
 static int find_artist(const char *uid) {
   for (int i = 0; uid && i < v.nartists; i++)
     if (!strcmp(v.artists[i].uid, uid)) return i;
@@ -786,6 +794,16 @@ static int load_singles(tile **out) {
   return n;
 }
 
+/* Where tile i of the strips' is among new ones, or -1 if it's not there. */
+static int moved_tile(int i, const tile *albums, int nalbums, const tile *singles, int nsingles) {
+  if (i < 0 || i >= num_tiles()) return -1;
+  BOOL single = is_single(i);
+  const tile *tiles = single ? singles : albums;
+  for (int k = 0, n = single ? nsingles : nalbums; k < n; k++)
+    if (!strcmp(tiles[k].uid, tile_at(i)->uid)) return single ? nalbums + k : k;
+  return -1;
+}
+
 /* The open artist's albums and singles, keeping the covers already decoded so a reload
  * doesn't flash. */
 static void load_tiles(void) {
@@ -815,12 +833,18 @@ static void load_tiles(void) {
   tile *singles = NULL;
   int nsingles = load_singles(&singles);
   tracks += nsingles; /* their albums aren't among the albums */
+  /* The tiles with the focus and under the mouse button keep them, wherever they are now. */
+  int focus = moved_tile(v.focus, tiles, n, singles, nsingles);
+  int pressed = moved_tile(v.pressed, tiles, n, singles, nsingles);
+  if (v.pressed >= 0 && pressed < 0) cancel_press();
   free_tiles(v.strips[STRIP_ALBUMS].tiles, v.strips[STRIP_ALBUMS].n);
   free_tiles(v.strips[STRIP_SINGLES].tiles, v.strips[STRIP_SINGLES].n);
   v.strips[STRIP_ALBUMS].tiles = tiles;
   v.strips[STRIP_ALBUMS].n = n;
   v.strips[STRIP_SINGLES].tiles = singles;
   v.strips[STRIP_SINGLES].n = nsingles;
+  if (pressed >= 0) v.pressed = pressed;
+  if (focus >= 0) v.focus = focus;
   if (v.focus >= num_tiles()) v.focus = num_tiles() - 1;
 
   /* "12 albums · 140 tracks", or with no albums "3 tracks". */
@@ -834,6 +858,7 @@ static void load_tiles(void) {
 }
 
 static void close_artist(void) {
+  cancel_press();
   strips_stop();
   v.open_uid[0] = '\0';
   free(v.open_name);
@@ -887,6 +912,11 @@ static void reload(void) {
   }
   v.nartists = n;
   mc_artist_list_free(list);
+  /* The focus stays on its artist. */
+  int focus = v.list_focus >= 0 && v.list_focus < nold ? find_artist(old[v.list_focus].uid) : -1;
+  if (focus >= 0) v.list_focus = focus;
+  focus = !is_open() && v.focus >= 0 && v.focus < nold ? find_artist(old[v.focus].uid) : -1;
+  if (focus >= 0) v.focus = focus;
   free_rows(old, nold);
   if (v.list_focus >= n) v.list_focus = n - 1;
   if (!is_open() && v.focus >= n) v.focus = n - 1;
@@ -1622,8 +1652,14 @@ static LRESULT CALLBACK artist_proc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
       scroller_mouse_leave(&v.scroll);
       if (v.pressed == HIT_NONE) set_hot(HIT_NONE);
       return 0;
-    case WM_LBUTTONDOWN:
-    case WM_LBUTTONDBLCLK: {
+    case WM_LBUTTONDBLCLK:
+      if (v.navigated) { /* the page under it changed with the first click */
+        v.navigated = FALSE;
+        return 0;
+      }
+      /* fall through */
+    case WM_LBUTTONDOWN: {
+      v.navigated = FALSE;
       int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
       SetFocus(wnd);
       if (!is_open() && scroller_mouse_down(&v.scroll, x, y)) return 0;
@@ -1656,7 +1692,11 @@ static LRESULT CALLBACK artist_proc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
         int i = v.pressed;
         BOOL clicked = hit_at(GET_X_LPARAM(lp), GET_Y_LPARAM(lp)) == i;
         ReleaseCapture(); /* WM_CAPTURECHANGED clears pressed */
-        if (clicked) activate(i);
+        if (clicked) {
+          BOOL was = is_open();
+          activate(i);
+          v.navigated = is_open() != was;
+        }
       } else {
         scroller_mouse_up(&v.scroll);
       }
@@ -1800,6 +1840,7 @@ BOOL artist_view_open(const char *uid) {
   if (i < 0) return FALSE;
   if (is_open() && !strcmp(v.open_uid, uid)) return TRUE;
   if (!is_open()) v.list_focus = i;
+  cancel_press();
   strips_stop();
   free_strips();
   memcpy(v.open_uid, v.artists[i].uid, MC_UID_STRLEN);

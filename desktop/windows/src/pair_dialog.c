@@ -54,6 +54,7 @@ static struct {
   HWND owner;
   HWND focus;         /* the owner's focus before the first dialog opened */
   int open;           /* dialogs open; the owner is disabled while there are any */
+  BOOL was_disabled;  /* it already was, by another modal dialog, when the first opened */
   pair_dlg *enter;    /* the enter-code dialog (initiator), or NULL */
   pair_dlg *show;     /* the show-code dialog (responder), or NULL */
   BOOL enter_cancelled, show_cancelled; /* Cancel was pressed: the CANCELLED to come is ours */
@@ -210,18 +211,19 @@ static void ended_text(wchar_t *out, size_t n, const sync_event *ev, BOOL initia
 
 /* --- Owner --- */
 
-/* The first dialog to open disables the owner. */
+/* The first dialog to open disables the owner, unless another modal dialog has already. */
 static void acquire_owner(void) {
   if (s.open++ > 0 || !s.owner) return;
   HWND focus = GetFocus();
   s.focus = focus && (focus == s.owner || IsChild(s.owner, focus)) ? focus : NULL;
-  EnableWindow(s.owner, FALSE);
+  s.was_disabled = EnableWindow(s.owner, FALSE);
 }
 
-/* The last to close enables it again, and gives back its focus. */
+/* The last to close enables it again, and gives back its focus. If another dialog had it
+ * disabled, that one enables it. */
 static void release_owner(void) {
   if (s.open <= 0 || --s.open > 0 || !s.owner) return;
-  EnableWindow(s.owner, TRUE);
+  if (!s.was_disabled) EnableWindow(s.owner, TRUE);
   if (GetActiveWindow() == s.owner && s.focus && IsWindow(s.focus)) SetFocus(s.focus);
   s.focus = NULL;
 }
@@ -229,7 +231,7 @@ static void release_owner(void) {
 static void close_dlg(pair_dlg *d) {
   if (!d) return;
   /* The owner must be enabled before the dialog goes, or Windows activates another app. */
-  if (s.open == 1 && s.owner) EnableWindow(s.owner, TRUE);
+  if (s.open == 1 && s.owner && !s.was_disabled) EnableWindow(s.owner, TRUE);
   DestroyWindow(d->wnd); /* WM_NCDESTROY frees d */
 }
 

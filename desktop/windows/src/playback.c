@@ -143,6 +143,7 @@ static void refresh(void) {
   count_plays();
   mc_player_status st;
   mc_player_status_get(s.player, &st);
+  add_new_items(); /* the player may have moved on to one that's only just come */
   const item *it = st.index >= 0 && st.index < s.count ? &s.items[st.index] : NULL;
   int duration_ms = it ? it->duration_ms : 0;
   if (!duration_ms) duration_ms = (int)st.duration_ms;
@@ -270,7 +271,7 @@ BOOL playback_window_message(UINT msg, WPARAM wp, LPARAM lp, LRESULT *result) {
   switch (msg) {
     case WM_APPCOMMAND: /* media keys, while the window or one of its children has the focus */
       /* With nothing queued, leave the key to Windows, which passes it on to another player. */
-      if (!s.count) return FALSE;
+      if (!s.count && !playback_up_next_count()) return FALSE;
       switch (GET_APPCOMMAND_LPARAM(lp)) {
         case APPCOMMAND_MEDIA_PLAY_PAUSE: playback_toggle(); break;
         case APPCOMMAND_MEDIA_PLAY: on_media_button(MEDIA_PLAY, 0); break;

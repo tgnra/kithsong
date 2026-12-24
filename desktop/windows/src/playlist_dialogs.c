@@ -160,11 +160,13 @@ static INT_PTR CALLBACK name_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
  * the user cancelled. */
 static char *ask_name(HWND owner, const wchar_t *caption, const wchar_t *ok, const wchar_t *current,
                       const wchar_t *note) {
-  ask a = {.caption = caption, .ok = ok, .name = current, .note = note};
-  if (DialogBoxParamW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(IDD_PLAYLIST_NAME), owner, name_proc,
-                      (LPARAM)&a) != IDOK || !a.entered[0])
-    return NULL;
-  return utf8(a.entered);
+  /* A copy: the dialog's message loop may reload the view current is from, and every edit is
+   * compared with it. */
+  wchar_t *name = current ? _wcsdup(current) : NULL;
+  ask a = {.caption = caption, .ok = ok, .name = name, .note = note};
+  INT_PTR r = DialogBoxParamW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(IDD_PLAYLIST_NAME), owner, name_proc, (LPARAM)&a);
+  free(name);
+  return r == IDOK && a.entered[0] ? utf8(a.entered) : NULL;
 }
 
 BOOL playlist_create_dialog(HWND owner, mc_library *lib, BOOL playable, char out_uid[MC_UID_STRLEN]) {

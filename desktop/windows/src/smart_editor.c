@@ -3082,10 +3082,10 @@ static BOOL run_editor(HWND owner, const wchar_t *caption, const char *name, con
   ed.total = ed.timed = -1;
   ed.root = node_new(NULL, TRUE);
   editor_args a = {caption, name, rule};
-  INT_PTR r = ed.root ? DialogBoxParamW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(IDD_SMART_EDITOR), owner, editor_proc,
-                                        (LPARAM)&a)
-                      : -1;
-  BOOL changed = r == IDOK && ed.changed;
+  if (ed.root)
+    DialogBoxParamW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(IDD_SMART_EDITOR), owner, editor_proc, (LPARAM)&a);
+  /* Cancelled too, if a save got as far as the new name before its rule failed. */
+  BOOL changed = ed.changed;
   mc_playlist_list_free(ed.playlists);
   mc_album_group_list_free(ed.groups);
   mc_track_list_free(ed.tracks);

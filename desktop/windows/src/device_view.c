@@ -572,6 +572,9 @@ static void load_devices(void) {
   mc_sync_lib_state state;
   if (mc_sync_library_state(g_dv.sync, &state) == MC_OK) g_dv.lib_state = state;
   g_dv.has_issues = g_dv.found && issue_dialog_has_issues(g_dv.sync, g_dv.uid, NULL);
+  /* Outside a group sync events are ignored, so the end of a session under way as it left
+   * would be missed. */
+  if (!member()) g_dv.nbusy = 0;
 }
 
 /* Reads the profile afresh and lays the pending edits over it. */

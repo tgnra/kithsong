@@ -737,8 +737,9 @@ static BOOL start_helper(BOOL public_nets) {
   }
   HANDLE thread = CreateThread(NULL, 0, wait_main, sei.hProcess, 0, NULL);
   if (!thread) {
+    DWORD err = GetLastError();
     CloseHandle(sei.hProcess);
-    show_failure(HRESULT_FROM_WIN32(GetLastError()));
+    show_failure(HRESULT_FROM_WIN32(err));
     return FALSE;
   }
   CloseHandle(thread);

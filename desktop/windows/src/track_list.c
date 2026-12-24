@@ -124,6 +124,8 @@ static struct {
   track_list_request req;
   char (*req_uids)[MC_UID_STRLEN]; /* req's track_uids */
   const char **req_list;
+  char (*req_entries)[MC_UID_STRLEN]; /* and its entry_uids, the same tracks' places */
+  const char **req_entry_list;
 
   /* Dragging a track: pressed on drag_row at drag_from, and once it has moved far enough,
    * dragging. Over a playlist's own tracks, drop_at is the place it would go (0 to count);
@@ -736,9 +738,16 @@ static void request_move(int from, int to) {
   notify(TLN_MOVE);
 }
 
+static int request_tracks(void);
+
+/* Row i out of the playlist, with the rest of the selection if it's in one of several. */
 static void request_remove(int i) {
   if (!in_playlist(i)) return;
   memset(&s.req, 0, sizeof s.req);
+  if (s.picked > 1 && s.rows[i].picked) {
+    s.req.entry_count = request_tracks();
+    s.req.entry_uids = s.req_entry_list;
+  }
   strcpy(s.req.entry_uid, s.rows[i].entry_uid);
   notify(TLN_REMOVE);
 }
@@ -791,19 +800,25 @@ static BOOL artist_to_go_to(int i) {
   return r->artist_uid[0] && !(s.by_artist && !strcmp(r->artist_uid, s.album_uid));
 }
 
-/* The menu for the selected track, at pt (screen coordinates). */
-/* The selection's tracks, in order, into the request; how many. */
+/* The selection's tracks, in order, into the request, and their places into req_entry_list; how
+ * many. */
 static int request_tracks(void) {
   free(s.req_uids);
   free(s.req_list);
+  free(s.req_entries);
+  free(s.req_entry_list);
   s.req_uids = s.picked > 0 ? malloc((size_t)s.picked * sizeof *s.req_uids) : NULL;
   s.req_list = s.picked > 0 ? malloc((size_t)s.picked * sizeof *s.req_list) : NULL;
+  s.req_entries = s.picked > 0 ? malloc((size_t)s.picked * sizeof *s.req_entries) : NULL;
+  s.req_entry_list = s.picked > 0 ? malloc((size_t)s.picked * sizeof *s.req_entry_list) : NULL;
   int n = 0;
-  if (s.req_uids && s.req_list)
+  if (s.req_uids && s.req_list && s.req_entries && s.req_entry_list)
     for (int i = 0; i < s.count && n < s.picked; i++) {
       if (!s.rows[i].picked) continue;
       strcpy(s.req_uids[n], s.rows[i].uid);
       s.req_list[n] = s.req_uids[n];
+      strcpy(s.req_entries[n], s.rows[i].entry_uid);
+      s.req_entry_list[n] = s.req_entries[n];
       s.req.here |= s.rows[i].path != NULL;
       n++;
     }
@@ -812,13 +827,26 @@ static int request_tracks(void) {
   return n;
 }
 
+/* The playlist's row with entry_uid now, or -1. */
+static int row_of_entry(const char *entry_uid) {
+  for (int i = 0; entry_uid[0] && i < s.count; i++)
+    if (!strcmp(s.rows[i].entry_uid, entry_uid)) return i;
+  return -1;
+}
+
+/* The menu for the selected track, at pt (screen coordinates). */
 static void show_menu(POINT pt) {
   int i = s.selected;
   if (i < 0 || i >= s.count) return;
   /* The menu of several: what it does, it does to them all, where it can. */
   BOOL several = s.picked > 1 && s.rows[i].picked;
-  char uid[MC_UID_STRLEN]; /* the menu runs messages, and the rows can change */
+  /* What's needed of the row, copied: the menu runs messages, and the rows can change. */
+  char uid[MC_UID_STRLEN], entry[MC_UID_STRLEN], album[MC_UID_STRLEN], artist[MC_UID_STRLEN];
   strcpy(uid, s.rows[i].uid);
+  strcpy(entry, s.rows[i].entry_uid);
+  strcpy(album, s.rows[i].album_uid);
+  strcpy(artist, s.rows[i].artist_uid);
+  BOOL row_here = s.rows[i].path != NULL;
   track_menu_options options = {.lib = s.lib, .track_uid = uid, .go_to_album = album_to_go_to(i), .go_to_artist = artist_to_go_to(i),
                                 .in_playlist = in_playlist(i), .can_move_up = i > 0, .can_move_down = i + 1 < s.count};
   char playlist[MC_UID_STRLEN];
@@ -843,29 +871,42 @@ static void show_menu(POINT pt) {
       strcpy(s.req.playlist_uid, playlist);
       /* fall through */
     case TRACK_MENU_NEW_PLAYLIST:
-      strcpy(s.req.track_uid, s.rows[i].uid);
-      s.req.here = s.rows[i].path != NULL || (n > 1 && here);
+      strcpy(s.req.track_uid, uid);
+      s.req.here = row_here || (n > 1 && here);
       notify(TLN_ADD_TO_PLAYLIST);
       break;
-    case TRACK_MENU_MOVE_UP: request_move(i, i - 1); break;
-    case TRACK_MENU_MOVE_DOWN: request_move(i, i + 2); break;
-    case TRACK_MENU_REMOVE: request_remove(i); break;
+    case TRACK_MENU_MOVE_UP:
+      i = row_of_entry(entry);
+      request_move(i, i - 1);
+      break;
+    case TRACK_MENU_MOVE_DOWN:
+      i = row_of_entry(entry);
+      request_move(i, i + 2);
+      break;
+    case TRACK_MENU_REMOVE:
+      strcpy(s.req.entry_uid, entry);
+      if (n > 1) {
+        s.req.entry_uids = s.req_entry_list;
+        s.req.entry_count = n;
+      }
+      notify(TLN_REMOVE);
+      break;
     case TRACK_MENU_DELETE:
-      strcpy(s.req.track_uid, s.rows[i].uid);
+      strcpy(s.req.track_uid, uid);
       notify(TLN_DELETE_TRACK);
       break;
     case TRACK_MENU_EDIT:
-      strcpy(s.req.track_uid, s.rows[i].uid);
+      strcpy(s.req.track_uid, uid);
       if (n > 1) notify(TLN_EDIT_TRACKS);
       else notify(TLN_EDIT_TRACK);
       break;
     case TRACK_MENU_GO_TO_ALBUM:
-      strcpy(s.req.track_uid, s.rows[i].uid);
-      strcpy(s.req.album_uid, s.rows[i].album_uid);
+      strcpy(s.req.track_uid, uid);
+      strcpy(s.req.album_uid, album);
       notify(TLN_GO_TO_ALBUM);
       break;
     case TRACK_MENU_GO_TO_ARTIST:
-      strcpy(s.req.artist_uid, s.rows[i].artist_uid);
+      strcpy(s.req.artist_uid, artist);
       notify(TLN_GO_TO_ARTIST);
       break;
     case TRACK_MENU_NOTHING:

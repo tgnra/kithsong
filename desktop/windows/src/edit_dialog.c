@@ -163,8 +163,9 @@ static void job_free(job *j) {
 static unsigned __stdcall job_main(void *arg) {
   job *j = arg;
   j->run(j);
+  HWND notify = j->notify; /* once it's done, a sheet that closes frees j */
   if (InterlockedCompareExchange(&j->state, JOB_DONE, JOB_RUNNING) == JOB_ABANDONED) job_free(j);
-  else PostMessageW(j->notify, WM_JOB_DONE, 0, (LPARAM)j);
+  else PostMessageW(notify, WM_JOB_DONE, 0, (LPARAM)j);
   if (InterlockedDecrement(&g_jobs) == 0) SetEvent(g_jobs_idle);
   return 0;
 }

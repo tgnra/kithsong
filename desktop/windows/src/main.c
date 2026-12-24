@@ -1087,11 +1087,16 @@ static void on_track_request(int code) {
         changed = add_to_playlist(g_app.wnd, g_app.lib, req->track_uid, req->here,
                                   req->playlist_uid[0] ? req->playlist_uid : NULL);
       break;
-    case TLN_REMOVE:
-      changed = mc_playlist_remove(g_app.lib, req->entry_uid) == MC_OK;
-      if (!changed)
+    case TLN_REMOVE: {
+      int failed = 0;
+      for (int i = 0; i < max(1, req->entry_count); i++) {
+        if (mc_playlist_remove(g_app.lib, req->entry_count ? req->entry_uids[i] : req->entry_uid) == MC_OK) changed = TRUE;
+        else failed++;
+      }
+      if (failed)
         message_dialog(g_app.wnd, mc_wstr(MC_STR_PLAYLIST), mc_wstr(MC_STR_PLAYLIST_REMOVE_FAILED), MB_ICONERROR);
       break;
+    }
     case TLN_MOVE:
       changed = mc_playlist_move(g_app.lib, req->entry_uid, req->after_uid[0] ? req->after_uid : NULL) == MC_OK;
       if (!changed)
@@ -1460,7 +1465,7 @@ static void on_sync_event(WPARAM wp, LPARAM lp) {
     case SYNC_EV_DONE:
       schedule_refresh();
       /* Reconcile may have removed files after the last progress. */
-      if (ev->library_synced) schedule_library_refresh();
+      if (ev->library_synced || ev->library_changed) schedule_library_refresh();
       device_view_on_sync_event(ev);
       break;
     case SYNC_EV_PAIR_CODE:
@@ -2570,12 +2575,13 @@ static BOOL switch_library(const char *dir) {
   mc_library_close(g_app.lib);
   g_app.lib = lib;
   mc_settings_set_library_dir(g_app.settings, dir);
-  if (mc_settings_save(g_app.settings) != MC_OK)
-    message_dialog(g_app.wnd, mc_wstr(MC_STR_SETTINGS), mc_wstr(MC_STR_SETTINGS_SAVE_FAILED), MB_ICONWARNING);
+  BOOL saved = mc_settings_save(g_app.settings) == MC_OK;
   import_view_set_library(g_app.lib);
   settings_view_set_library_dir(dir);
   refresh_library();
   start_sync();
+  if (!saved) /* only now: its message loop runs the views, which had the closed library */
+    message_dialog(g_app.wnd, mc_wstr(MC_STR_SETTINGS), mc_wstr(MC_STR_SETTINGS_SAVE_FAILED), MB_ICONWARNING);
   return TRUE;
 }
 
