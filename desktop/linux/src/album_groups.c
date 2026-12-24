@@ -328,6 +328,13 @@ static void clear_albums(void) {
   album_grid_reload_group_albums(v.albums, NULL, NULL, &found);
 }
 
+/* The header's menu, for the open group by the name shown. */
+static void set_open_menu(void) {
+  GMenuModel *menu = group_menu(v.open, gtk_label_get_text(GTK_LABEL(v.name)), v.smart);
+  gtk_menu_button_set_menu_model(GTK_MENU_BUTTON(v.more), menu);
+  g_object_unref(menu);
+}
+
 /* Lists the open group's albums again; FALSE if it has gone. */
 static gboolean reload_open(app *a) {
   gboolean found = FALSE;
@@ -342,9 +349,16 @@ static gboolean reload_open(app *a) {
   }
   gtk_widget_set_visible(v.play, n > 0);
   gtk_widget_set_sensitive(v.play, here);
-  char *name = group_name(v.open);
-  if (*name) gtk_label_set_text(GTK_LABEL(v.name), name); /* renamed, maybe */
-  g_free(name);
+  AlbumItem *group = album_grid_find(v.groups, v.open);
+  if (group) {
+    /* Its rules changed, maybe, to or from random order. */
+    gtk_widget_set_visible(v.reshuffle, group->is_smart && group->random);
+    if (strcmp(gtk_label_get_text(GTK_LABEL(v.name)), group->title)) { /* renamed: the menu's Queue has the name too */
+      gtk_label_set_text(GTK_LABEL(v.name), group->title);
+      set_open_menu();
+    }
+    g_object_unref(group);
+  }
   return TRUE;
 }
 
@@ -356,11 +370,8 @@ gboolean album_groups_open(app *a, const char *uid) {
   gtk_label_set_text(GTK_LABEL(v.name), group->title);
   v.smart = group->is_smart;
   gtk_widget_set_tooltip_text(v.more, mc_str(v.smart ? MC_STR_SMART_GROUP_MENU : MC_STR_ALBUM_GROUP_MENU));
-  gtk_widget_set_visible(v.reshuffle, group->is_smart && group->random);
   g_object_unref(group);
-  GMenuModel *menu = group_menu(v.open, gtk_label_get_text(GTK_LABEL(v.name)), v.smart);
-  gtk_menu_button_set_menu_model(GTK_MENU_BUTTON(v.more), menu);
-  g_object_unref(menu);
+  set_open_menu();
   clear_albums();
   reload_open(a);
   show_open();

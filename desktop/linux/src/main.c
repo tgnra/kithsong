@@ -1723,12 +1723,19 @@ static void prune_art(app *a) {
  * already (it does, while the pairing dialogs and the Sync page are still there). */
 static void on_window_destroy(GtkWidget *win, gpointer user) {
   (void)win;
+  playback_on_recents_changed(NULL); /* playback_free() may still note a track that has started */
   stats_dialog_stop();
   devices_stop(user);
 }
 
 static void on_shutdown(GApplication *gapp, gpointer user) {
-  (void)gapp;
+  app *a = user;
+  /* Quit without the window being closed first (logging out): it goes now, with sync and any
+   * import, as main() closes the library they use. */
+  if (a->win && g_list_find(gtk_application_get_windows(GTK_APPLICATION(gapp)), a->win)) {
+    devices_stop(a);
+    gtk_window_destroy(a->win);
+  }
   stats_dialog_stop();
   if (save_volume_source) { /* a change not saved yet */
     g_source_remove(save_volume_source);
@@ -2145,7 +2152,8 @@ static gboolean take_options(int *argc, char **argv, app *a, gboolean *demo) {
 static void on_activate(GtkApplication *gapp, gpointer user) {
   app *a = user;
   if (a->win) { /* launched again: the app was already running */
-    gtk_window_present(a->win);
+    /* Hidden while Move Library's window stands in for it. */
+    gtk_window_present(gtk_widget_get_visible(GTK_WIDGET(a->win)) ? a->win : gtk_application_get_active_window(gapp));
     return;
   }
   a->gapp = gapp;

@@ -537,12 +537,15 @@ static void on_move(GSimpleAction *action, GVariant *param, gpointer user) {
   (void)param;
   (void)user;
   gboolean up = action == s.move_up;
-  guint n = g_list_model_get_n_items(G_LIST_MODEL(s.store));
-  if (!s.cb.move || !s.menu_entry[0] || (up && s.menu_pos == 0) || (!up && s.menu_pos + 1 >= n)) return;
+  guint n = g_list_model_get_n_items(G_LIST_MODEL(s.store)), pos = 0;
+  if (!s.cb.move || !s.menu_entry[0]) return;
+  /* Where it is now: a sync may have changed the list while the menu was open. */
+  while (pos < n && strcmp(track_at(pos)->entry_uid, s.menu_entry)) pos++;
+  if (pos == n || (up && pos == 0) || (!up && pos + 1 >= n)) return;
   char entry[MC_UID_STRLEN], after[MC_UID_STRLEN] = "";
   memcpy(entry, s.menu_entry, sizeof entry);
-  if (!up) memcpy(after, track_at(s.menu_pos + 1)->entry_uid, sizeof after);
-  else if (s.menu_pos >= 2) memcpy(after, track_at(s.menu_pos - 2)->entry_uid, sizeof after);
+  if (!up) memcpy(after, track_at(pos + 1)->entry_uid, sizeof after);
+  else if (pos >= 2) memcpy(after, track_at(pos - 2)->entry_uid, sizeof after);
   s.cb.move(s.cb.user, entry, after[0] ? after : NULL);
 }
 

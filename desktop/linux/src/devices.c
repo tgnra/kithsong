@@ -332,7 +332,7 @@ static void on_sync_event(void *user, const sync_event *ev) {
     case SYNC_EV_DONE:
       schedule_refresh();
       /* Reconcile may have removed files after the last progress. */
-      if (ev->library_synced) schedule_library_refresh();
+      if (ev->library_synced || ev->library_changed) schedule_library_refresh();
       sync_view_on_sync_event(ev);
       break;
     case SYNC_EV_PAIR_CODE:

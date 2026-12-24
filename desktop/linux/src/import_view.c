@@ -264,10 +264,19 @@ static void update_banner(import_view *v) {
   adw_banner_set_revealed(ADW_BANNER(v->retry_banner), retry);
 }
 
+/* Items waiting on MusicBrainz are being matched again: the import runs until its next idle. With
+ * none there's nothing queued, and no idle to come. */
+static void unreachable_queued(import_view *v) {
+  if (!v->unreachable_count) return;
+  v->idle = FALSE;
+  update_status(v);
+}
+
 static void on_retry_unreachable(AdwBanner *banner, gpointer data) {
   (void)banner;
   import_view *v = data;
-  if (v->imp) mc_import_retry_unreachable(v->imp); /* the rows say how it went */
+  if (!v->imp || v->skipped_tags || mc_import_retry_unreachable(v->imp) != MC_OK) return;
+  unreachable_queued(v); /* the rows say how it went */
 }
 
 static void on_skip_tagging(AdwBanner *banner, gpointer data) {
@@ -276,6 +285,7 @@ static void on_skip_tagging(AdwBanner *banner, gpointer data) {
   if (!v->imp || mc_import_skip_tagging(v->imp) != MC_OK) return;
   v->skipped_tags = TRUE;
   update_banner(v);
+  unreachable_queued(v);
 }
 
 /* Ends the session. While the widget is being torn down (root is NULL) only the core's side is
@@ -1002,7 +1012,7 @@ static void review_fill_tracks(review *r, int match) {
    * row (a click, Enter) opens it too (on_track_activated). */
   gboolean can_assign = match >= 0 && missing && loose && it->kind == MC_IMPORT_ALBUM;
   if (can_assign) {
-    g_simple_action_set_enabled(r->use_file, !state_busy(it->state) && !r->pending.active);
+    g_simple_action_set_enabled(r->use_file, !state_busy(it->state) && !r->pending.active && !r->edit.active);
     for (guint i = 0; i < missing_rows->len; i++) {
       GtkWidget *row = g_ptr_array_index(missing_rows, i);
       const review_row *rr = g_object_get_data(G_OBJECT(row), "review-row");
@@ -1261,7 +1271,7 @@ static void on_tracks_menu(GtkGestureClick *click, int n_press, double x, double
   if (!track || tracks != 1) return; /* only for a missing track */
   gtk_gesture_set_state(GTK_GESTURE(click), GTK_EVENT_SEQUENCE_CLAIMED);
 
-  gboolean ok = !state_busy(it->state) && !r->pending.active && selected == 2 && files == 1;
+  gboolean ok = !state_busy(it->state) && !r->pending.active && !r->edit.active && selected == 2 && files == 1;
   r->assign_track = track->track;
   r->assign_from = ok ? file->from_item : -1;
   r->assign_file = ok ? file->file : -1;
@@ -1313,7 +1323,7 @@ static gboolean focus_next_missing(gpointer data) {
  * once; the import thread writes the item when it gets to it, and the review refreshes then
  * (the dialog stays open). */
 static void review_assign(review *r, int track, int from_item, int file) {
-  if (!r->v->imp || r->selected < 0 || r->pending.active) return;
+  if (!r->v->imp || r->selected < 0 || r->pending.active || r->edit.active) return; /* an edit moves the files' indices */
   if (mc_import_assign(r->v->imp, r->item, r->selected, track, from_item, file) == MC_OK) {
     r->v->idle = FALSE; /* the import thread writes the item again */
     r->pending.active = TRUE;

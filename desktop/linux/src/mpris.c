@@ -183,8 +183,11 @@ static void call_root(GDBusConnection *conn, const char *sender, const char *pat
   (void)iface;
   (void)params;
   (void)user;
-  if (!strcmp(method, "Raise")) gtk_window_present(s.win);
-  else if (!strcmp(method, "Quit")) g_application_quit(G_APPLICATION(s.gapp));
+  gboolean shown = gtk_widget_get_visible(GTK_WIDGET(s.win)); /* not while Move Library's window stands in for it */
+  if (!strcmp(method, "Raise")) gtk_window_present(shown ? s.win : gtk_application_get_active_window(s.gapp));
+  /* As Ctrl+Q does, so a running import asks first and sync stops before the library closes.
+   * Not during a move, which can't be left part-way. */
+  else if (!strcmp(method, "Quit") && shown) gtk_window_close(s.win);
   g_dbus_method_invocation_return_value(inv, NULL);
 }
 

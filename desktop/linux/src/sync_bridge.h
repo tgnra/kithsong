@@ -29,7 +29,7 @@ typedef enum {
                         * bytes_*, pace, library_changed */
   SYNC_EV_DONE,        /* on_sync_done: uid, status, library_synced, converged, rows_*,
                         * files_received, files_sent, files_missing, files_corrupt, finished,
-                        * bytes_*, cancelled, peer_cancelled */
+                        * bytes_*, cancelled, peer_cancelled, library_changed */
   SYNC_EV_REACH,       /* on_reach: uid ("" when much changed at once) */
   SYNC_EV_WAITING,     /* on_waiting, on_problems, on_outlook: read mc_sync_get_waiting(), mc_sync_get_problems() and mc_sync_get_outlook() again */
   SYNC_EV_DISSOLVED,   /* on_group_dissolved: name (this computer's) */
@@ -61,7 +61,7 @@ typedef struct sync_event {
   int library_synced, converged;
   int cancelled; /* mc_sync_cancel() here cut the session short */
   int peer_cancelled; /* the other device's user cancelled it: not a failure to show */
-  /* Progress: library rows or a file arrived since the last event delivered for the
+  /* Progress and done: library rows or a file arrived since the last event delivered for the
    * device, so the library views should reload. */
   int library_changed;
   /* Pair result: this computer joined, and the group's archive (the first of archives). */
