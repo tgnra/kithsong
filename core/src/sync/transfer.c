@@ -29,10 +29,10 @@
  * never stale, except that an archive fetches the new file anyway (replaced_here()) and trashes
  * its own.
  *
- * Failed checks. An original imported here that is missing or corrupt keeps its row, noted in
- * file_failed: it satisfies nothing and is offered to no one, and the row goes once a good
- * copy is here (replace_failed()). An archive with nothing left of a track takes a member's
- * lossy copy (want.copy_kbps) rather than lose it. */
+ * Failed checks. An original imported here (on an archive, any original) that is missing or
+ * corrupt keeps its row, noted in file_failed: it satisfies nothing and is offered to no one,
+ * and the row goes once a good copy is here (replace_failed()). An archive with nothing left of
+ * a track takes a member's lossy copy (want.copy_kbps) rather than lose it. */
 #include "sync/transfer.h"
 #include "util/log.h"
 
@@ -2629,7 +2629,7 @@ static void drop_row(mc_session *s, file_row *rows, int n, file_row *r) {
   }
 }
 
-/* An original imported here that's missing or corrupt goes once a good copy in the format
+/* An original noted as missing or corrupt (take_check()) goes once a good copy in the format
  * wanted is here. Before that it stays, in case it's only away, and says so on the card. */
 static void replace_failed(mc_session *s, mc_transfer *x) {
   file_row *rows;
@@ -2825,9 +2825,28 @@ static void note_check(mc_library *lib, const file_row *r, int state) {
   else mc_library_rollback(lib);
 }
 
+/* As check_file(), but on an archive an original from a peer is judged by its hash even where
+ * its size or time changed: one only touched is fine, and one that differs is corrupt, as it's
+ * the peer's file that is wanted, not an edit of it. */
+static int check_row(mc_library *lib, const file_row *r, int deep, int archive,
+                     int (*stop)(void *), void *user) {
+  int state = check_file(lib, r, deep, stop, user);
+  if (state != MC_CHECK_CHANGED || !archive || r->kind != MC_FILE_RECEIVED || !r->sha[0])
+    return state;
+  if (!deep) {
+    /* Not read again at every session once it's known. */
+    if (r->failed == MC_CHECK_CORRUPT && r->failed_size == r->size && r->failed_mtime == r->mtime)
+      return MC_CHECK_CORRUPT;
+    state = check_file(lib, r, 1, stop, user);
+  }
+  return state == MC_CHECK_CHANGED ? MC_CHECK_CORRUPT : state;
+}
+
 /* Acts on what a check of r found. Failed copies from peers are deleted with their rows so
- * they're fetched again; failed originals imported here are only noted. */
-static void take_check(mc_library *lib, const file_row *r, int deep, int state,
+ * they're fetched again. Failed originals imported here are only noted, and so are all those of
+ * an archive: the device that imported one deletes its own once the archive has it, so there
+ * may be no other. */
+static void take_check(mc_library *lib, const file_row *r, int deep, int archive, int state,
                        mc_verify_result *res) {
   /* A fast check can't see corruption: what a deep one found stands while the row is the one it
    * found it in. */
@@ -2842,7 +2861,7 @@ static void take_check(mc_library *lib, const file_row *r, int deep, int state,
   }
   res->failed++;
   mc_log("kithcore: sync: %s failed its %s check\n", r->path, deep ? "deep" : "fast");
-  if (r->kind != MC_FILE_IMPORTED) {
+  if (r->kind != MC_FILE_IMPORTED && !(archive && r->kind == MC_FILE_RECEIVED)) {
     if (drop_file(lib, r->uid, r->path) == MC_OK) res->deleted++;
   } else if ((int)r->failed != state || r->failed_size != r->size || r->failed_mtime != r->mtime) {
     note_check(lib, r, state);
@@ -2883,14 +2902,19 @@ static void forgive_returned(mc_library *lib) {
   free(back);
 }
 
-static void verify_files(mc_library *lib, int deep, mc_verify_result *res) {
+/* Checks every file, unless the sync is stopped meanwhile: then 0. */
+static int verify_files(mc_sync *sync, mc_sync_conn *c, int deep, mc_verify_result *res) {
   memset(res, 0, sizeof *res);
   file_row *rows;
-  int n;
-  if (read_files(lib, &rows, &n) != MC_OK) return;
-  for (int i = 0; i < n; i++)
-    take_check(lib, &rows[i], deep, check_file(lib, &rows[i], deep, NULL, NULL), res);
+  int n, state = MC_CHECK_OK, archive = is_archive(c->sdb, mc_sync_db_device_uid(c->sdb));
+  if (read_files(c->lib, &rows, &n) != MC_OK) return 1;
+  for (int i = 0; i < n && state >= 0; i++) {
+    state = session_stopping(sync) ? -1
+                                   : check_row(c->lib, &rows[i], deep, archive, session_stopping, sync);
+    if (state >= 0) take_check(c->lib, &rows[i], deep, archive, state, res);
+  }
   rows_free(rows, n);
+  return state >= 0;
 }
 
 typedef struct mc_sync_status_row status_row;
@@ -3045,7 +3069,7 @@ void mc_transfer_end(mc_session *s, int ok) {
     sweep_orphans(s, x->plan->archive);
     mc_sync_trace("end: reconcile %llu ms", (unsigned long long)(mc_mono_ms() - t0));
     mc_verify_result v;
-    verify_files(lib, 0, &v);
+    verify_files(s->sync, s->conn, 0, &v);
     mc_sync_trace("end: verify +%llu ms", (unsigned long long)(mc_mono_ms() - t0));
     s->files_deleted += (int)v.deleted;
     status_row row;
@@ -3191,7 +3215,7 @@ mc_status mc_transfer_deep_run(mc_sync *sync, mc_sync_conn *c, int64_t budget_ms
   mc_verify_result res;
   memset(&res, 0, sizeof res);
   uint64_t saved = mc_mono_ms();
-  int stopped = 0;
+  int stopped = 0, archive = is_archive(c->sdb, mc_sync_db_device_uid(c->sdb));
   for (int i = 0; i < n && !stopped; i++) {
     const file_row *r = &rows[i];
     if (at[0] && strcmp(r->track, at) <= 0) continue;
@@ -3208,7 +3232,7 @@ mc_status mc_transfer_deep_run(mc_sync *sync, mc_sync_conn *c, int64_t budget_ms
       break;
     }
     uint64_t t0 = mc_mono_ms();
-    int found = check_file(c->lib, r, 1, deep_stopping, &limit);
+    int found = check_row(c->lib, r, 1, archive, deep_stopping, &limit);
     if (found < 0) {
       stopped = 1;
     } else if (found == MC_CHECK_OK && !r->failed) {
@@ -3218,9 +3242,9 @@ mc_status mc_transfer_deep_run(mc_sync *sync, mc_sync_conn *c, int64_t budget_ms
       /* Acting on it can't race a session's file phase, which may just have moved the file. */
       files_wait(sync);
       if (row_current(c->lib, r)) {
-        found = check_file(c->lib, r, 1, deep_stopping, &limit);
+        found = check_row(c->lib, r, 1, archive, deep_stopping, &limit);
         if (found < 0) stopped = 1;
-        else take_check(c->lib, r, 1, found, &res);
+        else take_check(c->lib, r, 1, archive, found, &res);
       }
       files_release(sync);
     }
@@ -3238,23 +3262,34 @@ mc_status mc_transfer_deep_run(mc_sync *sync, mc_sync_conn *c, int64_t budget_ms
   return MC_OK;
 }
 
-mc_status mc_sync_verify(mc_sync *sync, mc_verify_mode mode, mc_verify_result *out) {
-  if (out) memset(out, 0, sizeof *out);
-  if (!sync || (mode != MC_VERIFY_FAST && mode != MC_VERIFY_DEEP)) return MC_ERR_INVALID_ARG;
+/* mc_sync_verify() through c, or for NULL the API's connection, held meanwhile. */
+static void verify(mc_sync *sync, mc_sync_conn *c, mc_verify_mode mode, mc_verify_result *out) {
   mc_sync_lib_state state = MC_SYNC_LIBRARY_NO_GROUP;
   if (mc_sync_library_state(sync, &state) != MC_OK) state = MC_SYNC_LIBRARY_NO_GROUP;
   files_wait(sync);
-  mc_mutex_lock(&sync->api_lock);
+  if (!c) mc_mutex_lock(&sync->api_lock);
+  mc_sync_conn *on = c ? c : &sync->api;
   mc_verify_result r;
-  verify_files(sync->api.lib, mode == MC_VERIFY_DEEP, &r);
-  if (mode == MC_VERIFY_DEEP) deep_note(sync->api.sdb, NULL, (int64_t)mc_wall_ms());
-  check_ended(sync, &sync->api, state);
-  mc_mutex_unlock(&sync->api_lock);
+  if (verify_files(sync, on, mode == MC_VERIFY_DEEP, &r)) {
+    if (mode == MC_VERIFY_DEEP) deep_note(on->sdb, NULL, (int64_t)mc_wall_ms());
+    check_ended(sync, on, state);
+  }
+  if (!c) mc_mutex_unlock(&sync->api_lock);
   files_release(sync);
   /* Deleted copies are missing again, and may wait for a device; what failed goes on the card. */
   mc_sync_waiting_changed(sync);
   if (state == MC_SYNC_LIBRARY_GROUP && r.failed) mc_sync_notify_changed(sync);
   if (out) *out = r;
+}
+
+void mc_transfer_verify(mc_sync *sync, mc_sync_conn *c, mc_verify_mode mode) {
+  verify(sync, c, mode, NULL);
+}
+
+mc_status mc_sync_verify(mc_sync *sync, mc_verify_mode mode, mc_verify_result *out) {
+  if (out) memset(out, 0, sizeof *out);
+  if (!sync || (mode != MC_VERIFY_FAST && mode != MC_VERIFY_DEEP)) return MC_ERR_INVALID_ARG;
+  verify(sync, NULL, mode, out);
   return MC_OK;
 }
 

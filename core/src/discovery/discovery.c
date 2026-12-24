@@ -198,6 +198,28 @@ static void copy_str(char *dst, size_t cap, const char *src, size_t len) {
   dst[len] = '\0';
 }
 
+/* The length of the UTF-8 character at s, which has len bytes; 0 if there's none, or a NUL. */
+static size_t utf8_char(const unsigned char *s, size_t len) {
+  size_t n = s[0] < 0x80 ? s[0] != 0 : s[0] < 0xC2 ? 0 : s[0] < 0xE0 ? 2 : s[0] < 0xF0 ? 3
+             : s[0] < 0xF5 ? 4 : 0;
+  if (n > len) return 0;
+  for (size_t i = 1; i < n; i++)
+    if ((s[i] & 0xC0) != 0x80) return 0;
+  /* Overlong, a surrogate, or past the last code point. */
+  if ((s[0] == 0xE0 && s[1] < 0xA0) || (s[0] == 0xED && s[1] >= 0xA0) ||
+      (s[0] == 0xF0 && s[1] < 0x90) || (s[0] == 0xF4 && s[1] >= 0x90))
+    return 0;
+  return n;
+}
+
+/* As copy_str(), for text from the network: up to the first byte that isn't UTF-8, and never
+ * part of a character. */
+static void copy_text(char *dst, size_t cap, const char *src, size_t len) {
+  size_t n = 0, c;
+  while (n < len && (c = utf8_char((const unsigned char *)src + n, len - n)) && n + c < cap) n += c;
+  copy_str(dst, cap, src, n);
+}
+
 static int valid_group_hash(const char *h) {
   if (!h || !*h) return 1;
   for (int i = 0; i < 16; i++)
@@ -398,21 +420,21 @@ static void read_txt(rx_service *r, const void *data, size_t size, size_t off, s
     const char *v = txt[i].value.str ? txt[i].value.str : "";
     size_t vlen = txt[i].value.length;
     if (key_is(&txt[i], "dev")) {
-      if (vlen < MC_UID_STRLEN) copy_str(r->dev, sizeof r->dev, v, vlen);
+      if (vlen < MC_UID_STRLEN) copy_text(r->dev, sizeof r->dev, v, vlen);
     } else if (key_is(&txt[i], "name")) {
-      copy_str(r->name, sizeof r->name, v, vlen);
+      copy_text(r->name, sizeof r->name, v, vlen);
     } else if (key_is(&txt[i], "kind")) {
       copy_str(r->kind, sizeof r->kind, v, vlen);
     } else if (key_is(&txt[i], "host")) {
-      copy_str(r->host, sizeof r->host, v, vlen);
+      copy_text(r->host, sizeof r->host, v, vlen);
     } else if (key_is(&txt[i], "grp")) {
-      if (vlen < MC_GROUP_HASH_STRLEN) copy_str(r->grp, sizeof r->grp, v, vlen);
+      if (vlen < MC_GROUP_HASH_STRLEN) copy_text(r->grp, sizeof r->grp, v, vlen);
     } else if (key_is(&txt[i], "v")) {
       r->version = txt_int(v, vlen);
     } else if (key_is(&txt[i], "vmin")) {
       r->min_version = txt_int(v, vlen);
     } else if (key_is(&txt[i], "app")) {
-      copy_str(r->app, sizeof r->app, v, vlen);
+      copy_text(r->app, sizeof r->app, v, vlen);
     }
   }
 }
@@ -624,7 +646,9 @@ static void on_packet(void *user, mc_msock *s) {
   d->cur = s;
   d->nrx = d->nrxh = 0;
   d->rx_from_len = 0;
-  mdns_socket_listen(s->fd, d->recvbuf, sizeof d->recvbuf, on_record, d);
+  /* mdns reads a question's type and class without checking they're there: a full buffer would
+   * have it read past the end. */
+  mdns_socket_listen(s->fd, d->recvbuf, sizeof d->recvbuf - 4, on_record, d);
   merge_packet(d);
 }
 

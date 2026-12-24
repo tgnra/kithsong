@@ -161,6 +161,11 @@ static mc_status send_side(mc_sync *sync, mc_channel *ch, uint8_t type, const si
 static void copy_field(yyjson_val *root, const char *key, char *out, size_t cap) {
   const char *v = yyjson_get_str(yyjson_obj_get(root, key));
   snprintf(out, cap, "%s", v ? v : "");
+  if (!v || strlen(v) < cap) return;
+  /* Cut short, maybe inside a character: its bytes go too. */
+  size_t n = cap - 1;
+  while (n > 0 && ((unsigned char)v[n] & 0xC0) == 0x80) n--;
+  out[n] = '\0';
 }
 
 /* Its versions are judged before anything else is checked: a version this one can't pair with
@@ -731,7 +736,10 @@ void mc_pairing_respond(mc_sync *sync, mc_sync_conn *c, mc_channel *ch) {
   uint64_t now = mc_mono_ms();
   if (sync->in_active && !sync->in_conn && now >= sync->in_expires_ms) sync->in_active = 0;
   int busy = sync->in_conn || (sync->in_active && strcmp(sync->in_requester, peer.dev));
-  if (!busy) sync->in_conn = 1;
+  if (!busy) {
+    sync->in_conn = 1;
+    sync->in_cancel = 0;
+  }
   mc_mutex_unlock(&sync->lock);
   if (busy) {
     send_refuse(sync, ch, MC_PAIR_BUSY, 0, NULL);
@@ -758,7 +766,6 @@ void mc_pairing_respond(mc_sync *sync, mc_sync_conn *c, mc_channel *ch) {
     snprintf(sync->in_requester, sizeof sync->in_requester, "%s", peer.dev);
     snprintf(sync->in_requester_name, sizeof sync->in_requester_name, "%s", peer.name);
   }
-  sync->in_cancel = 0;
   sync->in_expires_ms = now + CODE_WAIT_MS;
   char code[MC_PAIR_CODE_DIGITS + 1];
   memcpy(code, sync->in_r.code, sizeof code);
@@ -769,6 +776,10 @@ void mc_pairing_respond(mc_sync *sync, mc_sync_conn *c, mc_channel *ch) {
 
   if ((st = send_side(sync, ch, MC_MSG_PAIR_READY, &me)) != MC_OK) goto done;
   mc_sync_track_pairing(sync, ch, 1);
+  /* Cancelled since the code was shown, before there was a channel to abort. */
+  mc_mutex_lock(&sync->lock);
+  if (sync->in_cancel) mc_channel_abort(ch);
+  mc_mutex_unlock(&sync->lock);
   /* The user may take a while to type the code. */
   mc_channel_set_timeout(ch, CODE_WAIT_MS);
   unsigned char peer_key[MC_SYNC_KEY_LEN];
@@ -784,6 +795,7 @@ void mc_pairing_respond(mc_sync *sync, mc_sync_conn *c, mc_channel *ch) {
   attempts = MC_PAIR_MAX_FAILURES - sync->in_r.failures;
   mc_mutex_unlock(&sync->lock);
 
+  if (st == MC_OK && cancelled) st = MC_ERR_NET; /* just as the right code came */
   if (st != MC_OK) {
     if (counted && !cancelled) {
       /* A guessed wrong. Tell it in the clear: its keys don't match ours. A may come

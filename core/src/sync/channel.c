@@ -169,16 +169,19 @@ void mc_channel_abort(mc_channel *ch) {
 /* Sends the armed notice if it fits in the socket's buffer now, then shuts down: only the
  * send side if it went, so the peer can read it (the channel's own thread stops receiving
  * by itself), else both. 1 if it went. By whichever thread mc_channel_cancel()'s bits leave
- * it to, the only one using the send side. */
+ * it to, the only one using the send side. Not through sbuf: the channel's own thread may be
+ * reading ahead into it. */
 static int send_notice(mc_channel *ch, int frame_whole) {
+  unsigned char frame[MC_FRAME_HDR_LEN + 1 + MC_CHANNEL_NOTICE_MAX + MC_NOISE_TAG_LEN];
+  unsigned char *buf = frame + MC_FRAME_HDR_LEN;
   size_t len = ch->notice_len;
   mc_status st = MC_ERR_NET;
   if (frame_whole && ch->encrypted && !ch->broken) {
-    ch->sbuf[0] = ch->notice_type;
-    memcpy(ch->sbuf + 1, ch->notice, len);
-    st = mc_noise_encrypt(&ch->send, NULL, 0, ch->sbuf, len + 1, ch->sbuf);
-    if (st == MC_OK) st = mc_frame_send_in_place(ch->sock, ch->sbuf, len + 1 + MC_NOISE_TAG_LEN, 0);
-    mbedtls_platform_zeroize(ch->sbuf, len + 1 + MC_NOISE_TAG_LEN);
+    buf[0] = ch->notice_type;
+    memcpy(buf + 1, ch->notice, len);
+    st = mc_noise_encrypt(&ch->send, NULL, 0, buf, len + 1, buf);
+    if (st == MC_OK) st = mc_frame_send_in_place(ch->sock, buf, len + 1 + MC_NOISE_TAG_LEN, 0);
+    mbedtls_platform_zeroize(frame, sizeof frame);
   }
   if (st != MC_OK) {
     mc_socket_shutdown(ch->sock);

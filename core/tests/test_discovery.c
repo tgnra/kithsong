@@ -138,7 +138,7 @@ static int fake_announce(int sock, const char *instance, const char *dev, const 
   extra[0].data.srv.name = str("fake-peer.local.");
   extra[1] = txt(instance, "v", version);
   extra[2] = txt(instance, "dev", dev);
-  extra[3] = txt(instance, "name", "Fake");
+  extra[3] = txt(instance, "name", "Fak\xC3\xA9\xE2\x82"); /* ends inside a character */
   extra[4] = txt(instance, "kind", kind);
   extra[5] = txt(instance, "grp", "");
   extra[6] = txt(instance, "vmin", vmin ? vmin : "");
@@ -273,6 +273,7 @@ int main(void) {
     seen_peer pf;
     CHECK(wait_for(&seen_by_a, FAKE_DEV, 1, NULL, 1500, &pf) >= 0);
     CHECK_STR(pf.kind, "phone");
+    CHECK_STR(pf.name, "Fak\xC3\xA9");
     CHECK(pf.port == 4242);
     CHECK(pf.address[0]); /* from the packet's source address */
     CHECK(pf.version == 1 && pf.min_version == -1);

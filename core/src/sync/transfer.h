@@ -60,6 +60,10 @@ extern int mc_transfer_test_old_sender;
  * call (NULL: none); finalize it once done. */
 int mc_transfer_track_satisfied(mc_library *lib, sqlite3_stmt **cache, const mc_plan_track *t);
 
+/* mc_sync_verify() through c, so that the API isn't held up meanwhile, for a thread of sync's
+ * own. */
+void mc_transfer_verify(mc_sync *sync, mc_sync_conn *c, mc_verify_mode mode);
+
 /* Whether this device's weekly deep check is due, or has a run to finish. */
 int mc_transfer_deep_due(mc_sync_db *sdb);
 /* Goes on with the weekly deep check through c, on a thread of its own, until it's over or stop

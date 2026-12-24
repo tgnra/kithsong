@@ -687,7 +687,7 @@ static void takeover_main(void *arg) {
   /* The files a reinstalled device has are checked before anything is fetched over them. */
   if (reinstall) {
     set_state(sync, MC_TAKEOVER_CHECKING, 0, 0, MC_OK);
-    mc_sync_verify(sync, MC_VERIFY_DEEP, NULL);
+    mc_transfer_verify(sync, &c, MC_VERIFY_DEEP);
   }
   int checked = 0;
   while (!mc_sync_is_stopping(sync)) {
@@ -711,7 +711,7 @@ static void takeover_main(void *arg) {
     if (!checked) {
       /* Nothing more to fetch: what's here is checked, and looked at again. */
       set_state(sync, MC_TAKEOVER_CHECKING, total, done, MC_OK);
-      mc_sync_verify(sync, MC_VERIFY_FAST, NULL);
+      mc_transfer_verify(sync, &c, MC_VERIFY_FAST);
       checked = 1;
       continue;
     }

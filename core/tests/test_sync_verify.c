@@ -838,6 +838,43 @@ int main(int argc, char **argv) {
   mc_sleep_ms(5);
   if (!done) CHECK(group_int(&a, "SELECT deep_check_ms = 0 FROM local") == 1);
 
+  /* An original the archive got from a member may be the only one left, so it's kept too: one
+   * only touched is fine, and one whose bytes changed stays until a good copy has come. */
+  track_ref t7;
+  add_track(&c, "Low", "Things", 1994, "Seven", 7, 330, &t7);
+  CHECK(sync_now(&a, &c, &ra, &rx) == MC_OK);
+  CHECK(sync_now(&a, &c, &ra, &rx) == MC_OK);
+  snprintf(sql, sizeof sql, "SELECT path FROM files WHERE track_uid = '%s'"
+                            " AND source_peer_uid IS NOT NULL", t7.uid);
+  rel[0] = '\0';
+  query_text(mc_library_db(a.lib), sql, rel, sizeof rel);
+  CHECK(rel[0]);
+  snprintf(sql, sizeof sql, "SELECT uid FROM files WHERE track_uid = '%s'", t7.uid);
+  query_text(mc_library_db(a.lib), sql, t7.file, sizeof t7.file); /* the archive's row */
+  abs_path(&a, rel, p, sizeof p);
+  make_old(p);
+  CHECK(mc_sync_verify(a.sync, MC_VERIFY_FAST, &v) == MC_OK);
+  CHECK(v.deleted == 0 && mc_file_exists(p));
+  CHECK(file_rows(&a, &t7) == 1 && failed_state(&a, &t7) == MC_CHECK_OK);
+  {
+    FILE *f = mc_fopen(p, "ab");
+    CHECK(f != NULL);
+    if (f) {
+      fputs("extra", f);
+      fclose(f);
+    }
+  }
+  for (int i = 0; i < 2; i++) {
+    CHECK(mc_sync_verify(a.sync, MC_VERIFY_FAST, &v) == MC_OK);
+    CHECK(v.deleted == 0 && mc_file_exists(p));
+    CHECK(file_rows(&a, &t7) == 1 && failed_state(&a, &t7) == MC_CHECK_CORRUPT);
+  }
+  CHECK(sync_now(&a, &c, &ra, &rx) == MC_OK);
+  CHECK(ra.files_received == 1 && mc_file_exists(p) && file_rows(&a, &t7) == 1);
+  query_text(mc_library_db(a.lib), sql, t7.file, sizeof t7.file);
+  CHECK(mc_sync_verify(a.sync, MC_VERIFY_DEEP, &v) == MC_OK);
+  CHECK(v.deleted == 0 && failed_state(&a, &t7) == MC_CHECK_OK);
+
   dev_stop(&a);
   dev_stop(&b);
   dev_stop(&c);

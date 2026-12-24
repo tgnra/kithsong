@@ -779,7 +779,8 @@ typedef struct mc_verify_result {
   int64_t ok;
   int64_t failed;  /* missing, changed or corrupt */
   int64_t deleted; /* failed copies from peers, deleted with their rows so they are fetched
-                    * again; originals imported here are never deleted */
+                    * again; originals imported here are never deleted, nor any
+                    * original an archive holds */
 } mc_verify_result;
 
 /* Then writes sync_status if the open library is the group's. Blocks (a deep check reads

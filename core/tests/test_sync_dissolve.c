@@ -316,6 +316,13 @@ int main(int argc, char **argv) {
   group_edit(&a, sql);
   group_edit(&a, "INSERT INTO scrobble_queue (played_at_s, artist, track) VALUES (1700000000, 'Low', 'Words')");
 
+  /* A device that mistyped A's code and never came back: its code has run out, so it doesn't
+   * keep the group. */
+  mc_mutex_lock(&a.sync->lock);
+  a.sync->in_active = 1;
+  a.sync->in_expires_ms = mc_mono_ms() - 1;
+  mc_mutex_unlock(&a.sync->lock);
+
   /* A removes B, the last other member: B hears of it, and A's group goes. */
   CHECK(mc_sync_remove_device(a.sync, b.uid) == MC_OK);
   CHECK(wait_dissolved(&a, 0, WAIT_MS));

@@ -2613,7 +2613,9 @@ static int alone_in_group(mc_sync_db *sdb, const char *self) {
  * telling of a removed member is under way (the scheduler looks again). 1 if it did. */
 static int dissolve_if_alone(mc_sync *sync) {
   mc_mutex_lock(&sync->lock);
-  int busy = sync->out_active || sync->in_active || sync->in_conn || sync->dissolving ||
+  /* A requester that never came back after a wrong code counts only while its code would. */
+  int code_out = sync->in_active && mc_mono_ms() < sync->in_expires_ms;
+  int busy = sync->out_active || code_out || sync->in_conn || sync->dissolving ||
              sync->dissolve_telling || sync->stopping;
   for (int i = 0; i < sync->npeers && !busy; i++) busy = sync->peers[i].busy;
   if (!busy) sync->dissolving = 1;

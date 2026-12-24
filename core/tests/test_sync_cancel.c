@@ -126,6 +126,7 @@ typedef struct dev {
   mc_cond c;
   char code[MC_PAIR_CODE_LEN + 1];
   int codes;
+  int cancel_code; /* the user cancels the pairing as soon as the code shows */
   int results;
   mc_pair_reason reason;
   done_event done[MAX_EVENTS];
@@ -139,8 +140,10 @@ static void on_pair_code(void *user, const char *code, const char *name, int att
   mc_mutex_lock(&d->m);
   snprintf(d->code, sizeof d->code, "%s", code);
   d->codes++;
+  int cancel = d->cancel_code;
   mc_cond_broadcast(&d->c);
   mc_mutex_unlock(&d->m);
+  if (cancel) mc_sync_pair_cancel(d->sync);
 }
 
 static void on_pair_result(void *user, const mc_pair_result *r) {
@@ -412,6 +415,36 @@ int main(int argc, char **argv) {
   add_album(&a, "Things", 3, 3000);
   CHECK(mc_sync_cancel(NULL, NULL) == MC_ERR_INVALID_ARG);
   CHECK(mc_sync_cancel(b.sync, "not a uid") == MC_ERR_INVALID_ARG);
+
+  /* B's user cancels while its code is only just showing: A can't pair with it any more. */
+  b.cancel_code = 1;
+  CHECK(mc_sync_pair_request_address(a.sync, "127.0.0.1", mc_sync_port(b.sync)) == MC_OK);
+  uint64_t gone = mc_mono_ms() + WAIT_MS;
+  for (int entered = 0; mc_mono_ms() < gone; mc_sleep_ms(20)) {
+    char code[MC_PAIR_CODE_LEN + 1];
+    mc_mutex_lock(&b.m);
+    int shown = b.codes, over = b.results;
+    memcpy(code, b.code, sizeof code);
+    mc_mutex_unlock(&b.m);
+    mc_mutex_lock(&a.m);
+    over = over && a.results;
+    mc_mutex_unlock(&a.m);
+    if (over) break;
+    if (shown && !entered) entered = mc_sync_pair_enter(a.sync, code) == MC_OK;
+  }
+  /* Failed rather than cancelled if the code was typed before A saw B go. */
+  CHECK(a.results == 1 && (a.reason == MC_PAIR_CANCELLED || a.reason == MC_PAIR_FAILED));
+  CHECK(b.results == 1 && b.reason == MC_PAIR_CANCELLED);
+  b.cancel_code = 0;
+  /* Each reports before its pairing is quite over. */
+  for (int busy = 1; busy && mc_mono_ms() < gone; mc_sleep_ms(20)) {
+    mc_mutex_lock(&a.sync->lock);
+    busy = a.sync->out_active;
+    mc_mutex_unlock(&a.sync->lock);
+    mc_mutex_lock(&b.sync->lock);
+    busy |= b.sync->in_conn || b.sync->in_active;
+    mc_mutex_unlock(&b.sync->lock);
+  }
 
   CHECK(pair(&a, &b) == MC_PAIR_PAIRED);
   sync_everything(&b, b.uid);

@@ -1675,7 +1675,8 @@ finishes too.
   give a lasting record of what arrived.
 - `mc_sync_verify(fast)` compares `size_bytes` and `mtime_ms`, and `mc_sync_verify(deep)`
   re-hashes against `files.sha256`. A fast check runs after each sync, and a deep one weekly
-  or on demand. Failed copies from peers are deleted and fetched again in the next session.
+  or on demand. Failed copies from peers are deleted and fetched again in the next session,
+  but for the originals an archive holds (see [Failed originals](#failed-originals)).
   - The fast check after a session runs after reconcile, so a file it deletes is fetched
     again in the following session.
   - A check tells three cases apart:
@@ -1695,7 +1696,13 @@ finishes too.
 
 A check never deletes originals imported on the device, since there may be no other copy. They
 keep their rows, and are noted in `file_failed` in `library.db`, which belongs to this device
-alone:
+alone.
+
+On an archive that goes for the originals it got from peers too, since the device that imported
+one deletes its own once the archive has a verified copy. Such a file whose size or time
+changed is judged by its recorded hash, even in a fast check: if the hash still matches, it was
+only touched and its row takes the new time. Otherwise it's corrupt, as it isn't the file the
+peer sent.
 
 - A missing or corrupt one doesn't satisfy anything and isn't offered to anyone. So the track
   counts as missing here, and the next session fetches it from whichever member has it. Once
