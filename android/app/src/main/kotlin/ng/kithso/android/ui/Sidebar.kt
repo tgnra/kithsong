@@ -53,9 +53,11 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -94,14 +96,16 @@ private fun sidebarRowHeight(fontScale: Float): Dp = maxOf(SidebarRowHeight, 24.
 
 /**
  * How tall the sidebar has to be to show, without scrolling, its pages and, beneath the
- * divider, Library stats, Sync, Import and Settings. Recents go between them and scroll.
+ * divider, Import, Settings and the sync pill. Recents go between them and scroll.
  * [windowLayout] wants this much room under the top bar for the tablet layout.
  */
 internal fun sidebarFixedHeight(fontScale: Float): Dp {
     val row = sidebarRowHeight(fontScale)
     val pages = 2 + TabletSection.entries.size - 1 // Home and Search; Albums to Album groups
-    val pinned = 4 // Library stats, Sync, Import and Settings
-    return SidebarGap + row * pages + SidebarGap + 1.dp + SidebarGap + row * pinned + SidebarGap
+    val pinned = 2 // Import and Settings
+    val pill = maxOf(PillHeight, 40.dp * fontScale + 16.dp) // two lines of text
+    // Gaps above the pages, after Search and after the rest; below the divider, Settings and the pill.
+    return row * pages + SidebarGap * 3 + 1.dp + SidebarGap + row * pinned + SidebarGap + pill + SidebarGap
 }
 
 /**
@@ -114,12 +118,13 @@ internal fun sidebarRecentsShown(height: Dp, fontScale: Float, available: Int): 
 }
 
 /**
- * The tablet layout's sidebar, as the desktops'. Library stats, Sync, Import and Settings stay
- * at the bottom; what's above scrolls, and Recents lists as many as fit ([sidebarRecentsShown]).
- * The picked entry is [page] if the sidebar opened one, else [section]. [binDot] marks Sync
- * while deletes wait for a sync, as the phone's menu does, and so does a lost archive this
- * tablet may replace. The sync pill is pinned below, but on the Sync page, which has its own.
- * It's clear, over the layout's backdrop, as the top bar is ([TabletLayout]).
+ * The tablet layout's sidebar, as the desktops'. Import and Settings stay at the bottom, the
+ * sync pill in the Sync row's place (the row itself while this tablet is in no group). The pill
+ * opens the Sync page, which has its own. What's above scrolls, and Recents lists as many as fit
+ * ([sidebarRecentsShown]). The picked entry is [page] if the sidebar opened one, else [section].
+ * [binDot] marks the pill while deletes wait for a sync, as the phone's menu does, and so does a
+ * lost archive this tablet may replace. It's clear, over the layout's backdrop, as the top bar is
+ * ([TabletLayout]).
  */
 @Composable
 internal fun Sidebar(
@@ -194,38 +199,48 @@ internal fun Sidebar(
             }
             HorizontalDivider()
             Spacer(Modifier.height(SidebarGap))
-            SidebarRow(
-                stringResource(R.string.sync),
-                page == Page.Sync,
-                row,
-                icon = Icons.Sync,
-                // While syncing, a ring of how far it has come in the icon's place.
-                leading = syncProgress(status)?.let { progress ->
-                    {
-                        val offer = binDot || status.offer?.asked == true
-                        val description = stringResource(if (binDot) R.string.sync_bin_waiting else R.string.sync_offer_title_tablet)
-                        BadgedBox(badge = { if (offer) Badge() }) {
-                            SyncRing(progress, contentDescription = if (offer) description else null)
-                        }
-                    }
-                },
-                badge = binDot || status.offer?.asked == true,
-                badgeDescription = stringResource(if (binDot) R.string.sync_bin_waiting else R.string.sync_offer_title_tablet),
-            ) { onPage(Page.Sync) }
             ImportRow(importPickers, importRunning, row)
             SidebarRow(stringResource(R.string.settings), page == Page.Settings, row, icon = Icons.Settings) { onPage(Page.Settings) }
             Spacer(Modifier.height(SidebarGap))
-            // Pinned below the rest: what the next sync would copy. Sync now is on the Sync page.
-            if (status.inGroup && page != Page.Sync) {
-                Surface(
-                    shape = RoundedCornerShape(20.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            // The sync pill in the Sync row's place: what the next sync would copy, opening
+            // the Sync page, which has its own. The dot marks deletes waiting for a sync or a
+            // device's offer, as the row's did. While this tablet is in no group there's nothing
+            // for the pill to say, but Sync is where it joins one, so the row stays until then.
+            val offered = status.offer?.asked == true
+            val dotText = stringResource(if (binDot) R.string.sync_bin_waiting else R.string.sync_offer_title_tablet)
+            if (!status.inGroup) {
+                SidebarRow(
+                    stringResource(R.string.sync),
+                    page == Page.Sync,
+                    row,
+                    icon = Icons.Sync,
+                    badge = binDot || offered,
+                    badgeDescription = dotText,
+                ) { onPage(Page.Sync) }
+                Spacer(Modifier.height(SidebarGap))
+            } else if (page != Page.Sync) {
+                val syncLabel = stringResource(R.string.sync)
+                BadgedBox(
+                    badge = { if (binDot || offered) Badge() },
                     modifier = Modifier.fillMaxWidth().padding(bottom = SidebarGap),
                 ) {
-                    val showIssues = rememberSyncIssues(syncer)
-                    SyncPillContent(
-                        status, onSyncNow = null, onCancel = { syncer.cancelSync() }, onDetails = showIssues,
-                    )
+                    // Its own onClick, so the ripple keeps to the pill's shape. TalkBack hears what
+                    // it opens, which its text doesn't say, and what the dot means.
+                    Surface(
+                        onClick = { onPage(Page.Sync) },
+                        shape = RoundedCornerShape(20.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier.fillMaxWidth().semantics {
+                            role = Role.Button
+                            onClick(label = syncLabel, action = null)
+                            if (binDot || offered) stateDescription = dotText
+                        },
+                    ) {
+                        val showIssues = rememberSyncIssues(syncer)
+                        SyncPillContent(
+                            status, onSyncNow = null, onCancel = { syncer.cancelSync() }, onDetails = showIssues,
+                        )
+                    }
                 }
             }
         }

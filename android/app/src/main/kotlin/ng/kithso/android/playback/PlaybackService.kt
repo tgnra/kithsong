@@ -230,9 +230,20 @@ class PlaybackService : MediaLibraryService() {
             } else {
                 MediaSession.ConnectionResult.DEFAULT_UNTRUSTED_SESSION_AND_LIBRARY_COMMANDS
             }
-            return MediaSession.ConnectionResult.AcceptedResultBuilder(session, controller)
+            val result = MediaSession.ConnectionResult.AcceptedResultBuilder(session, controller)
                 .setAvailableSessionCommands(commands.buildUpon().add(SHUFFLE_ON).add(SHUFFLE_OFF).build())
-                .build()
+            // The framework session's queue is only published while the media notification
+            // controller may read the timeline, so without it Android Auto has no queue to
+            // show and its queue button goes. The app's own UI reads the player directly and
+            // the notification shows the track and its buttons only, so nothing else needs it.
+            if (session.isMediaNotificationController(controller)) {
+                result.setAvailablePlayerCommands(
+                    MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS.buildUpon()
+                        .remove(Player.COMMAND_GET_TIMELINE)
+                        .build()
+                )
+            }
+            return result.build()
         }
 
         override fun onCustomCommand(

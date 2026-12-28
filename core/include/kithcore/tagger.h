@@ -205,9 +205,10 @@ typedef enum mc_import_event {
   MC_IMPORT_EV_OFFLINE,      /* arg: 1 when MusicBrainz can't be reached, 0 when it can again */
   MC_IMPORT_EV_SLOW,         /* arg: an mc_import_slow, why matching is taking longer than
                               * usual; MC_IMPORT_SLOW_NONE once it no longer is */
-  MC_IMPORT_EV_ITEM_ADDED    /* arg: the new item's index, always the last: a file the user
-                              * split off into a single of its own (mc_import_split). Items
-                              * are only ever added at the end, so earlier indices stay. */
+  MC_IMPORT_EV_ITEM_ADDED    /* arg: the new item's index: a file the user split off into a
+                              * single of its own (mc_import_split), or one of those that
+                              * mc_import_add brought, in order. Items are only ever added at
+                              * the end, so earlier indices stay. */
 } mc_import_event;
 
 /* Why matching is slower than usual (MC_IMPORT_EV_SLOW, mc_import_slow_reason()): for the UI
@@ -336,6 +337,17 @@ mc_status mc_import_start(mc_library *lib, const char *const *paths, int path_co
                           const mc_import_options *opts, mc_import_fn callback, void *user,
                           mc_import **out);
 
+/* Adds more folders and/or files to a session, running or finished: once the import thread gets
+ * to it (after the item it's on, or the first scan), they're scanned and grouped by themselves,
+ * and their items join the end of the list (MC_IMPORT_EV_ITEM_ADDED for each) to be matched like
+ * the rest. Files that wait in the session already are left out, but not those of a zip, which is
+ * extracted again. MC_IMPORT_EV_IDLE follows, also when there was no music in them. */
+mc_status mc_import_add(mc_import *imp, const char *const *paths, int path_count);
+
+/* Whether the session has work queued or in hand, so that an MC_IMPORT_EV_IDLE is still to come:
+ * for a frontend that gets its events late, as one may be from before what it asked for since. */
+int mc_import_busy(mc_import *imp);
+
 /* Stops the session, waits for the import thread and frees everything. Work already
  * written stays written. Don't call it from the callback. */
 void mc_import_free(mc_import *imp);
@@ -347,7 +359,11 @@ void mc_import_item_free(mc_import_item *item);
 /* Resolving an item that needs review. These queue work for the import thread; progress is
  * reported through MC_IMPORT_EV_ITEM_CHANGED. */
 mc_status mc_import_accept(mc_import *imp, int item, int match);
-mc_status mc_import_accept_as_is(mc_import *imp, int item); /* keep existing tags */
+/* Keeps the existing tags. The library's copy also gets what they lack and the import worked out:
+ * the title and track number from the file name (or as placed in the "Existing tags" match), and
+ * the album and its artist from the files it came with. Also for an item that's waiting or being
+ * looked up on MusicBrainz, which is then skipped: nothing that finds is used. */
+mc_status mc_import_accept_as_is(mc_import *imp, int item);
 /* Takes file `file` off the track it's on in match `match` of an item in review, for the
  * user to put on another (mc_import_assign). In a release, files on tracks only by their
  * numbers (by_number) stay where they are, and no others are put on theirs. Queued; nothing

@@ -1851,7 +1851,9 @@ static LRESULT CALLBACK wnd_proc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
       }
       break;
-    case WM_CONTEXTMENU: /* from the strip: the edge of the bar overlaps the title, or the keyboard (lp -1) */
+    case WM_CONTEXTMENU:
+      if (import_view_on_context_menu((HWND)wp, lp)) return 0;
+      /* from the strip: the edge of the bar overlaps the title, or the keyboard (lp -1) */
       if ((HWND)wp != g_app.now_playing) break;
       if (lp == -1) {
         now_playing_menu(now_playing_menu_point());

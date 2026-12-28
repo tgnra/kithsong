@@ -31,8 +31,9 @@ void import_view_set_font(HFONT font);
 void import_view_show(BOOL show);
 void import_view_layout(int x, int y, int w, int h, UINT dpi);
 
-/* Starts importing the given UTF-8 paths. Returns FALSE if an import is still running, or
- * the user keeps the last one, which has items that need a decision. */
+/* Starts importing the given UTF-8 paths, or adds them to the open session while it's running or
+ * has items that need a decision (mc_import_add); one with nothing left to do is replaced.
+ * Returns FALSE, after telling the user why, if it couldn't. */
 BOOL import_view_start(const char *const *paths, int count);
 void import_view_browse(void);
 /* For screenshots (--page import, import-review): starts the demo import (kithcore/demo.h)
@@ -52,5 +53,7 @@ void import_view_on_event(WPARAM wp, LPARAM lp);
 /* Returns TRUE if cmd belonged to the import view. */
 BOOL import_view_on_command(int id);
 BOOL import_view_on_notify(const NMHDR *nm);
+/* WM_CONTEXTMENU: an item's menu, to have it keep its existing tags. TRUE if from the list. */
+BOOL import_view_on_context_menu(HWND from, LPARAM lp);
 
 #endif

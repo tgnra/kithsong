@@ -19,7 +19,9 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -122,6 +124,7 @@ fun SearchScreen(
                 )
             }
             LazyColumn(
+                state = rememberSearchListState(results),
                 contentPadding = pageSides()
                     .add(WindowInsets(bottom = bottomPadding))
                     .asPaddingValues(),
@@ -150,6 +153,24 @@ fun rememberSearchResults(source: LibrarySource, query: String): SearchResults? 
         results = source.search(query)
     }
     return results.takeIf { query.isNotBlank() }
+}
+
+/**
+ * The results list's state. A new result set's sections can come back in a different order —
+ * the order is the best match first — landing them above what was on top; without this the list
+ * stays anchored to the old top item, scrolled past them. Instead it glides back to the top.
+ * A set with the same section order keeps the scroll, as what was being read stays in place.
+ */
+@Composable
+fun rememberSearchListState(found: SearchResults?): LazyListState {
+    val state = rememberLazyListState()
+    var lastOrder by remember { mutableStateOf<List<SearchResults.Kind>?>(null) }
+    LaunchedEffect(found) {
+        val order = found?.order
+        if (order != null && lastOrder != null && order != lastOrder) state.animateScrollToItem(0)
+        lastOrder = order
+    }
+    return state
 }
 
 /**

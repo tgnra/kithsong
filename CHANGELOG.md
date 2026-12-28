@@ -2,6 +2,23 @@
 
 What has been changed in each release of Kithsong, newest first.
 
+## 1.0.7
+
+### All Platforms
+
+- Importing with existing tags keeps them and also writes what the import worked out to the library's copies: titles and track numbers from file names, and the album and album artist of files that lack them
+
+### Desktop
+
+- Folders and files dropped on the window (or chosen) while an import is running, or has items waiting for a decision, are added to it
+- Items in an import have a right-click menu to skip MusicBrainz and use their existing tags, also while they're waiting or being looked up
+
+### Android
+
+- The tablet sidebar has the sync pill in place of the Sync button, which opens the Sync page
+- Search results scroll back to the top when their sections change order
+- The media notification no longer publishes the queue, so Android Auto doesn't show its queue button
+
 ## 1.0.6
 
 ### All Platforms

@@ -7,9 +7,9 @@ import org.junit.Test
 
 class SidebarTest {
     @Test
-    fun `the fixed part is the pages and the four rows under the divider`() {
-        // 8 + 6 rows of 44 + 8, the divider, 8 + 4 rows of 44 + 8
-        assertEquals(473f, sidebarFixedHeight(1f).value, 0.01f)
+    fun `the fixed part is the pages, two rows under the divider and the sync pill`() {
+        // 6 rows of 44 with 3 gaps of 8, the divider, 8 + 2 rows of 44 + 8 + the pill's 64 + 8
+        assertEquals(465f, sidebarFixedHeight(1f).value, 0.01f)
     }
 
     @Test

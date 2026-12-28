@@ -673,6 +673,7 @@ fun MainScreen(
                 .padding(top = with(density) { statusBarPx.toDp() } + HeaderHeight),
         ) {
             LazyColumn(
+                state = rememberSearchListState(found),
                 // Clear of the keyboard as well as the mini player.
                 contentPadding = sides
                     .add(WindowInsets(bottom = bottomPadding).union(WindowInsets.ime))

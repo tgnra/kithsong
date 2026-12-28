@@ -108,6 +108,9 @@ struct import_view {
   gboolean *unreachable; /* by item: in review because MusicBrainz couldn't be reached */
   int unreachable_count;
   GtkWidget *groups[NUM_GROUPS], *lists[NUM_GROUPS];
+  GtkWidget *menu; /* the items' right-click menu, and the item it's for */
+  int menu_item;
+  GSimpleAction *existing_tags;
 
   review *rev; /* open review dialog, if any */
 };
@@ -332,7 +335,7 @@ static void update_status(import_view *v) {
                 counts[MC_IMPORT_FAILED];
 
   count_text(MC_STR_IMPORT_IMPORTED, counts[MC_IMPORT_DONE], imported, sizeof imported);
-  if (!v->states) {
+  if (!v->states || (!v->item_count && !v->idle)) { /* or none yet, and more being added */
     count_text(MC_STR_IMPORT_SCANNING_FILES, v->scanned_files, text, sizeof text);
   } else if (v->item_count == 0) {
     g_strlcpy(text, mc_str(MC_STR_IMPORT_NO_MUSIC), sizeof text);
@@ -479,7 +482,8 @@ static void on_event(import_view *v, mc_import_event ev, int arg) {
         refresh_row(v, i);
       }
       break;
-    case MC_IMPORT_EV_ITEM_ADDED: /* a file split off into a single: always the last */
+    case MC_IMPORT_EV_ITEM_ADDED: /* a file split off into a single, or added to the import (add_to_import) */
+      v->idle = FALSE; /* it's matched next */
       if (arg != v->item_count) break;
       v->states = g_renew(mc_import_state, v->states, (size_t)arg + 2);
       v->unreachable = g_renew(gboolean, v->unreachable, (size_t)arg + 2);
@@ -507,6 +511,7 @@ static void on_event(import_view *v, mc_import_event ev, int arg) {
       break;
     }
     case MC_IMPORT_EV_IDLE:
+      if (mc_import_busy(v->imp)) break; /* from before something asked for since: another follows */
       v->idle = TRUE;
       /* Nothing is queued, so a pending file was taken up (or turned out not to apply). */
       if (v->rev && (v->rev->pending.active || v->rev->edit.active)) {
@@ -534,18 +539,18 @@ static int undecided(const import_view *v) {
   return count;
 }
 
-typedef struct next_import {
-  GtkWidget *view;
-  char **paths;
-} next_import;
-
-/* The user has said whether to leave out what the last import still had waiting. */
-static void start_next(void *user, gboolean closed) {
-  next_import *n = user;
-  if (closed) import_view_start(n->view, (const char *const *)n->paths, (int)g_strv_length(n->paths));
-  g_object_unref(n->view);
-  g_strfreev(n->paths);
-  g_free(n);
+/* Adds paths to the open session: the import thread scans and matches them after the rest. */
+static gboolean add_to_import(import_view *v, const char *const *paths, int count) {
+  mc_status st = mc_import_add(v->imp, paths, count);
+  if (st != MC_OK) {
+    char *body = mc_format_alloc(mc_str(MC_STR_IMPORT_START_FAILED), MC_S(mc_status_str(st)));
+    alert(v->root, mc_str(MC_STR_LINUX_IMPORT_CANT_TITLE), body);
+    mc_free(body);
+    return FALSE;
+  }
+  v->idle = FALSE;
+  update_status(v);
+  return TRUE;
 }
 
 gboolean import_view_start(GtkWidget *view, const char *const *paths, int count) {
@@ -555,20 +560,7 @@ gboolean import_view_start(GtkWidget *view, const char *const *paths, int count)
     alert(view, mc_str(MC_STR_LINUX_IMPORT_CANT_TITLE), mc_str(MC_STR_IMPORT_NO_LIBRARY_TEXT));
     return FALSE;
   }
-  if (v->imp && !v->idle) {
-    alert(view, mc_str(MC_STR_IMPORT_RUNNING_TITLE), mc_str(MC_STR_IMPORT_RUNNING_TEXT));
-    return FALSE;
-  }
-  if (undecided(v)) {
-    next_import *n = g_new(next_import, 1);
-    GStrvBuilder *copy = g_strv_builder_new();
-    for (int i = 0; i < count; i++) g_strv_builder_add(copy, paths[i]);
-    n->paths = g_strv_builder_end(copy);
-    g_strv_builder_unref(copy);
-    n->view = g_object_ref(view);
-    import_view_confirm_close(view, start_next, n);
-    return TRUE;
-  }
+  if (import_view_needs_confirm(view)) return add_to_import(v, paths, count);
   close_session(v);
   v->idle = FALSE;
 
@@ -1794,6 +1786,111 @@ static void on_row_activated(GtkListBox *list, GtkListBoxRow *row, gpointer data
   open_review(data, GPOINTER_TO_INT(g_object_get_data(G_OBJECT(row), "item")));
 }
 
+/* --- The items' menu --- */
+
+/* Whether item idx can still be told to keep its existing tags: not while it's being written, nor
+ * once it was imported with them or skipped as in the library already. */
+static gboolean can_use_existing(import_view *v, int idx) {
+  mc_import_item *it;
+  if (!v->imp || idx < 0 || idx >= v->item_count || mc_import_item_get(v->imp, idx, &it) != MC_OK) return FALSE;
+  gboolean ok = it->file_count > 0 && it->state != MC_IMPORT_WRITING &&
+                it->outcome != MC_IMPORT_OUTCOME_DUPLICATE;
+  if (it->state == MC_IMPORT_DONE) /* with the "Existing tags" match too, which the user numbered */
+    ok = ok && it->chosen >= 0 && it->chosen < it->match_count && !it->matches[it->chosen].existing_tags;
+  mc_import_item_free(it);
+  return ok;
+}
+
+static void on_existing_tags(GSimpleAction *action, GVariant *param, gpointer data) {
+  (void)action;
+  (void)param;
+  import_view *v = data;
+  if (!can_use_existing(v, v->menu_item)) return; /* it may have moved on under the menu */
+  if (mc_import_accept_as_is(v->imp, v->menu_item) != MC_OK) {
+    alert(v->root, mc_str(MC_STR_LINUX_IMPORT_ITEM_BUSY_TITLE), mc_str(MC_STR_IMPORT_ITEM_BUSY));
+    return;
+  }
+  v->idle = FALSE;
+  update_status(v);
+}
+
+static void popup_item_menu(import_view *v, GtkListBoxRow *row, GtkWidget *widget, double x, double y) {
+  graphene_point_t at;
+  if (!gtk_widget_compute_point(widget, gtk_widget_get_parent(v->menu), &GRAPHENE_POINT_INIT((float)x, (float)y), &at))
+    return;
+  v->menu_item = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(row), "item"));
+  g_simple_action_set_enabled(v->existing_tags, can_use_existing(v, v->menu_item));
+  gtk_popover_set_pointing_to(GTK_POPOVER(v->menu), &(GdkRectangle){(int)at.x, (int)at.y, 1, 1});
+  gtk_popover_popup(GTK_POPOVER(v->menu));
+}
+
+/* Right-click, or a long press on a touchscreen, on an item. */
+static void on_item_click(GtkGesture *gesture, double x, double y, import_view *v) {
+  GtkWidget *list = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(gesture));
+  GtkListBoxRow *row = gtk_list_box_get_row_at_y(GTK_LIST_BOX(list), (int)y);
+  if (!row) return;
+  gtk_gesture_set_state(gesture, GTK_EVENT_SEQUENCE_CLAIMED); /* not opening it too */
+  popup_item_menu(v, row, list, x, y);
+}
+
+static void on_item_released(GtkGestureClick *click, int n_press, double x, double y, gpointer data) {
+  (void)n_press;
+  on_item_click(GTK_GESTURE(click), x, y, data);
+}
+
+static void on_item_long_press(GtkGestureLongPress *press, double x, double y, gpointer data) {
+  on_item_click(GTK_GESTURE(press), x, y, data);
+}
+
+/* The Menu key or Shift+F10: the focused item's menu, under it. */
+static gboolean on_item_menu_key(GtkWidget *list, GVariant *args, gpointer data) {
+  (void)args;
+  GtkRoot *root = gtk_widget_get_root(list);
+  for (GtkWidget *w = root ? gtk_root_get_focus(root) : NULL; w && w != list; w = gtk_widget_get_parent(w)) {
+    if (!GTK_IS_LIST_BOX_ROW(w)) continue;
+    popup_item_menu(data, GTK_LIST_BOX_ROW(w), w, 0, gtk_widget_get_height(w));
+    return TRUE;
+  }
+  return FALSE;
+}
+
+static void add_item_menu_triggers(import_view *v, GtkWidget *list) {
+  GtkGesture *click = gtk_gesture_click_new();
+  gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(click), GDK_BUTTON_SECONDARY);
+  g_signal_connect(click, "released", G_CALLBACK(on_item_released), v);
+  gtk_widget_add_controller(list, GTK_EVENT_CONTROLLER(click));
+  GtkGesture *press = gtk_gesture_long_press_new();
+  gtk_gesture_single_set_touch_only(GTK_GESTURE_SINGLE(press), TRUE);
+  g_signal_connect(press, "pressed", G_CALLBACK(on_item_long_press), v);
+  gtk_widget_add_controller(list, GTK_EVENT_CONTROLLER(press));
+  GtkEventController *keys = gtk_shortcut_controller_new();
+  gtk_shortcut_controller_add_shortcut(
+    GTK_SHORTCUT_CONTROLLER(keys),
+    gtk_shortcut_new(gtk_keyval_trigger_new(GDK_KEY_Menu, 0), gtk_callback_action_new(on_item_menu_key, v, NULL)));
+  gtk_shortcut_controller_add_shortcut(
+    GTK_SHORTCUT_CONTROLLER(keys), gtk_shortcut_new(gtk_keyval_trigger_new(GDK_KEY_F10, GDK_SHIFT_MASK),
+                                                    gtk_callback_action_new(on_item_menu_key, v, NULL)));
+  gtk_widget_add_controller(list, keys);
+}
+
+/* Makes the menu, in box, which the lists are in. */
+static void add_item_menu(import_view *v, GtkWidget *box) {
+  GMenu *model = g_menu_new();
+  g_menu_append(model, mc_str_mnemonic(MC_STR_IMPORT_USE_EXISTING_TAGS), "import-item.existing-tags");
+  v->menu = gtk_popover_menu_new_from_model(G_MENU_MODEL(model));
+  g_object_unref(model);
+  gtk_popover_set_has_arrow(GTK_POPOVER(v->menu), FALSE);
+  gtk_widget_set_halign(v->menu, GTK_ALIGN_START);
+  gtk_widget_set_parent(v->menu, box);
+  GSimpleActionGroup *actions = g_simple_action_group_new();
+  v->existing_tags = g_simple_action_new("existing-tags", NULL);
+  g_signal_connect(v->existing_tags, "activate", G_CALLBACK(on_existing_tags), v);
+  g_action_map_add_action(G_ACTION_MAP(actions), G_ACTION(v->existing_tags));
+  g_object_unref(v->existing_tags); /* the group keeps it */
+  gtk_widget_insert_action_group(box, "import-item", G_ACTION_GROUP(actions));
+  g_object_unref(actions);
+}
+
 /* --- Widget --- */
 
 static int sort_by_item(GtkListBoxRow *a, GtkListBoxRow *b, gpointer data) {
@@ -1910,6 +2007,7 @@ GtkWidget *import_view_new(mc_library *lib, const import_view_callbacks *cb) {
     v->lists[g] = boxed_list();
     gtk_list_box_set_sort_func(GTK_LIST_BOX(v->lists[g]), sort_by_item, NULL, NULL);
     g_signal_connect(v->lists[g], "row-activated", G_CALLBACK(on_row_activated), v);
+    add_item_menu_triggers(v, v->lists[g]);
     v->groups[g] = adw_preferences_group_new();
     adw_preferences_group_set_title(ADW_PREFERENCES_GROUP(v->groups[g]), mc_str(group_titles[g]));
     adw_preferences_group_add(ADW_PREFERENCES_GROUP(v->groups[g]), v->lists[g]);
@@ -1931,6 +2029,7 @@ GtkWidget *import_view_new(mc_library *lib, const import_view_callbacks *cb) {
   gtk_box_append(GTK_BOX(session), v->retry_banner);
   gtk_box_append(GTK_BOX(session), clamp);
   gtk_box_append(GTK_BOX(session), page);
+  add_item_menu(v, session);
 
   v->root = gtk_stack_new();
   gtk_widget_add_css_class(v->root, "import-view");

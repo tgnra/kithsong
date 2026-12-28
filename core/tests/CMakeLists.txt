@@ -104,6 +104,7 @@ kithsong_test(test_too_big)
 target_link_libraries(test_too_big PRIVATE mc_miniz)  # builds the zip it imports
 kithsong_test(test_dupes)
 kithsong_test(test_import_dupes)
+kithsong_test(test_import_add)
 kithsong_test(test_delete)
 kithsong_test(test_organize)
 kithsong_test(test_transcode)

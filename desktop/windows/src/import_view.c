@@ -60,7 +60,7 @@ typedef struct view {
   mc_import_slow slow_reason; /* why matching is slow (MC_IMPORT_EV_SLOW) */
   BOOL slow_shown;   /* the line under the progress bar is laid out */
   BOOL skipped_tags; /* the banner's button was used; it stays hidden from then on */
-  BOOL long_paths_told; /* the session's long-path hint was shown */
+  int long_paths_told; /* how many files the session's long-path hint was shown for */
 
   HWND review; /* open review dialog, if any */
   int review_item;
@@ -361,7 +361,7 @@ static void close_session(void) {
   g_view.slow_reason = MC_IMPORT_SLOW_NONE;
   g_view.slow_shown = FALSE;
   g_view.skipped_tags = FALSE;
-  g_view.long_paths_told = FALSE;
+  g_view.long_paths_told = 0;
   SendMessageW(g_view.list, LVM_DELETEALLITEMS, 0, 0);
   SendMessageW(g_view.parent, WM_APP_IMPORT_SESSION, FALSE, 0);
 }
@@ -396,7 +396,7 @@ static void update_status(void) {
   char done[64], review[64], skipped[64], failed[64];
   count_text(done, sizeof done, MC_STR_IMPORT_IMPORTED, counts[MC_IMPORT_DONE]);
   count_text(review, sizeof review, MC_STR_IMPORT_NEED_DECISION, counts[MC_IMPORT_REVIEW]);
-  if (!g_view.states) {
+  if (!g_view.states || (!g_view.item_count && !g_view.idle)) { /* or none yet, and more being added */
     mc_wformat(text, 512, mc_str_plural(MC_STR_IMPORT_SCANNING_FILES, g_view.scanned_files),
                MC_D(g_view.scanned_files));
   } else if (g_view.item_count == 0) {
@@ -472,11 +472,17 @@ static void refresh_row(int idx) {
   mc_import_item_free(it);
 }
 
+/* How many items still need a decision. */
+static int undecided(void) {
+  int count = 0;
+  for (int i = 0; g_view.imp && g_view.states && i < g_view.item_count; i++) count += g_view.states[i] == MC_IMPORT_REVIEW;
+  return count;
+}
+
 /* Asks before leaving out items that still need a decision, if there are any: closing the
  * session forgets them. TRUE to go on. */
 static BOOL confirm_undecided(void) {
-  int count = 0;
-  for (int i = 0; g_view.imp && g_view.states && i < g_view.item_count; i++) count += g_view.states[i] == MC_IMPORT_REVIEW;
+  int count = undecided();
   if (!count) return TRUE;
   wchar_t text[512];
   char title[128], body[256];
@@ -487,18 +493,28 @@ static BOOL confirm_undecided(void) {
                         mc_wstr_mnemonic(MC_STR_IMPORT_LEAVE_OUT), mc_wstr_mnemonic(MC_STR_IMPORT_KEEP_REVIEWING), TRUE);
 }
 
+static void start_failed(mc_status st) {
+  wchar_t msg[256];
+  mc_wformat(msg, 256, mc_str(MC_STR_IMPORT_START_FAILED), MC_S(mc_status_str(st)));
+  message_dialog(g_view.parent, mc_wstr(MC_STR_IMPORT_MUSIC), msg, MB_ICONERROR);
+}
+
 BOOL import_view_start(const char *const *paths, int count) {
   if (!g_view.lib) {
     message_dialog(g_view.parent, mc_wstr(MC_STR_IMPORT_MUSIC), mc_wstr(MC_STR_IMPORT_NO_LIBRARY_TEXT), MB_ICONERROR);
     return FALSE;
   }
-  if (g_view.imp && !g_view.idle) {
-    wchar_t text[512];
-    swprintf(text, 512, L"%ls\n\n%ls", mc_wstr(MC_STR_IMPORT_RUNNING_TITLE), mc_wstr(MC_STR_IMPORT_RUNNING_TEXT));
-    message_dialog(g_view.parent, mc_wstr(MC_STR_IMPORT_MUSIC), text, MB_ICONINFORMATION);
-    return FALSE;
+  if (g_view.imp && (!g_view.idle || undecided())) {
+    /* Added to the open session: the import thread scans and matches them after the rest. */
+    mc_status added = mc_import_add(g_view.imp, paths, count);
+    if (added != MC_OK) {
+      start_failed(added);
+      return FALSE;
+    }
+    g_view.idle = FALSE;
+    update_status();
+    return TRUE;
   }
-  if (!confirm_undecided()) return FALSE;
   close_session();
   g_view.generation++;
   g_view.idle = FALSE;
@@ -507,10 +523,8 @@ BOOL import_view_start(const char *const *paths, int count) {
   mc_status st = mc_import_start(g_view.lib, paths, count, &opts, on_import_event,
                                  (void *)(uintptr_t)g_view.generation, &g_view.imp);
   if (st != MC_OK) {
-    wchar_t msg[256];
-    mc_wformat(msg, 256, mc_str(MC_STR_IMPORT_START_FAILED), MC_S(mc_status_str(st)));
-    message_dialog(g_view.parent, mc_wstr(MC_STR_IMPORT_MUSIC), msg, MB_ICONERROR);
     g_view.imp = NULL;
+    start_failed(st);
     return FALSE;
   }
   update_status();
@@ -1545,10 +1559,9 @@ static BOOL long_paths_enabled(void) {
          on == 1;
 }
 
-/* Once a session, when files were left out for their long paths (see "Long paths" in
- * tagger.h) and long paths are off: how to turn them on. */
+/* When files were left out for their long paths (see "Long paths" in tagger.h) and long paths are
+ * off: how to turn them on. Once for each lot, as more may be added to the import. */
 static void tell_long_paths(void) {
-  if (g_view.long_paths_told) return;
   const char *why = mc_str(MC_STR_IMPORT_ERROR_LONG_PATH);
   int n = 0;
   for (int i = 0; i < g_view.item_count; i++) {
@@ -1557,10 +1570,11 @@ static void tell_long_paths(void) {
     n += it->error && strcmp(it->error, why) == 0;
     mc_import_item_free(it);
   }
-  g_view.long_paths_told = TRUE; /* also when there are none: they're all found by now */
-  if (!n || long_paths_enabled()) return;
+  int more = n - g_view.long_paths_told;
+  g_view.long_paths_told = n;
+  if (more <= 0 || long_paths_enabled()) return;
   wchar_t text[1024];
-  mc_wformat(text, 1024, mc_str_plural(MC_STR_WINDOWS_IMPORT_LONG_PATHS, n), MC_D(n));
+  mc_wformat(text, 1024, mc_str_plural(MC_STR_WINDOWS_IMPORT_LONG_PATHS, more), MC_D(more));
   message_dialog(g_view.parent, mc_wstr(MC_STR_IMPORT_MUSIC), text, MB_ICONWARNING);
 }
 
@@ -1583,7 +1597,8 @@ void import_view_on_event(WPARAM wp, LPARAM lp) {
       }
       SendMessageW(g_view.list, WM_SETREDRAW, TRUE, 0);
       break;
-    case MC_IMPORT_EV_ITEM_ADDED: { /* a file split off into a single: always the last */
+    case MC_IMPORT_EV_ITEM_ADDED: { /* a file split off into a single, or added to the import */
+      g_view.idle = FALSE; /* it's matched next */
       if (!g_view.states || arg != g_view.item_count) break;
       mc_import_state *states = realloc(g_view.states, ((size_t)arg + 2) * sizeof *states);
       if (states) g_view.states = states;
@@ -1609,6 +1624,7 @@ void import_view_on_event(WPARAM wp, LPARAM lp) {
       if (g_view.states[arg] == MC_IMPORT_DONE) PostMessageW(g_view.parent, WM_APP_LIBRARY_CHANGED, 0, 0);
       break;
     case MC_IMPORT_EV_IDLE:
+      if (mc_import_busy(g_view.imp)) break; /* from before something asked for since: another follows */
       g_view.idle = TRUE;
       /* Nothing is queued, so a pending file was taken up (or turned out not to apply). */
       if (g_view.pending.active || g_view.edit.active) {
@@ -1652,6 +1668,55 @@ BOOL import_view_on_notify(const NMHDR *nm) {
     return TRUE;
   }
   return FALSE;
+}
+
+/* Whether item idx can still be told to keep its existing tags: not while it's being written, nor
+ * once it was imported with them or skipped as in the library already. */
+static BOOL can_use_existing(int idx) {
+  mc_import_item *it;
+  if (!g_view.imp || idx < 0 || idx >= g_view.item_count || mc_import_item_get(g_view.imp, idx, &it) != MC_OK)
+    return FALSE;
+  BOOL ok = it->file_count > 0 && it->state != MC_IMPORT_WRITING &&
+            it->outcome != MC_IMPORT_OUTCOME_DUPLICATE;
+  if (it->state == MC_IMPORT_DONE) /* with the "Existing tags" match too, which the user numbered */
+    ok = ok && it->chosen >= 0 && it->chosen < it->match_count && !it->matches[it->chosen].existing_tags;
+  mc_import_item_free(it);
+  return ok;
+}
+
+BOOL import_view_on_context_menu(HWND from, LPARAM lp) {
+  if (from != g_view.list || !g_view.imp) return FALSE;
+  POINT pt = {(short)LOWORD(lp), (short)HIWORD(lp)};
+  int idx;
+  if (lp == -1) { /* the keyboard: under the focused item */
+    idx = (int)SendMessageW(g_view.list, LVM_GETNEXTITEM, (WPARAM)-1, LVNI_FOCUSED);
+    RECT rc = {.left = LVIR_LABEL};
+    if (idx < 0 || !SendMessageW(g_view.list, LVM_GETITEMRECT, (WPARAM)idx, (LPARAM)&rc)) return TRUE;
+    pt = (POINT){rc.left, rc.bottom};
+    ClientToScreen(g_view.list, &pt);
+  } else {
+    LVHITTESTINFO hit = {.pt = pt};
+    ScreenToClient(g_view.list, &hit.pt);
+    idx = (int)SendMessageW(g_view.list, LVM_SUBITEMHITTEST, 0, (LPARAM)&hit);
+    if (idx < 0 || !(hit.flags & LVHT_ONITEM)) return TRUE; /* a group's header, the columns' or nothing */
+  }
+  HMENU menu = CreatePopupMenu();
+  if (!menu) return TRUE;
+  AppendMenuW(menu, MF_STRING | (can_use_existing(idx) ? 0 : MF_GRAYED), 1,
+              mc_wstr_mnemonic(MC_STR_IMPORT_USE_EXISTING_TAGS));
+  WORD generation = g_view.generation;
+  UINT flags = TPM_RETURNCMD | TPM_RIGHTBUTTON | (GetSystemMetrics(SM_MENUDROPALIGNMENT) ? TPM_RIGHTALIGN : 0);
+  int cmd = TrackPopupMenu(menu, flags, pt.x, pt.y, 0, g_view.parent, NULL);
+  DestroyMenu(menu);
+  /* The import went on under the menu. */
+  if (cmd != 1 || generation != g_view.generation || !can_use_existing(idx)) return TRUE;
+  if (mc_import_accept_as_is(g_view.imp, idx) == MC_OK) {
+    g_view.idle = FALSE;
+    update_status();
+  } else {
+    message_dialog(g_view.parent, mc_wstr(MC_STR_IMPORT_MUSIC), mc_wstr(MC_STR_IMPORT_ITEM_BUSY), MB_ICONINFORMATION);
+  }
+  return TRUE;
 }
 
 /* --- Window plumbing --- */

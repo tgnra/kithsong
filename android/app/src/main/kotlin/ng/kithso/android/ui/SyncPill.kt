@@ -433,4 +433,5 @@ private fun PillButton(state: PillState, onSyncNow: () -> Unit, onCancel: () -> 
     }
 }
 
-private val PillHeight = 64.dp
+/** The pill's height, unless its text needs more. */
+internal val PillHeight = 64.dp

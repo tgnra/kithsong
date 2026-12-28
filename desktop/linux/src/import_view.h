@@ -4,7 +4,8 @@
  * or picked with Choose Folders / Choose Zip Files, start an import. The core extracts zips
  * under ~/.cache/kithsong and runs the import on its own thread; its events are marshalled to
  * the main loop. Matches at or above the confidence threshold import straight away; the rest
- * wait under "Needs a decision" for the review dialog. A session lasts from the start of an
+ * wait under "Needs a decision" for the review dialog. An item's right-click menu has it keep its
+ * existing tags instead, also before it's looked up. A session lasts from the start of an
  * import until Done. Banners offer Import Without Tagging while MusicBrainz can't be reached
  * (mc_import_skip_tagging) and Retry MusicBrainz for failed lookups (mc_import_retry_unreachable).
  *
@@ -36,9 +37,9 @@ GtkWidget *import_view_new(mc_library *lib, const import_view_callbacks *cb);
 /* Switches to another library (or none); ends any session first, without asking. */
 void import_view_set_library(GtkWidget *view, mc_library *lib);
 
-/* Starts importing the given folders and/or files (UTF-8 paths). Returns FALSE, after telling
- * the user why, if an import is still running or it couldn't start. A finished session is
- * replaced, once the user agrees if it has items that need a decision (TRUE before that). */
+/* Starts importing the given folders and/or files (UTF-8 paths), or adds them to the open session
+ * while it's running or has items that need a decision (mc_import_add); one with nothing left to
+ * do is replaced. Returns FALSE, after telling the user why, if it couldn't. */
 gboolean import_view_start(GtkWidget *view, const char *const *paths, int count);
 
 /* For screenshots (--page import, import-review, with --demo-library): starts the demo import
@@ -53,7 +54,7 @@ void import_view_choose_folders(GtkWidget *view);
 
 void import_view_choose_zips(GtkWidget *view);
 
-/* Makes folders and files (zips, audio) dropped on widget start an import too (calling the
+/* Makes folders and files (zips, audio) dropped on widget start an import (or join the open one) too (calling the
  * present callback first). Files that are neither are passed over by the core. */
 void import_view_add_drop_target(GtkWidget *view, GtkWidget *widget);
 
