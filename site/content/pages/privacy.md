@@ -3,7 +3,7 @@ title: Privacy Policy
 description: Kithsong keeps your data on your own devices. It has no accounts, advertising, analytics or crash reporting.
 ---
 
-Last updated: 4 November 2026
+Last updated: 28 December 2026
 
 Kithsong is a music library manager and player that keeps your data on your own devices. It has no user accounts, advertising, analytics or crash reporting, and the developer does not receive or store any of your data.
 
@@ -21,6 +21,8 @@ When you import music, Kithsong identifies it and finds cover art by sending sea
 
 - [MusicBrainz](https://musicbrainz.org) and the [Cover Art Archive](https://coverartarchive.org)
 - [Apple's iTunes Search API](https://www.apple.com/legal/privacy/), when a better cover is needed
+
+For artists' photos, it looks the artist up on MusicBrainz, then on [Wikidata](https://www.wikidata.org), and downloads the photo from [Wikimedia Commons](https://commons.wikimedia.org). Both are run by the [Wikimedia Foundation](https://foundation.wikimedia.org/wiki/Policy:Privacy_policy).
 
 After an update, Kithsong may also look up albums already in your library on MusicBrainz to refresh their artist credits. Your audio files are not uploaded. These services can see your IP address and the app's version.
 
