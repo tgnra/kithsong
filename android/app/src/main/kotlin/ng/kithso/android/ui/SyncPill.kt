@@ -227,11 +227,14 @@ fun pillPace(sessions: Collection<SyncProgress>): String = sessions.singleOrNull
  * pill shakes when it can't get anywhere (sync off, not on Wi-Fi), with why under the summary,
  * or once every member it tried has answered or turned out to be away and none had anything to
  * do ([nothingToDo]).
+ *
+ * Without [onSyncNow], as in the tablet's sidebar, there's no Sync now: the right-hand side is only
+ * there to cancel.
  */
 @Composable
 fun SyncPillContent(
     status: SyncStatus,
-    onSyncNow: () -> Unit,
+    onSyncNow: (() -> Unit)?,
     onCancel: () -> Unit,
     modifier: Modifier = Modifier,
     onDetails: (() -> Unit)? = null,
@@ -258,7 +261,7 @@ fun SyncPillContent(
     LaunchedEffect(nothingToDo) { nothingToDo.collect { shakeNow() } }
     val press: () -> Unit = press@{
         val idle = state as? PillState.Idle ?: return@press
-        if (idle.canSync) onSyncNow()
+        if (idle.canSync) onSyncNow?.invoke()
         if (idle.blocked) {
             shakeNow()
         } else {
@@ -291,8 +294,15 @@ fun SyncPillContent(
                 is PillState.Syncing -> SyncingSummary(shown)
             }
         }
-        VerticalDivider(Modifier.height(28.dp), color = MaterialTheme.colorScheme.outlineVariant)
-        PillButton(state, press, onCancel, spin.value)
+        if (onSyncNow != null) {
+            VerticalDivider(Modifier.height(28.dp), color = MaterialTheme.colorScheme.outlineVariant)
+            PillButton(state, press, onCancel, spin.value)
+        } else if (state is PillState.Syncing) {
+            VerticalDivider(Modifier.height(28.dp), color = MaterialTheme.colorScheme.outlineVariant)
+            TextButton(onClick = onCancel, modifier = Modifier.padding(horizontal = 8.dp)) {
+                Text(stringResource(R.string.cancel_sync))
+            }
+        }
     }
 }
 

@@ -215,7 +215,7 @@ internal fun Sidebar(
             ImportRow(importPickers, importRunning, row)
             SidebarRow(stringResource(R.string.settings), page == Page.Settings, row, icon = Icons.Settings) { onPage(Page.Settings) }
             Spacer(Modifier.height(SidebarGap))
-            // Pinned below the rest: what the next sync would copy, and Sync now.
+            // Pinned below the rest: what the next sync would copy. Sync now is on the Sync page.
             if (status.inGroup && page != Page.Sync) {
                 Surface(
                     shape = RoundedCornerShape(20.dp),
@@ -224,8 +224,7 @@ internal fun Sidebar(
                 ) {
                     val showIssues = rememberSyncIssues(syncer)
                     SyncPillContent(
-                        status, onSyncNow = { syncer.syncNow() }, onCancel = { syncer.cancelSync() },
-                        onDetails = showIssues, nothingToDo = syncer.nothingToDo,
+                        status, onSyncNow = null, onCancel = { syncer.cancelSync() }, onDetails = showIssues,
                     )
                 }
             }
