@@ -540,6 +540,14 @@ static void set_profile(dev *editor, const char *uid, int opus_kbps, const char 
   mc_mutex_unlock(&editor->sync->api_lock);
 }
 
+/* Free space for test: one track over the slack, whatever the disk has. */
+static int64_t g_room;
+static mc_status little_free(const char *dir, int64_t *out) {
+  (void)dir;
+  *out = ((int64_t)64 << 20) + g_room;
+  return MC_OK;
+}
+
 /* --- Plan --- */
 
 static void plan_profile(mc_sync_db *sdb, const char *me, const char *values) {
@@ -1573,6 +1581,34 @@ int main(int argc, char **argv) {
     /* A session after it keeps the file, and A has the music again. */
     CHECK(sync_now(&b, &a, &rb, &ra) == MC_OK);
     CHECK(lib_file_exists(&b, own.rel) && lib_file_exists(&a, own.rel));
+  }
+
+  /* B goes from Opus to a budget that originals fit, but its disk has room for one of them at a
+   * time beside the copies they replace: they come over several sessions. */
+  {
+    set_profile(&b, b.uid, 64, NULL);
+    CHECK(sync_now(&a, &b, &ra, &rb) == MC_OK);
+    int64_t opus = lib_int(&b, "SELECT count(*) FROM files WHERE format = 'opus'");
+    CHECK(opus > 1);
+    mc_sync_profile *p = NULL;
+    CHECK(mc_sync_get_profile(b.sync, b.uid, &p) == MC_OK);
+    if (p) {
+      p->format.format = MC_FORMAT_AUTO;
+      p->format.bitrate_kbps = 0;
+      p->budget_enabled = 1;
+      p->budget_bytes = (int64_t)1 << 30;
+      CHECK(mc_sync_set_profile(b.sync, b.uid, p) == MC_OK);
+      mc_sync_profile_free(p);
+    }
+    g_room = lib_int(&a, "SELECT max(size_bytes) FROM files") + 1000;
+    mc_sync_test_free_space = little_free;
+    CHECK(sync_now(&a, &b, &ra, &rb) == MC_OK);
+    CHECK(rb.files_received > 0 && rb.files_received < opus);
+    for (int i = 0; i < 40 && lib_int(&b, "SELECT count(*) FROM files WHERE format = 'opus'") > 0; i++)
+      sync_now(&a, &b, &ra, &rb);
+    CHECK(lib_int(&b, "SELECT count(*) FROM files WHERE format = 'opus'") == 0);
+    CHECK(files_match(&b));
+    mc_sync_test_free_space = NULL;
   }
 
   dev_stop(&a);

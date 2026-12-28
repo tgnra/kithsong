@@ -218,8 +218,9 @@ int mc_file_writer_finish(mc_file_writer *w, unsigned char digest[32]) {
 int mc_file_writer_finish_err(mc_file_writer *w, unsigned char digest[32], int *err) {
   ring_end(&w->r);
   mc_thread_join(&w->r.thread);
-  /* A full disk often only shows when the buffer goes out. */
-  if (w->ok && fflush(w->f) != 0) {
+  /* A full disk often only shows when the buffer goes out. All the way to the disk, as its
+   * sender may delete its own once this device has said that it holds it. */
+  if (w->ok && mc_file_flush(w->f) != 0) {
     w->ok = 0;
     w->err = errno;
   }

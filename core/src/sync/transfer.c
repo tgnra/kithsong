@@ -113,6 +113,7 @@ typedef struct mc_transfer {
   char (*archived)[MC_UID_STRLEN];
   int narchived, archived_cap;
   mc_hash_ahead *hashes; /* serving: originals' hashes, from the first HAVE_REQ on */
+  int batched; /* this turn fetched what fits, with more to come once that's replaced files */
   int too_big; /* this turn found tracks too big for this build: the plan is out of date */
 } mc_transfer;
 
@@ -1908,6 +1909,39 @@ static mc_status send_ahead(mc_session *s, const want *w, const int *how, int n)
   return st;
 }
 
+/* The turn's files don't all fit at once. With a budget the plan fits once the files it replaces
+ * are gone, which they are when a session ends (reconcile_files), so what fits now is fetched
+ * and the rest in the next sessions: first the tracks that have a file here to give up, and only
+ * when none are left the others, which could take the room those need. Clears how for what's
+ * left out; how many files are left in. */
+static int fetch_what_fits(mc_library *lib, const want *w, int *how, int n, int64_t room) {
+  sqlite3_stmt *stmt = NULL;
+  if (sqlite3_prepare_v2(mc_library_db(lib), "SELECT 1 FROM files WHERE track_uid = ?1 LIMIT 1", -1, &stmt,
+                         NULL) != SQLITE_OK)
+    return 0;
+  int *here = calloc((size_t)n + 1, sizeof *here), replacing = 0, in = 0;
+  for (int i = 0; here && i < n; i++) {
+    if (!how[i]) continue;
+    sqlite3_bind_text(stmt, 1, w[i].uid, -1, SQLITE_STATIC);
+    here[i] = sqlite3_step(stmt) == SQLITE_ROW;
+    sqlite3_reset(stmt);
+    replacing += here[i];
+  }
+  for (int i = 0; here && i < n; i++) {
+    if (!how[i]) continue;
+    int64_t bytes = want_bytes(&w[i]);
+    if (bytes > room || (replacing && !here[i])) {
+      how[i] = 0;
+      continue;
+    }
+    room -= bytes;
+    in++;
+  }
+  sqlite3_finalize(stmt);
+  free(here);
+  return here ? in : 0;
+}
+
 /* What w is fetched as, which for a rescue is the copy the peer has (in *rescue). */
 static const mc_plan_track *fetched_as(const want *w, int how, mc_plan_track *rescue) {
   if (how != FETCH_RESCUE) return w->t;
@@ -2044,6 +2078,16 @@ static mc_status fetch_missing(mc_session *s, mc_transfer *x) {
         s->findings->unwritable = 1;
         snprintf(s->findings->folder_error, sizeof s->findings->folder_error, "%s", strerror(err));
       }
+    } else if (free_bytes >= 0 && free_bytes < s->files_bytes + MC_SYNC_FETCH_SLACK && plan->limit_bytes >= 0 &&
+               fetch_what_fits(lib, w, how, n, free_bytes - MC_SYNC_FETCH_SLACK) > 0) {
+      x->batched = 1;
+      s->files_total = 0;
+      s->files_bytes = 0;
+      for (int i = 0; i < n; i++) {
+        s->files_total += how[i] != 0;
+        if (how[i]) s->files_bytes += want_bytes(&w[i]);
+      }
+      mc_log("kithcore: sync: %lld bytes free: fetching %d files that fit now\n", (long long)free_bytes, s->files_total);
     } else if (free_bytes >= 0 && free_bytes < s->files_bytes + MC_SYNC_FETCH_SLACK) {
       mc_log("kithcore: sync: %lld bytes to fetch, %lld free: fetching nothing\n",
              (long long)s->files_bytes, (long long)free_bytes);
@@ -3085,6 +3129,8 @@ void mc_transfer_end(mc_session *s, int ok) {
       s->follow_up = 1;
     }
   }
+  /* The rest of what didn't fit at once: only while it's getting somewhere. */
+  if (ok && x->batched && s->files_received > 0) s->follow_up = 1;
   if (x->receiving) files_release(s->sync);
   mc_plan_free(x->plan);
   free(x->archived);

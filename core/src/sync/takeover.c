@@ -620,9 +620,18 @@ static mc_status progress(mc_sync_conn *c, const char *lost, int *total, int *do
   return st;
 }
 
+/* Whether uid is a member still. If that can't be read it's taken to be one: a takeover that
+ * ends for its having gone never ran its checks. */
 static int still_member(mc_sync_conn *c, const char *uid) {
-  return int_query(mc_sync_db_handle(c->sdb),
-                   "SELECT count(*) FROM devices WHERE uid = ?1 AND removed = 0", uid) > 0;
+  sqlite3_stmt *stmt;
+  int gone = 0;
+  if (sqlite3_prepare_v2(mc_sync_db_handle(c->sdb),
+                         "SELECT count(*) FROM devices WHERE uid = ?1 AND removed = 0", -1, &stmt, NULL) != SQLITE_OK)
+    return 1;
+  sqlite3_bind_text(stmt, 1, uid, -1, SQLITE_STATIC);
+  if (sqlite3_step(stmt) == SQLITE_ROW) gone = sqlite3_column_int(stmt, 0) == 0;
+  sqlite3_finalize(stmt);
+  return !gone;
 }
 
 static void finish(mc_sync *sync, mc_sync_conn *c, const char *lost, mc_takeover_state state,

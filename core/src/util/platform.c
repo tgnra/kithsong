@@ -362,6 +362,10 @@ FILE *mc_fopen(const char *path, const char *mode) {
   return f;
 }
 
+int mc_file_flush(FILE *f) {
+  return fflush(f) == 0 && _commit(_fileno(f)) == 0 ? 0 : -1;
+}
+
 FILE *mc_fopen_shared(const char *path) {
   wchar_t *w = mc_win_path(path);
   HANDLE h = w ? CreateFileW(w, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
@@ -1005,6 +1009,10 @@ char *mc_open_path(const char *path) {
 
 FILE *mc_fopen(const char *path, const char *mode) {
   return fopen(path, mode);
+}
+
+int mc_file_flush(FILE *f) {
+  return fflush(f) == 0 && fsync(fileno(f)) == 0 ? 0 : -1;
 }
 
 FILE *mc_fopen_shared(const char *path) {

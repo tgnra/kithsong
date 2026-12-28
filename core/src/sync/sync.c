@@ -1893,10 +1893,21 @@ static void write_seen(mc_sync *sync, mc_sync_conn *c, uint64_t now) {
   sqlite3_finalize(stmt);
 }
 
+#define OPEN_RETRY_MS 5000
+
 static void sched_main(void *arg) {
   mc_sync *sync = arg;
   mc_sync_conn c;
-  if (mc_sync_conn_open(sync, &c) != MC_OK) return;
+  /* Without this thread nothing syncs until the app starts again, so it doesn't give up on a
+   * database that another program (a backup, say) has hold of. */
+  while (mc_sync_conn_open(sync, &c) != MC_OK) {
+    mc_log("kithcore: sync: can't open the databases; trying again\n");
+    mc_mutex_lock(&sync->lock);
+    if (!sync->stopping) mc_cond_wait_ms(&sync->cond, &sync->lock, OPEN_RETRY_MS);
+    int stopping = sync->stopping;
+    mc_mutex_unlock(&sync->lock);
+    if (stopping) return;
+  }
   int64_t seen_lib = max_seq(mc_library_db(c.lib));
   int64_t seen_group = max_seq(mc_sync_db_handle(c.sdb));
   uint64_t next_poll = 0, next_hints = mc_mono_ms() + HINTS_MS;

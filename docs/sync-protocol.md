@@ -459,6 +459,9 @@ build's"), so they don't travel either. A service with its own key
 - Every change is stamped with a **hybrid logical clock** (`core/src/util/hlc.c`): 48 bits of
   wall-clock milliseconds plus a 16-bit counter. When a device receives changes, it calls
   `mc_hlc_observe()` so its own clock never falls behind what it has seen.
+  - A device whose clock is set years ahead pulls every member's timestamps ahead with it, for
+    good. Order is still right after that, as each member's next change is stamped later than all
+    it has seen, but until a member has synced, its edits lose to that device's.
 - **Fields** merge independently. For each `(entity, row_uid, field)`, the change with the
   highest `(hlc, origin_uid)` wins. If two devices edit different fields of the same row,
   both keep their edit. This applies to library and group data alike.
@@ -1008,6 +1011,8 @@ the plaintext limit.
     options. Free space is measured on the device running it, and taken from
     `capabilities.free_bytes` for another device. A device with no `profiles` row is
     estimated as if the candidate were stored.
+- A **received file** file is written out to the disk itself before it counts as held, since its sender
+  may delete its own copy on the strength of that.
 - **Reconcile** runs at the end of every session on the receiving device, after `BYE`, when
   its plan isn't over budget:
   - It deletes files of tracks that are no longer wanted, are in the wrong format, or have
@@ -1611,6 +1616,10 @@ The scheduler works out the list along with the waiting tracks and the problems
     file, and that the turn's files fit in its free space with 64 MB to spare. If not, it
     doesn't fetch anything (`FILES_PLAN` of 0) and says why: `FOLDER_UNWRITABLE` (with the
     folder and the system's reason) or `DISK_FULL` (with the sizes).
+  - With a budget, the plan already fits once the files it replaces are gone, so a turn that
+    doesn't fit fetches what does, tracks with a file here to give up first. Those files go
+    when the session ends, and the next session, soon after, fetches more. It's only
+    `DISK_FULL` once nothing fits.
   - Files that arrived but couldn't be written (`WRITE_FAILED`, with the last error).
   - A turn skipped because another session was fetching (`FILES_BUSY`).
   - Tracks the member refused with `FILE_ERR` (`REFUSED`), by its reason: `io`, `missing`,
