@@ -13,6 +13,20 @@ class StagedNamesTest {
     }
 
     @Test
+    fun discFoldersSideBySideGoTogether() {
+        assertEquals(
+            mapOf("Music/Title CD1" to "Music/Title", "Music/Title cd 2" to "Music/Title"),
+            StagedFiles.joinedFolders(setOf("Music/Title CD1", "Music/Title cd 2", "Music/Other CD1", "Else/Title CD3", "Music/Title")),
+        )
+        assertEquals(
+            setOf("Title (Disc 1 of 2)", "Title (Disc 2 of 2)"),
+            StagedFiles.joinedFolders(setOf("Title (Disc 1 of 2)", "Title (Disc 2 of 2)")).keys,
+        )
+        // Not two copies of one disc, nor a title that only ends in a number.
+        assertTrue(StagedFiles.joinedFolders(setOf("Title CD1", "Title Disc 1", "Vol. 1", "Vol. 2")).isEmpty())
+    }
+
+    @Test
     fun aLongNameKeepsItsExtension() {
         val name = StagedFiles.safeName("01 - " + "a".repeat(240) + ".flac")
         assertEquals(240, name.length)

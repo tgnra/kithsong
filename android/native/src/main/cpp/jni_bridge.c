@@ -608,7 +608,7 @@ JNI_FN(jobjectArray, CoreImport, nativeItemFiles, jlong handle, jint item, jbool
   return out;
 }
 
-#define TRACK_FIELDS 7
+#define TRACK_FIELDS 8
 
 /* The tracks of all the item's candidates, flattened TRACK_FIELDS strings each: the candidate's
  * index, then CoreImport.MatchTrack's order: title, artist, disc, number, length in ms, and the
@@ -626,7 +626,7 @@ JNI_FN(jobjectArray, CoreImport, nativeItemTracks, jlong handle, jint item) {
       if (!(put_int(env, out, at, i) && put_string(env, out, at + 1, t->title) &&
             put_string(env, out, at + 2, t->artist) && put_int(env, out, at + 3, t->disc) &&
             put_int(env, out, at + 4, t->number) && put_int(env, out, at + 5, t->length_ms) &&
-            put_int(env, out, at + 6, t->file)))
+            put_int(env, out, at + 6, t->file) && put_int(env, out, at + 7, t->by_number)))
         out = NULL;
     }
   }
@@ -652,6 +652,18 @@ JNI_FN(void, CoreImport, nativeRemove, jlong handle, jint item, jint file) {
 
 JNI_FN(void, CoreImport, nativePutBack, jlong handle, jint item, jint removed) {
   JNI_CHECK(mc_import_put_back(import_of(handle), item, removed));
+}
+
+JNI_FN(void, CoreImport, nativeUnmatch, jlong handle, jint item, jint match, jint file) {
+  JNI_CHECK(mc_import_unmatch(import_of(handle), item, match, file));
+}
+
+JNI_FN(void, CoreImport, nativeSplit, jlong handle, jint item, jint file) {
+  JNI_CHECK(mc_import_split(import_of(handle), item, file));
+}
+
+JNI_FN(void, CoreImport, nativeMove, jlong handle, jint from_item, jint file, jint to_item) {
+  JNI_CHECK(mc_import_move(import_of(handle), from_item, file, to_item));
 }
 
 JNI_FN(void, CoreImport, nativeSkipTagging, jlong handle) {

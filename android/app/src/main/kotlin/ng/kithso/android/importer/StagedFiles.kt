@@ -86,7 +86,7 @@ internal class StagedFiles(
 
     /**
      * The batches of the tree [tree]: its audio files grouped by album folder (a disc folder
-     * such as "CD1" goes with its parent), with the covers and other pictures in those folders,
+     * such as "CD1" goes with its parent, and "Title CD1" with "Title CD2" beside it), with the covers and other pictures in those folders,
      * and each zip on its own. Paths keep the picked folder's name and everything under it.
      *
      * The core would extract a zip that came in its folder's batch too, but a batch is copied
@@ -104,6 +104,7 @@ internal class StagedFiles(
         }?.let(::safeName) ?: "Import"
 
         val found = mutableListOf<Entry>()
+        val unplayable = sortedMapOf<String, String>() // a folder with music that can't be played: its format
         // Breadth first, without recursion: a deep tree can't overflow the stack.
         val pending = ArrayDeque(listOf(rootId to rootName))
         while (pending.isNotEmpty()) {
@@ -124,13 +125,22 @@ internal class StagedFiles(
                         val uri = DocumentsContract.buildDocumentUriUsingTree(tree, childId)
                         if (isZip(name, mime) && leftOutAsExport(uri, name)) continue
                         found += Entry(uri, path, size)
+                    } else if (extension(name) in UNPLAYABLE) {
+                        unplayable.putIfAbsent(rel, extension(name).uppercase())
                     }
                 }
             }
         }
 
+        for ((folder, format) in unplayable) {
+            val why = context.getString(R.string.import_error_format, format)
+            problem(context.getString(R.string.import_problem, folder.substringAfterLast('/'), why))
+        }
+
         val zips = found.filter { isZip(it.rel, null) }
-        val byFolder = found.filterNot { isZip(it.rel, null) }.groupBy { albumFolder(it.rel) }
+        val music = found.filterNot { isZip(it.rel, null) }
+        val together = joinedFolders(music.filter { isAudio(it.rel) }.mapTo(mutableSetOf()) { albumFolder(it.rel) })
+        val byFolder = music.groupBy { e -> albumFolder(e.rel).let { together[it] ?: it } }
         val batches = byFolder.entries
             .filter { (_, files) -> files.any { isAudio(it.rel) } }
             .sortedBy { it.key }
@@ -280,6 +290,10 @@ internal class StagedFiles(
         // Covers the core picks up (coverart.c), and other pictures of the album.
         val PICTURES = setOf("jpg", "jpeg", "png")
         val ZIP_TYPES = setOf("application/zip", "application/x-zip-compressed", "application/x-zip")
+        // Music the core can't play (tagger.c's unplayable_format).
+        val UNPLAYABLE = setOf("m4a", "m4b", "aac", "alac", "ogg", "oga", "wma", "ape", "wv", "mpc", "tta", "tak", "dsf", "dff", "mka")
+        // "Title CD1", "Title (Disc 1 of 2)": the title, and the disc.
+        val TITLE_DISC = Regex("(?i)(.*[^ _.(\\[-])[ _.(\\[-]+(?:cd|disc|disk)[ _.-]*(\\d+)(?: *(?:of|/) *\\d+)?[)\\]]?")
         val DISC = Regex("(?i)(cd|disc|disk)[ _.-]*\\d+")
 
         fun extension(name: String) = name.substringAfterLast('.', "").lowercase()
@@ -293,6 +307,19 @@ internal class StagedFiles(
             val name = folder.substringAfterLast('/')
             return if (DISC.matches(name) && '/' in folder) folder.substringBeforeLast('/') else folder
         }
+
+        /**
+         * Folders side by side that are named as one album's discs ("Title CD1", "Title CD2"), each
+         * with the folder name they're to be one batch under. A batch is a session of its own, and
+         * only within one can the core join the discs, which it does if MusicBrainz agrees.
+         */
+        fun joinedFolders(folders: Set<String>): Map<String, String> = folders.mapNotNull { folder ->
+            val m = TITLE_DISC.matchEntire(folder.substringAfterLast('/')) ?: return@mapNotNull null
+            Triple(folder, folder.substringBeforeLast('/', "") + "/" + m.groupValues[1], m.groupValues[2].trimStart('0'))
+        }.groupBy { it.second.lowercase() }.values
+            .filter { discs -> discs.map { it.third }.distinct().size > 1 }
+            .flatMap { discs -> discs.map { it.first to discs.first().second } }
+            .toMap()
 
         // A name the file system takes: no separators or NULs, not "." or "..".
         fun safeName(name: String): String {

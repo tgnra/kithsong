@@ -27,9 +27,10 @@ class CoreImport(
 
     /**
      * In mc_import_event's order. [Offline]'s argument is 1 while MusicBrainz can't be reached;
-     * [Slow]'s is a [Slow] ordinal, why matching is taking longer than usual.
+     * [Slow]'s is a [Slow] ordinal, why matching is taking longer than usual; [ItemAdded]'s the index
+     * of the new item, always the last, that [split] made.
      */
-    enum class Event { Scanning, Scanned, ItemChanged, Idle, Offline, Slow }
+    enum class Event { Scanning, Scanned, ItemChanged, Idle, Offline, Slow, ItemAdded }
 
     /** Why matching is taking longer than usual, in mc_import_slow's order. */
     enum class Slow { None, Responses, Busy, Failing }
@@ -101,6 +102,8 @@ class CoreImport(
         val number: Int,
         val lengthMs: Int,
         val file: Int,
+        /** Only its track number put the file here: nothing else about it fits. */
+        val byNumber: Boolean = false,
     )
 
     /** One of an item's files (mc_import_file), with its existing tags. */
@@ -195,6 +198,7 @@ class CoreImport(
                 number = f[at + 4].toInt(),
                 lengthMs = f[at + 5].toInt(),
                 file = f[at + 6].toInt(),
+                byNumber = f[at + 7] != "0",
             )
         }
     }
@@ -232,6 +236,18 @@ class CoreImport(
 
     /** Puts [removed] (an index into [removedFiles]) back among the item's files (mc_import_put_back). */
     fun putBack(item: Int, removed: Int) = nativePutBack(handle, item, removed)
+
+    /**
+     * Takes [file] off the track it's on in [match] of an item in review, for [assign] to put it on
+     * another (mc_import_unmatch). Not for a recording's match ([Match.isSingle]).
+     */
+    fun unmatch(item: Int, match: Int, file: Int) = nativeUnmatch(handle, item, match, file)
+
+    /** Makes [file] of an item in review a single of its own, searched for as one (mc_import_split). */
+    fun split(item: Int, file: Int) = nativeSplit(handle, item, file)
+
+    /** Sends [file] of [fromItem] to album [toItem], both in review (mc_import_move). */
+    fun move(fromItem: Int, file: Int, toItem: Int) = nativeMove(handle, fromItem, file, toItem)
 
     /** Imports an item that needs review with candidate [match]. */
     fun accept(item: Int, match: Int) = nativeAccept(handle, item, match)
@@ -276,7 +292,7 @@ class CoreImport(
     private companion object {
         // jni_bridge.c
         const val MATCH_FIELDS = 14
-        const val TRACK_FIELDS = 7
+        const val TRACK_FIELDS = 8
         const val FILE_FIELDS = 6
 
         init {
@@ -305,6 +321,9 @@ class CoreImport(
         @JvmStatic external fun nativeAssign(handle: Long, item: Int, match: Int, track: Int, fromItem: Int, file: Int)
         @JvmStatic external fun nativeRemove(handle: Long, item: Int, file: Int)
         @JvmStatic external fun nativePutBack(handle: Long, item: Int, removed: Int)
+        @JvmStatic external fun nativeUnmatch(handle: Long, item: Int, match: Int, file: Int)
+        @JvmStatic external fun nativeSplit(handle: Long, item: Int, file: Int)
+        @JvmStatic external fun nativeMove(handle: Long, fromItem: Int, file: Int, toItem: Int)
         @JvmStatic external fun nativeResolve(handle: Long, item: Int, how: Int)
         @JvmStatic external fun nativeAccept(handle: Long, item: Int, match: Int)
         @JvmStatic external fun nativeSearch(handle: Long, item: Int, artist: String?, title: String?)

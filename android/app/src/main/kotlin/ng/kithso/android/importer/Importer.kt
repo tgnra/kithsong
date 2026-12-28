@@ -66,6 +66,8 @@ data class ReviewDetails(
     val folder: String = "",
     /** Its files removed from the import, which [Importer.putBack] can bring back. */
     val removed: List<CoreImport.ItemFile> = emptyList(),
+    /** The other albums in review, which its files can be sent to ([Importer.move]). */
+    val albums: List<AlbumChoice> = emptyList(),
 ) {
     /** Its files can be removed from the import: it's in review. */
     val canRemove: Boolean get() = info.state == CoreImport.State.Review
@@ -73,7 +75,14 @@ data class ReviewDetails(
     /** Its removed files can be put back: in review, or skipped for having none left. */
     val canPutBack: Boolean get() = canRemove ||
         (info.state == CoreImport.State.Skipped && info.outcome == CoreImport.Outcome.Removed)
+
+    /** Its files can be made singles of their own: it isn't one file's single already. */
+    val canSplit: Boolean get() = canRemove && (files.size > 1 || info.kind == CoreImport.Kind.Album)
 }
+
+/** An album in review that a file can be sent to; its best match has [missing] tracks without files. */
+@Immutable
+data class AlbumChoice(val item: Int, val artist: String, val album: String, val missing: Int)
 
 /**
  * Another item from an item's folder, in the review: its album, or a single's title, its files,
@@ -242,7 +251,10 @@ open class Importer(
         var sent = false
     }
 
-    private class Edit(val item: Int, val path: String, val putBack: Boolean) {
+    private enum class EditKind { Remove, PutBack, Split, Move, Unmatch }
+
+    // [to]: the album to move to, or for Unmatch the match, as [candidateOf] has it.
+    private class Edit(val item: Int, val path: String, val kind: EditKind, val to: Int = 0) {
         var sent = false
     }
 
@@ -388,10 +400,19 @@ open class Importer(
      * Removes file [path] of item [fromItem] ([key]'s own, or a related item's) from the import
      * (mc_import_remove): it isn't tagged or imported, and a track it was on goes missing.
      */
-    fun remove(key: ItemKey, fromItem: Int, path: String) = edit(key, Edit(fromItem, path, putBack = false))
+    fun remove(key: ItemKey, fromItem: Int, path: String) = edit(key, Edit(fromItem, path, EditKind.Remove))
 
     /** Puts back file [path] that was removed from item [fromItem] (mc_import_put_back). */
-    fun putBack(key: ItemKey, fromItem: Int, path: String) = edit(key, Edit(fromItem, path, putBack = true))
+    fun putBack(key: ItemKey, fromItem: Int, path: String) = edit(key, Edit(fromItem, path, EditKind.PutBack))
+
+    /** Makes file [path] of [key] a single of its own (mc_import_split). */
+    fun split(key: ItemKey, path: String) = edit(key, Edit(key.item, path, EditKind.Split))
+
+    /** Sends file [path] of [key] to the album [toItem] of the same session (mc_import_move). */
+    fun move(key: ItemKey, path: String, toItem: Int) = edit(key, Edit(key.item, path, EditKind.Move, toItem))
+
+    /** Takes file [path] of [key] off its track in the match [candidate] ([candidateOf]; mc_import_unmatch). */
+    fun unmatch(key: ItemKey, path: String, candidate: Int) = edit(key, Edit(key.item, path, EditKind.Unmatch, candidate))
 
     private fun edit(key: ItemKey, edit: Edit) {
         scope.launch(thread) {
@@ -463,11 +484,21 @@ open class Importer(
                 related,
                 shownFolder(info.folder),
                 session.removedFiles(key.item),
+                if (info.state == CoreImport.State.Review) albums(batch, session, key.item) else emptyList(),
             )
         } catch (e: KithCoreException) {
             null
         }
     }
+
+    // The albums in review besides [item], those missing tracks first: a file may be one of them.
+    private fun albums(batch: Batch, session: CoreImport, item: Int): List<AlbumChoice> =
+        batch.states.indices.filter { it != item && batch.states[it] == CoreImport.State.Review }.mapNotNull { other ->
+            val info = session.itemInfo(other)
+            if (info.kind != CoreImport.Kind.Album || info.state != CoreImport.State.Review || info.fileCount == 0) return@mapNotNull null
+            val missing = session.matches(other).firstOrNull()?.tracks.orEmpty().count { it.file < 0 }
+            AlbumChoice(other, info.artist, info.album, missing)
+        }.sortedBy { it.missing == 0 }
 
     // The copy's path less [root] and the batch's own folder (b<N>, a<N>/<i>, or the zip's
     // kithsong-import-* under unzip/), so it reads as what was picked.
@@ -767,6 +798,10 @@ open class Importer(
                     if (batch.scanned && batch.states.all { it.isFinished }) settle(batch)
                 }
             }
+            CoreImport.Event.ItemAdded -> if (batch.scanned && e.arg == batch.states.size) {
+                batch.states += session.itemState(e.arg)
+                changes++
+            }
             CoreImport.Event.Idle -> {
                 // Nothing is queued: an edit sent that changed nothing (the item moved on) is over.
                 if (batch.edits.firstOrNull()?.sent == true) batch.edits.removeFirst()
@@ -829,7 +864,7 @@ open class Importer(
         }
     }
 
-    // Sends the batch's next removal or put back once the one before has been taken up: files are
+    // Sends the batch's next edit once the one before has been taken up: files are
     // found by path when it's sent, as the core renumbers them at each.
     private fun nextEdit(batch: Batch) {
         val session = batch.session ?: return
@@ -837,25 +872,49 @@ open class Importer(
             val next = batch.edits.firstOrNull() ?: return
             try {
                 if (next.sent) {
-                    val inFiles = session.files(next.item).any { it.path == next.path }
-                    if (inFiles != next.putBack) return // not taken up yet
+                    val at = session.files(next.item).indexOfFirst { it.path == next.path }
+                    val taken = when (next.kind) {
+                        EditKind.PutBack -> at >= 0
+                        EditKind.Unmatch -> at < 0 || trackOf(session, next, at) < 0
+                        // An album's only file becomes a single without leaving it: Idle ends that.
+                        else -> at < 0
+                    }
+                    if (!taken) return
                     batch.edits.removeFirst()
                     continue
                 }
-                val list = if (next.putBack) session.removedFiles(next.item) else session.files(next.item)
+                val list = if (next.kind == EditKind.PutBack) session.removedFiles(next.item) else session.files(next.item)
                 val file = list.indexOfFirst { it.path == next.path }
                 if (file < 0) {
                     batch.edits.removeFirst()
                     continue
                 }
-                if (next.putBack) session.putBack(next.item, file) else session.remove(next.item, file)
+                when (next.kind) {
+                    EditKind.Remove -> session.remove(next.item, file)
+                    EditKind.PutBack -> session.putBack(next.item, file)
+                    EditKind.Split -> session.split(next.item, file)
+                    EditKind.Move -> session.move(next.item, file, next.to)
+                    EditKind.Unmatch -> {
+                        if (trackOf(session, next, file) < 0) {
+                            batch.edits.removeFirst()
+                            continue
+                        }
+                        session.unmatch(next.item, matchOf(session.matches(next.item), next.to), file)
+                    }
+                }
                 next.sent = true
                 return
             } catch (e: KithCoreException) {
-                Log.w(TAG, "Couldn't remove a file from the import or put it back", e)
+                Log.w(TAG, "Couldn't change what an import does with a file", e)
                 batch.edits.removeFirst()
             }
         }
+    }
+
+    // The track that file [file] of an Unmatch's item is on in its match, or -1.
+    private fun trackOf(session: CoreImport, edit: Edit, file: Int): Int {
+        val matches = session.matches(edit.item)
+        return matches.getOrNull(matchOf(matches, edit.to))?.tracks.orEmpty().indexOfFirst { it.file == file }
     }
 
     // What's said of an item the library already had some of, kept for when its session is closed.

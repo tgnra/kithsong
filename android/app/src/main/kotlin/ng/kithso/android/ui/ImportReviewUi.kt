@@ -64,6 +64,7 @@ import ng.kithso.android.importer.Importer
 import ng.kithso.android.importer.ItemKey
 import ng.kithso.android.importer.ReviewDetails
 import ng.kithso.android.importer.TrackPick
+import ng.kithso.android.importer.candidateOf
 import ng.kithso.core.CoreImport
 
 /**
@@ -98,8 +99,7 @@ fun ImportScreen(importer: Importer, bottomPadding: Dp, onOpen: (ItemKey) -> Uni
                         Modifier.fillMaxWidth().padding(horizontal = 8.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        TextButton(onClick = importer::skipAll) { Text(stringResource(R.string.import_skip_all)) }
-                        TextButton(onClick = importer::acceptAllAsIs) { Text(stringResource(R.string.import_tags_all)) }
+                        SettleAllButtons(p.review, importer)
                     }
                 }
             }
@@ -221,7 +221,7 @@ fun ImportItemScreen(importer: Importer, key: ItemKey, bottomPadding: Dp, onBack
                             matchesSection(d, index, locked) { chosen = it }
                         }
                         LazyColumn(Modifier.weight(1.3f).fillMaxSize(), contentPadding = sides) {
-                            tracksSection(d, match, picks, busy, importer)
+                            tracksSection(d, match, index, picks, busy, importer)
                         }
                     }
                 } else {
@@ -229,7 +229,7 @@ fun ImportItemScreen(importer: Importer, key: ItemKey, bottomPadding: Dp, onBack
                         item(key = "header") { ItemHeader(d, busy, onBack) }
                         searchSection(d, locked, offline, importer, onSearched)
                         matchesSection(d, index, locked) { chosen = it }
-                        tracksSection(d, match, picks, busy, importer)
+                        tracksSection(d, match, index, picks, busy, importer)
                     }
                 }
                 HorizontalDivider()
@@ -377,7 +377,7 @@ private fun LazyListScope.matchesSection(d: ReviewDetails, chosen: Int, busy: Bo
             m.release.takeIf { m.isSingle && it.isNotEmpty() && it != title },
             stringResource(R.string.import_match_details, (m.confidence * 100).toInt()),
             pluralStringResource(R.plurals.import_match_tracks, m.trackCount, m.trackCount).takeIf { m.trackCount > 0 },
-            m.releaseType.ifEmpty { null },
+            if (m.existingTags) stringResource(R.string.import_existing_tags) else m.releaseType.ifEmpty { null },
             m.format.ifEmpty { null },
             m.country.ifEmpty { null },
             label.ifEmpty { null },
@@ -397,6 +397,7 @@ private fun LazyListScope.matchesSection(d: ReviewDetails, chosen: Int, busy: Bo
 private fun LazyListScope.tracksSection(
     d: ReviewDetails,
     match: CoreImport.Match?,
+    index: Int,
     picks: MutableMap<Int, Candidate>,
     busy: Boolean,
     importer: Importer,
@@ -436,7 +437,8 @@ private fun LazyListScope.tracksSection(
             trackTitle = t.title,
             lengthMs = t.lengthMs,
             file = file,
-            note = pick?.group ?: if (file == null) stringResource(if (choices.isNotEmpty()) R.string.import_choose_file else R.string.import_track_missing) else null,
+            note = pick?.group ?: if (t.byNumber && t.file >= 0) stringResource(R.string.import_by_number)
+            else if (file == null) stringResource(if (choices.isNotEmpty()) R.string.import_choose_file else R.string.import_track_missing) else null,
             noteIsAction = file == null && choices.isNotEmpty(),
             menu = when {
                 pick != null && !busy -> { close ->
@@ -450,13 +452,16 @@ private fun LazyListScope.tracksSection(
                 }
                 // A file on its track: no button, as a track's file isn't clutter, but the menu has it.
                 file != null && pick == null && canRemove -> { close ->
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.import_remove_from_import)) },
-                        onClick = {
-                            close()
-                            importer.remove(d.key, d.key.item, file.path)
-                        },
-                    )
+                    if (match?.isSingle == false) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.import_unmatch)) },
+                            onClick = {
+                                close()
+                                importer.unmatch(d.key, file.path, candidateOf(d.matches, index))
+                            },
+                        )
+                    }
+                    FileMenuItems(d, file, importer, close)
                 }
                 choices.isNotEmpty() -> { close ->
                     Text(
@@ -498,7 +503,7 @@ private fun LazyListScope.tracksSection(
                 note = listOfNotNull(c.file.title.ifEmpty { null }, if (match != null) stringResource(R.string.import_not_matched) else null)
                     .joinToString(" · ").ifEmpty { null },
                 noteIsAction = false,
-                menu = null,
+                menu = if (canRemove) ({ close -> FileMenuItems(d, c.file, importer, close) }) else null,
                 action = if (canRemove) ({ RemoveButton { importer.remove(d.key, c.fromItem, c.file.path) } }) else null,
             )
         }
@@ -542,6 +547,50 @@ private fun LazyListScope.tracksSection(
                 }) else null,
             )
         }
+    }
+}
+
+// What can be done with one of the item's own files in review, wherever it is: out of the import,
+// a single of its own, or another album's.
+@Composable
+private fun FileMenuItems(d: ReviewDetails, file: CoreImport.ItemFile, importer: Importer, close: () -> Unit) {
+    DropdownMenuItem(
+        text = { Text(stringResource(R.string.import_remove_from_import)) },
+        onClick = {
+            close()
+            importer.remove(d.key, d.key.item, file.path)
+        },
+    )
+    if (d.canSplit) {
+        DropdownMenuItem(
+            text = { Text(stringResource(R.string.import_treat_as_single)) },
+            onClick = {
+                close()
+                importer.split(d.key, file.path)
+            },
+        )
+    }
+    if (d.albums.isEmpty()) return
+    Text(
+        stringResource(R.string.import_send_to_album),
+        style = MaterialTheme.typography.titleSmall,
+        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+    )
+    for (a in d.albums) {
+        DropdownMenuItem(
+            text = {
+                Text(
+                    if (a.missing > 0) pluralStringResource(R.plurals.import_album_choice_missing, a.missing, a.artist, a.album, a.missing)
+                    else stringResource(R.string.import_album_choice, a.artist, a.album),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            },
+            onClick = {
+                close()
+                importer.move(d.key, file.path, a.item)
+            },
+        )
     }
 }
 

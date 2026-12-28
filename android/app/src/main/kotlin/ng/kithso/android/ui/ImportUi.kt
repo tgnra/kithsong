@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
@@ -19,7 +20,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -222,15 +226,40 @@ fun ImportCard(progress: ImportProgress, importer: Importer, onReview: () -> Uni
                 when (progress.phase) {
                     ImportProgress.Phase.Copying, ImportProgress.Phase.Scanning, ImportProgress.Phase.Matching ->
                         TextButton(onClick = importer::cancel) { Text(stringResource(R.string.cancel)) }
-                    ImportProgress.Phase.Review -> {
-                        TextButton(onClick = importer::skipAll) { Text(stringResource(R.string.import_skip_all)) }
-                        TextButton(onClick = importer::acceptAllAsIs) { Text(stringResource(R.string.import_tags_all)) }
-                    }
+                    ImportProgress.Phase.Review -> SettleAllButtons(progress.review, importer)
                     ImportProgress.Phase.Finished, ImportProgress.Phase.Cancelled ->
                         TextButton(onClick = importer::dismiss) { Text(stringResource(R.string.done)) }
                 }
             }
         }
+    }
+}
+
+/**
+ * Skip all and Keep tags for all, which settle the [count] items waiting. There's no way back to
+ * them after, as their session ends, so more than one is asked about first.
+ */
+@Composable
+internal fun SettleAllButtons(count: Int, importer: Importer) {
+    var asking by remember { mutableStateOf<Int?>(null) }
+    val settle = { what: Int -> if (what == R.string.import_skip_all) importer.skipAll() else importer.acceptAllAsIs() }
+    for (what in listOf(R.string.import_skip_all, R.string.import_tags_all)) {
+        TextButton(onClick = { if (count > 1) asking = what else settle(what) }) { Text(stringResource(what)) }
+    }
+    asking?.let { what ->
+        val text = if (what == R.string.import_skip_all) R.plurals.import_skip_all_text else R.plurals.import_tags_all_text
+        AlertDialog(
+            onDismissRequest = { asking = null },
+            title = { Text(stringResource(what)) },
+            text = { Text(pluralStringResource(text, count, count)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    asking = null
+                    settle(what)
+                }) { Text(stringResource(what)) }
+            },
+            dismissButton = { TextButton(onClick = { asking = null }) { Text(stringResource(R.string.cancel)) } },
+        )
     }
 }
 

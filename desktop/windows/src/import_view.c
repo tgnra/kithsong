@@ -711,6 +711,11 @@ static void fill_track_rows(HWND dlg, int match) {
       if (has_file) {
         if (used) used[t->file] = 1;
         file_columns(lv, row, &it->files[t->file]);
+        if (t->by_number) { /* nothing but its number put it there */
+          char name[MAX_PATH * 3];
+          snprintf(name, sizeof name, "%s \xC2\xB7 %s", file_name(it->files[t->file].path), mc_str(MC_STR_IMPORT_BY_NUMBER));
+          lv_set_utf8(lv, row, 3, name);
+        }
         set_row_action(lv, row, r, removable, FALSE);
       } else {
         lv_set(lv, row, 3, mc_wstr(MC_STR_IMPORT_TRACK_MISSING));
@@ -915,13 +920,9 @@ static void files_menu(HWND dlg, int index, POINT pt) {
   if (track && file && file->track < 0) assign(dlg, track, file);
 }
 
-/* Removes the row's file from the import, or puts it back, as its action says. The import
- * thread does it when it gets to it, and the review refreshes then (g_view.edit). */
-static void edit_row(HWND dlg, const review_row *r) {
-  if (!r || r->action == ROW_KEEP || r->file < 0 || g_view.edit.active || review_busy()) return;
-  int item = r->from_item;
-  mc_status st = r->action == ROW_PUT_BACK ? mc_import_put_back(g_view.imp, item, r->file)
-                                           : mc_import_remove(g_view.imp, item, r->file);
+/* What the import thread was asked to do with item's file, st saying whether it will: it does it
+ * when it gets to it, and the review refreshes then (g_view.edit). */
+static void edit_queued(HWND dlg, int item, mc_status st) {
   if (st == MC_OK) {
     g_view.idle = FALSE;
     g_view.edit.active = TRUE;
@@ -933,8 +934,65 @@ static void edit_row(HWND dlg, const review_row *r) {
   }
 }
 
-/* The menu of the row at list index `index`, alone selected: Remove from Import, or Put Back.
- * pt as for tracks_menu. */
+/* Removes the row's file from the import, or puts it back, as its action says. */
+static void edit_row(HWND dlg, const review_row *r) {
+  if (!r || r->action == ROW_KEEP || r->file < 0 || g_view.edit.active || review_busy()) return;
+  int item = r->from_item;
+  edit_queued(dlg, item, r->action == ROW_PUT_BACK ? mc_import_put_back(g_view.imp, item, r->file)
+                                                   : mc_import_remove(g_view.imp, item, r->file));
+}
+
+/* edit_menu's commands; from EDIT_MOVE on, Send to Album, plus the album's item. */
+enum { EDIT_ROW = 1, EDIT_UNMATCH, EDIT_SPLIT, EDIT_MOVE = 100 };
+
+/* How many tracks of an album's best match have no file. */
+static int missing_tracks(const mc_import_item *it) {
+  int n = 0;
+  if (it->match_count)
+    for (int i = 0; i < it->matches[0].track_count; i++) n += it->matches[0].tracks[i].file < 0;
+  return n;
+}
+
+/* The Send to Album submenu for a file of from_item: the other albums in review, those missing
+ * tracks first (the file may be one of them). NULL if there are none. */
+static HMENU albums_menu(int from_item, UINT item_flags) {
+  HMENU menu = CreatePopupMenu();
+  int short_of = 0; /* those missing tracks, at the top */
+  for (int i = 0; menu && i < g_view.item_count; i++) {
+    mc_import_item *it;
+    if (i == from_item || g_view.states[i] != MC_IMPORT_REVIEW || mc_import_item_get(g_view.imp, i, &it) != MC_OK)
+      continue;
+    if (it->kind == MC_IMPORT_ALBUM && it->state == MC_IMPORT_REVIEW && it->file_count > 0) {
+      int missing = missing_tracks(it);
+      const char *artist = it->artist ? it->artist : mc_str(MC_STR_UNKNOWN_VALUE);
+      const char *album = it->album ? it->album : mc_str(MC_STR_UNKNOWN_VALUE);
+      char *text = missing ? mc_format_alloc(mc_str_plural(MC_STR_IMPORT_ALBUM_CHOICE_MISSING, missing), MC_S(artist),
+                                             MC_S(album), MC_D(missing))
+                           : mc_format_alloc(mc_str(MC_STR_IMPORT_ALBUM_CHOICE), MC_S(artist), MC_S(album));
+      wchar_t *wide = text ? wstr_dup_from_utf8(text) : NULL;
+      wchar_t label[512];
+      size_t o = 0;
+      for (const wchar_t *p = wide; p && *p && o + 2 < 512; p++) { /* & is a mnemonic's mark */
+        if (*p == L'&') label[o++] = L'&';
+        label[o++] = *p;
+      }
+      label[o] = L'\0';
+      free(wide);
+      mc_free(text);
+      InsertMenuW(menu, missing ? (UINT)short_of++ : (UINT)-1, MF_BYPOSITION | item_flags, (UINT_PTR)(EDIT_MOVE + i), label);
+    }
+    mc_import_item_free(it);
+  }
+  if (menu && GetMenuItemCount(menu) == 0) {
+    DestroyMenu(menu);
+    menu = NULL;
+  }
+  return menu;
+}
+
+/* The menu of the row at list index `index`, alone selected: Put Back for a removed file; for
+ * another, Unmatch if it's on a track of the match shown, Remove from Import, Treat as Single
+ * and Send to Album. pt as for tracks_menu. */
 static void edit_menu(HWND dlg, int index, POINT pt) {
   HWND lv = GetDlgItem(dlg, IDC_REV_TRACKS);
   const review_row *r = row_at(lv, index);
@@ -950,19 +1008,42 @@ static void edit_menu(HWND dlg, int index, POINT pt) {
   if (!menu) return;
   BOOL ok = !g_view.edit.active && !review_busy();
   enum mc_str_id text = r->action == ROW_PUT_BACK ? MC_STR_IMPORT_PUT_BACK : MC_STR_IMPORT_REMOVE_FROM_IMPORT;
-  AppendMenuW(menu, MF_STRING | (ok ? 0 : MF_GRAYED), 1, mc_wstr(text));
-  int gen = g_view.rows_gen;
+  UINT item_flags = MF_STRING | (ok ? 0 : MF_GRAYED);
+  int gen = g_view.rows_gen, match = g_view.rows_match;
   review_row row = *r;
+  const mc_import_item *it = g_view.review_snap;
+  if (row.action == ROW_REMOVE) {
+    if (row.track >= 0 && it && match >= 0 && match < it->match_count && !it->matches[match].is_single)
+      AppendMenuW(menu, item_flags, EDIT_UNMATCH, mc_wstr(MC_STR_IMPORT_UNMATCH));
+    AppendMenuW(menu, item_flags, EDIT_ROW, mc_wstr(text));
+    mc_import_item *from = NULL;
+    if (mc_import_item_get(g_view.imp, row.from_item, &from) == MC_OK) {
+      if (from->file_count > 1 || from->kind == MC_IMPORT_ALBUM)
+        AppendMenuW(menu, item_flags, EDIT_SPLIT, mc_wstr(MC_STR_IMPORT_TREAT_AS_SINGLE));
+      mc_import_item_free(from);
+    }
+    HMENU albums = albums_menu(row.from_item, item_flags);
+    if (albums && !AppendMenuW(menu, MF_POPUP | item_flags, (UINT_PTR)albums, mc_wstr(MC_STR_IMPORT_SEND_TO_ALBUM)))
+      DestroyMenu(albums);
+  } else {
+    AppendMenuW(menu, item_flags, EDIT_ROW, mc_wstr(text));
+  }
   UINT flags = TPM_RETURNCMD | TPM_RIGHTBUTTON | (GetSystemMetrics(SM_MENUDROPALIGNMENT) ? TPM_RIGHTALIGN : 0);
   int cmd = TrackPopupMenu(menu, flags, pt.x, pt.y, 0, dlg, NULL);
   DestroyMenu(menu);
   /* As in files_menu: only if the rows weren't rebuilt meanwhile. */
-  if (cmd == 1 && gen == g_view.rows_gen) edit_row(dlg, &row);
+  if (cmd <= 0 || gen != g_view.rows_gen || g_view.edit.active || review_busy()) return;
+  if (cmd == EDIT_ROW) edit_row(dlg, &row);
+  else if (cmd == EDIT_UNMATCH)
+    edit_queued(dlg, row.from_item, mc_import_unmatch(g_view.imp, row.from_item, match, row.file));
+  else if (cmd == EDIT_SPLIT) edit_queued(dlg, row.from_item, mc_import_split(g_view.imp, row.from_item, row.file));
+  else if (cmd >= EDIT_MOVE)
+    edit_queued(dlg, row.from_item, mc_import_move(g_view.imp, row.from_item, row.file, cmd - EDIT_MOVE));
 }
 
 /* The track list's menu. On a missing track alone, the files it can take (files_menu); on a
  * missing track selected with one file (Ctrl+click), Use as Track N; on any other row alone
- * whose file can be removed from the import or put back, that (edit_menu). pt is in screen
+ * whose file can be removed from the import or put back, its own menu (edit_menu). pt is in screen
  * coordinates, or (-1, -1) from the keyboard. */
 static void tracks_menu(HWND dlg, POINT pt) {
   const mc_import_item *it = g_view.review_snap;
@@ -1184,7 +1265,7 @@ static void load_review(HWND dlg) {
     lv_set(lv, row, 3, buf);
     swprintf(buf, 64, L"%d", m->track_count);
     lv_set(lv, row, 4, buf);
-    lv_set_utf8(lv, row, 5, m->release_type);
+    lv_set_utf8(lv, row, 5, m->existing_tags ? mc_str(MC_STR_IMPORT_EXISTING_TAGS) : m->release_type);
     lv_set_utf8(lv, row, 6, m->format);
     lv_set_utf8(lv, row, 7, m->country);
     char label[256];
