@@ -63,9 +63,8 @@ typedef struct dev {
   int codes;
   int results;
   mc_pair_reason reason;
-  mc_status done[MAX_EVENTS]; /* the peer is always the other device */
-  uint64_t done_ms[MAX_EVENTS];
-  int done_user[MAX_EVENTS], done_connected[MAX_EVENTS];
+  mc_status done[MAX_EVENTS];
+  char done_peer[MAX_EVENTS][MC_UID_STRLEN];
   int ndone;
   int connecting_user;  /* user in the latest MC_SYNC_PHASE_CONNECTING */
   int unconnected_data; /* progress past connecting that said it wasn't connected */
@@ -95,9 +94,7 @@ static void on_sync_done(void *user, const mc_sync_result *r) {
   dev *d = user;
   mc_mutex_lock(&d->m);
   if (d->ndone < MAX_EVENTS) {
-    d->done_ms[d->ndone] = mc_mono_ms();
-    d->done_user[d->ndone] = r->user;
-    d->done_connected[d->ndone] = r->connected;
+    snprintf(d->done_peer[d->ndone], MC_UID_STRLEN, "%s", r->device_uid ? r->device_uid : "");
     d->done[d->ndone++] = r->status;
   }
   mc_cond_broadcast(&d->c);
@@ -157,20 +154,21 @@ static int count_done(dev *d) {
   return n;
 }
 
-/* Waits for d's next session report after seen; MC_ERR_UNIMPLEMENTED if none came. *at
- * (may be NULL): when it came. */
-static mc_status wait_done_at(dev *d, int seen, int wait_ms, uint64_t *at) {
+/* The status of d's first session with peer after the seen first of any device. One with another
+ * device may only just be ending. */
+static mc_status wait_done_with(dev *d, dev *peer, int seen, int wait_ms) {
   uint64_t end = mc_mono_ms() + (uint64_t)wait_ms;
+  mc_status st = MC_ERR_UNIMPLEMENTED;
+  int found = 0;
   mc_mutex_lock(&d->m);
-  while (d->ndone <= seen && mc_mono_ms() < end) mc_cond_wait_ms(&d->c, &d->m, 50);
-  mc_status st = d->ndone > seen ? d->done[seen] : MC_ERR_UNIMPLEMENTED;
-  if (at) *at = d->ndone > seen ? d->done_ms[seen] : 0;
+  while (!found) {
+    for (int i = seen; i < d->ndone && !found; i++)
+      if ((found = !strcmp(d->done_peer[i], peer->uid)) != 0) st = d->done[i];
+    if (found || mc_mono_ms() >= end) break;
+    mc_cond_wait_ms(&d->c, &d->m, 50);
+  }
   mc_mutex_unlock(&d->m);
   return st;
-}
-
-static mc_status wait_done(dev *d, int seen, int wait_ms) {
-  return wait_done_at(d, seen, wait_ms, NULL);
 }
 
 /* x pairs with y, by address or (seen) as the device discovery shows, and on success they finish
@@ -179,8 +177,12 @@ static mc_pair_reason pair(dev *x, dev *y, int seen) {
   int codes = y->codes, results = x->results, sx = count_done(x), sy = count_done(y);
   if (seen)
     CHECK(mc_sync_pair_request(x->sync, y->uid) == MC_OK);
-  else
-    CHECK(mc_sync_pair_request_address(x->sync, "127.0.0.1", mc_sync_port(y->sync)) == MC_OK);
+  else { /* the pairing before may still be on its way out */
+    mc_status st;
+    for (int i = 0; (st = mc_sync_pair_request_address(x->sync, "127.0.0.1", mc_sync_port(y->sync))) == MC_ERR_LOCKED && i < 100; i++)
+      mc_sleep_ms(50);
+    CHECK(st == MC_OK);
+  }
   uint64_t end = mc_mono_ms() + WAIT_MS;
   char code[MC_PAIR_CODE_LEN + 1] = "";
   for (int given = 0; mc_mono_ms() < end;) {
@@ -199,8 +201,8 @@ static mc_pair_reason pair(dev *x, dev *y, int seen) {
   mc_pair_reason r = x->results != results ? x->reason : MC_PAIR_FAILED;
   mc_mutex_unlock(&x->m);
   if (r == MC_PAIR_PAIRED) {
-    CHECK(wait_done(x, sx, WAIT_MS) == MC_OK);
-    CHECK(wait_done(y, sy, WAIT_MS) == MC_OK);
+    CHECK(wait_done_with(x, y, sx, WAIT_MS) == MC_OK);
+    CHECK(wait_done_with(y, x, sy, WAIT_MS) == MC_OK);
   }
   return r;
 }
@@ -272,7 +274,7 @@ static void point_at(dev *x, dev *y) {
 static mc_status press(dev *x, dev *y) {
   int sx = count_done(x);
   CHECK(mc_sync_now(x->sync, y->uid) == MC_OK);
-  return wait_done(x, sx, WAIT_MS);
+  return wait_done_with(x, y, sx, WAIT_MS);
 }
 
 static int group_int(dev *d, const char *sql) {
