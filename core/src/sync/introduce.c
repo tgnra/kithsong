@@ -11,10 +11,10 @@
 #include "util/log.h"
 
 #define ANSWER_MS 5000
-/* The device that vouches may itself be new to the other, so its own voucher goes along, and so
- * on up to a device the other knows. */
-#define CHAIN_MAX 8
-#define MAC_LEN 32
+/* Members shown to another at once; a bigger group than this makes do with the ordinary news. */
+#define SHOWN_MAX 64
+#define KEY_LEN 32 /* an HMAC-SHA256 output */
+#define MAC_LEN 16 /* what's kept of one as the voucher */
 #define HEX_LEN(n) (2 * (n) + 1)
 
 static int is_uid(const char *s) {
@@ -43,7 +43,7 @@ uint64_t mc_group_signature(mc_sync_conn *c) {
   sqlite3_stmt *stmt;
   if (!mc_sync_db_group_uid(c->sdb) ||
       sqlite3_prepare_v2(mc_sync_db_handle(c->sdb),
-                         "SELECT uid || removed || hex(public_key) || coalesce(added_by, '')"
+                         "SELECT uid || removed || hex(public_key) "
                          " FROM devices ORDER BY uid",
                          -1, &stmt, NULL) != SQLITE_OK)
     return 0;
@@ -62,7 +62,7 @@ uint64_t mc_group_signature(mc_sync_conn *c) {
  * which is one of the two. */
 static mc_status voucher_key(mc_sync_db *sdb, const unsigned char their_key[MC_SYNC_KEY_LEN],
                              const unsigned char issuer_key[MC_SYNC_KEY_LEN],
-                             unsigned char out[MAC_LEN]) {
+                             unsigned char out[KEY_LEN]) {
   static const char label[] = "kithsong voucher key v1";
   unsigned char dh[MC_NOISE_KEY_LEN], text[sizeof label + MC_SYNC_KEY_LEN];
   mc_status st = mc_noise_x25519(mc_sync_db_private_key(sdb), their_key, dh);
@@ -75,20 +75,23 @@ static mc_status voucher_key(mc_sync_db *sdb, const unsigned char their_key[MC_S
   return st;
 }
 
-static mc_status voucher_mac(const unsigned char key[MAC_LEN], const char *group,
+static mc_status voucher_mac(const unsigned char key[KEY_LEN], const char *group,
                              const char *newcomer, const unsigned char newcomer_key[MC_SYNC_KEY_LEN],
                              unsigned char out[MAC_LEN]) {
   static const char label[] = "kithsong voucher v1";
   unsigned char text[sizeof label + 2 * MC_UID_STRLEN + MC_SYNC_KEY_LEN], *p = text;
+  unsigned char full[KEY_LEN];
   if (!is_uid(group) || !is_uid(newcomer)) return MC_ERR_INVALID_ARG;
   memcpy(p, label, sizeof label);
   memcpy(p += sizeof label, group, MC_UID_STRLEN);
   memcpy(p += MC_UID_STRLEN, newcomer, MC_UID_STRLEN);
   memcpy(p += MC_UID_STRLEN, newcomer_key, MC_SYNC_KEY_LEN);
-  return mbedtls_md_hmac(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), key, MAC_LEN, text,
-                         sizeof text, out) == 0
-           ? MC_OK
-           : MC_ERR_NOMEM;
+  if (mbedtls_md_hmac(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), key, KEY_LEN, text,
+                      sizeof text, full) != 0)
+    return MC_ERR_NOMEM;
+  memcpy(out, full, MAC_LEN);
+  mbedtls_platform_zeroize(full, sizeof full);
+  return MC_OK;
 }
 
 static int same_mac(const unsigned char *a, const unsigned char *b) {
@@ -97,14 +100,14 @@ static int same_mac(const unsigned char *a, const unsigned char *b) {
   return d == 0;
 }
 
-/* The vouchers as JSON text (malloc'd), NULL if this device paired nobody. */
+/* The vouchers as JSON text (malloc'd), NULL if there are no two other members. */
 static char *make_vouchers(mc_sync_conn *c) {
   const char *me = mc_sync_db_device_uid(c->sdb), *group = mc_sync_db_group_uid(c->sdb);
   sqlite3_stmt *stmt;
   if (!group || sqlite3_prepare_v2(mc_sync_db_handle(c->sdb),
                                    "SELECT m.uid, m.public_key, n.uid, n.public_key"
                                    " FROM devices m JOIN devices n ON n.uid <> m.uid"
-                                   " WHERE m.removed = 0 AND n.removed = 0 AND n.added_by = ?1"
+                                   " WHERE m.removed = 0 AND n.removed = 0"
                                    " AND m.uid <> ?1 AND n.uid <> ?1 AND length(m.public_key) = ?2"
                                    " AND length(n.public_key) = ?2 ORDER BY m.uid, n.uid",
                                    -1, &stmt, NULL) != SQLITE_OK)
@@ -115,7 +118,7 @@ static char *make_vouchers(mc_sync_conn *c) {
   yyjson_mut_val *root = doc ? yyjson_mut_obj(doc) : NULL;
   if (root) yyjson_mut_doc_set_root(doc, root);
   char member[MC_UID_STRLEN] = "";
-  unsigned char key[MAC_LEN], mac[MAC_LEN];
+  unsigned char key[KEY_LEN], mac[MAC_LEN];
   while (root && sqlite3_step(stmt) == SQLITE_ROW) {
     const char *m = (const char *)sqlite3_column_text(stmt, 0);
     const char *n = (const char *)sqlite3_column_text(stmt, 2);
@@ -167,89 +170,84 @@ void mc_vouch_state_add(mc_sync *sync, mc_sync_conn *c, yyjson_mut_doc *doc, yyj
   free(json);
 }
 
-/* --- Showing one --- */
+/* --- Showing them --- */
 
-typedef struct link {
-  char uid[MC_UID_STRLEN], by[MC_UID_STRLEN];
-  char name[MC_SYNC_NAME_MAX], kind[16], host[MC_SYNC_NAME_MAX];
-  unsigned char key[MC_SYNC_KEY_LEN];
-  unsigned char mac[MAC_LEN];
-} link;
-
-static void column(sqlite3_stmt *stmt, int i, char *out, size_t cap) {
-  const char *v = (const char *)sqlite3_column_text(stmt, i);
-  snprintf(out, cap, "%s", v && strlen(v) < cap ? v : "");
-}
-
-/* uid's voucher for peer, from the member that paired it. */
-static int find_voucher(mc_sync_conn *c, const char *uid, const char *peer, link *out) {
-  sqlite3_stmt *stmt;
-  memset(out, 0, sizeof *out);
-  if (sqlite3_prepare_v2(mc_sync_db_handle(c->sdb),
-                         "SELECT d.uid, d.added_by, d.name, d.kind, d.host, d.public_key, c.state"
-                         " FROM devices d JOIN capabilities c ON c.device_uid = d.added_by"
-                         " WHERE d.uid = ?1 AND d.removed = 0 AND length(d.public_key) = ?2",
-                         -1, &stmt, NULL) != SQLITE_OK)
-    return 0;
-  sqlite3_bind_text(stmt, 1, uid, -1, SQLITE_STATIC);
-  sqlite3_bind_int(stmt, 2, MC_SYNC_KEY_LEN);
-  int ok = 0;
-  if (sqlite3_step(stmt) == SQLITE_ROW) {
-    column(stmt, 0, out->uid, sizeof out->uid);
-    column(stmt, 1, out->by, sizeof out->by);
-    column(stmt, 2, out->name, sizeof out->name);
-    column(stmt, 3, out->kind, sizeof out->kind);
-    column(stmt, 4, out->host, sizeof out->host);
-    memcpy(out->key, sqlite3_column_blob(stmt, 5), MC_SYNC_KEY_LEN);
-    const char *state = (const char *)sqlite3_column_text(stmt, 6);
-    yyjson_doc *doc = state ? yyjson_read(state, strlen(state), 0) : NULL;
-    yyjson_val *all = yyjson_obj_get(yyjson_doc_get_root(doc), "vouch");
-    ok = is_uid(out->uid) && is_uid(out->by) &&
-         from_hex(yyjson_get_str(yyjson_obj_get(yyjson_obj_get(all, uid), peer)), out->mac, MAC_LEN);
-    yyjson_doc_free(doc);
+/* Every other member's voucher for uid to peer, as {"<member>": "<mac>"}; NULL without any. */
+static yyjson_mut_val *vouchers_for(yyjson_mut_doc *doc, sqlite3_stmt *states, const char *uid,
+                                    const char *peer) {
+  yyjson_mut_val *macs = NULL;
+  sqlite3_reset(states);
+  while (sqlite3_step(states) == SQLITE_ROW) {
+    const char *by = (const char *)sqlite3_column_text(states, 0);
+    const char *state = (const char *)sqlite3_column_text(states, 1);
+    if (!is_uid(by) || !state) continue;
+    yyjson_doc *d = yyjson_read(state, strlen(state), 0);
+    yyjson_val *of = yyjson_obj_get(yyjson_obj_get(yyjson_doc_get_root(d), "vouch"), uid);
+    const char *mac = yyjson_get_str(yyjson_obj_get(of, peer));
+    if (mac && (macs || (macs = yyjson_mut_obj(doc))))
+      yyjson_mut_obj_add(macs, yyjson_mut_strcpy(doc, by), yyjson_mut_strcpy(doc, mac));
+    yyjson_doc_free(d);
   }
-  sqlite3_finalize(stmt);
-  return ok;
+  return macs;
 }
 
 mc_status mc_introduce_ask(mc_sync_conn *c, mc_channel *ch, const char *peer) {
-  link chain[CHAIN_MAX];
-  int n = 0;
-  char uid[MC_UID_STRLEN];
-  snprintf(uid, sizeof uid, "%s", mc_sync_db_device_uid(c->sdb));
-  while (n < CHAIN_MAX && strcmp(uid, peer) != 0 && find_voucher(c, uid, peer, &chain[n]))
-    memcpy(uid, chain[n++].by, MC_UID_STRLEN);
-  if (!n) return MC_ERR_NOT_FOUND;
-
+  sqlite3 *db = mc_sync_db_handle(c->sdb);
+  const char *me = mc_sync_db_device_uid(c->sdb);
+  sqlite3_stmt *members = NULL, *states = NULL;
   yyjson_mut_doc *doc = yyjson_mut_doc_new(NULL);
   yyjson_mut_val *root = doc ? yyjson_mut_obj(doc) : NULL;
   yyjson_mut_val *arr = root ? yyjson_mut_arr(doc) : NULL;
-  if (!arr) {
-    yyjson_mut_doc_free(doc);
-    return MC_ERR_NOMEM;
+  mc_status st = arr ? MC_OK : MC_ERR_NOMEM;
+  /* This device comes first: the others only matter if peer knows none of those who vouch for
+   * it, but does know one who vouches for them. */
+  if (st == MC_OK &&
+      (sqlite3_prepare_v2(db,
+                          "SELECT uid, name, kind, host, public_key FROM devices WHERE removed = 0"
+                          " AND uid <> ?1 AND length(public_key) = ?2 ORDER BY uid <> ?3, uid"
+                          " LIMIT ?4",
+                          -1, &members, NULL) != SQLITE_OK ||
+       sqlite3_prepare_v2(db,
+                          "SELECT c.device_uid, c.state FROM capabilities c JOIN devices d"
+                          " ON d.uid = c.device_uid WHERE d.removed = 0 AND c.state IS NOT NULL",
+                          -1, &states, NULL) != SQLITE_OK))
+    st = MC_ERR_DB;
+  int mine = 0;
+  if (st == MC_OK) {
+    yyjson_mut_doc_set_root(doc, root);
+    sqlite3_bind_text(members, 1, peer, -1, SQLITE_STATIC);
+    sqlite3_bind_int(members, 2, MC_SYNC_KEY_LEN);
+    sqlite3_bind_text(members, 3, me, -1, SQLITE_STATIC);
+    sqlite3_bind_int(members, 4, SHOWN_MAX);
+    while (sqlite3_step(members) == SQLITE_ROW) {
+      static const char *const fields[] = {"dev", "name", "kind", "host"};
+      const char *uid = (const char *)sqlite3_column_text(members, 0);
+      yyjson_mut_val *macs = is_uid(uid) ? vouchers_for(doc, states, uid, peer) : NULL;
+      if (macs) {
+        yyjson_mut_val *o = yyjson_mut_arr_add_obj(doc, arr);
+        for (int i = 0; i < 4; i++) {
+          const char *v = (const char *)sqlite3_column_text(members, i);
+          yyjson_mut_obj_add_strcpy(doc, o, fields[i], v ? v : "");
+        }
+        char key[HEX_LEN(MC_SYNC_KEY_LEN)];
+        to_hex(sqlite3_column_blob(members, 4), MC_SYNC_KEY_LEN, key);
+        yyjson_mut_obj_add_strcpy(doc, o, "key", key);
+        yyjson_mut_obj_add_val(doc, o, "by", macs);
+        if (!strcmp(uid, me)) mine = 1;
+      }
+      if (!mine) break; /* nobody vouches for this device to peer */
+    }
+    yyjson_mut_obj_add_val(doc, root, "members", arr);
+    if (!mine) st = MC_ERR_NOT_FOUND;
   }
-  yyjson_mut_doc_set_root(doc, root);
-  /* The one the peer is likeliest to know the voucher's issuer of goes first. */
-  for (int i = n - 1; i >= 0; i--) {
-    yyjson_mut_val *o = yyjson_mut_arr_add_obj(doc, arr);
-    char key[HEX_LEN(MC_SYNC_KEY_LEN)], mac[HEX_LEN(MAC_LEN)];
-    to_hex(chain[i].key, MC_SYNC_KEY_LEN, key);
-    to_hex(chain[i].mac, MAC_LEN, mac);
-    yyjson_mut_obj_add_str(doc, o, "dev", chain[i].uid);
-    yyjson_mut_obj_add_str(doc, o, "name", chain[i].name);
-    yyjson_mut_obj_add_str(doc, o, "kind", chain[i].kind);
-    yyjson_mut_obj_add_str(doc, o, "host", chain[i].host);
-    yyjson_mut_obj_add_strcpy(doc, o, "key", key);
-    yyjson_mut_obj_add_str(doc, o, "by", chain[i].by);
-    yyjson_mut_obj_add_strcpy(doc, o, "mac", mac);
-  }
-  yyjson_mut_obj_add_val(doc, root, "vouchers", arr);
+  sqlite3_finalize(members);
+  sqlite3_finalize(states);
   size_t len = 0;
-  char *json = yyjson_mut_write(doc, 0, &len);
+  char *json = st == MC_OK ? yyjson_mut_write(doc, 0, &len) : NULL;
   yyjson_mut_doc_free(doc);
-  if (!json) return MC_ERR_NOMEM;
+  if (st == MC_OK && !json) st = MC_ERR_NOMEM;
   mc_channel_set_timeout(ch, ANSWER_MS);
-  mc_status st = mc_channel_send_clear(ch, MC_MSG_INTRO_REQ, json, len);
+  if (st == MC_OK) st = mc_channel_send_clear(ch, MC_MSG_INTRO_REQ, json, len);
   free(json);
   uint8_t type;
   const unsigned char *payload;
@@ -261,7 +259,13 @@ mc_status mc_introduce_ask(mc_sync_conn *c, mc_channel *ch, const char *peer) {
   return st;
 }
 
-/* --- Taking one --- */
+/* --- Taking them --- */
+
+typedef struct newcomer {
+  char uid[MC_UID_STRLEN], by[MC_UID_STRLEN];
+  char name[MC_SYNC_NAME_MAX], kind[16], host[MC_SYNC_NAME_MAX];
+  unsigned char key[MC_SYNC_KEY_LEN];
+} newcomer;
 
 /* uid's row here: 1 a member (its key in key), 0 none, -1 removed, without a key or an error. */
 static int member_key(mc_sync_conn *c, const char *uid, unsigned char key[MC_SYNC_KEY_LEN]) {
@@ -284,7 +288,7 @@ static int member_key(mc_sync_conn *c, const char *uid, unsigned char key[MC_SYN
 /* Not logged: the group's own row of it arrives with the first session, whose changes then
  * count whatever their time. A logged one would be newer than, say, a removal this device
  * hasn't heard of, and undo it for everyone. */
-static mc_status add_member(mc_sync_conn *c, const link *l) {
+static mc_status add_member(mc_sync_conn *c, const newcomer *l) {
   mc_sync_db *sdb = c->sdb;
   mc_status st = mc_sync_db_begin_write(sdb);
   if (st != MC_OK) return st;
@@ -315,56 +319,72 @@ static void text(yyjson_val *o, const char *key, char *out, size_t cap) {
   snprintf(out, cap, "%s", v && strlen(v) < cap ? v : "");
 }
 
-/* Takes one voucher. 1 if its device was added, 0 if it's a member already, -1 if it isn't to
- * be believed. */
+/* Whether by, a member here with issuer as its key, vouches for l with mac. */
+static int vouched(mc_sync_conn *c, const newcomer *l, const unsigned char *issuer,
+                   const char *hex) {
+  unsigned char key[KEY_LEN], mac[MAC_LEN], given[MAC_LEN];
+  int ok = from_hex(hex, given, MAC_LEN) && voucher_key(c->sdb, issuer, issuer, key) == MC_OK &&
+           voucher_mac(key, mc_sync_db_group_uid(c->sdb), l->uid, l->key, mac) == MC_OK &&
+           same_mac(mac, given);
+  mbedtls_platform_zeroize(key, sizeof key);
+  mbedtls_platform_zeroize(mac, sizeof mac);
+  return ok;
+}
+
+/* Takes o, one of the members shown. 1 if it was added, 0 if it's a member here already, -1 if
+ * nobody known here vouches for it, or it was removed. */
 static int take(mc_sync_conn *c, yyjson_val *o) {
-  link l;
-  unsigned char known[MC_SYNC_KEY_LEN], issuer[MC_SYNC_KEY_LEN], key[MAC_LEN], mac[MAC_LEN];
+  newcomer l;
+  unsigned char known[MC_SYNC_KEY_LEN], issuer[MC_SYNC_KEY_LEN];
   memset(&l, 0, sizeof l);
   text(o, "dev", l.uid, sizeof l.uid);
-  text(o, "by", l.by, sizeof l.by);
   text(o, "name", l.name, sizeof l.name);
   text(o, "kind", l.kind, sizeof l.kind);
   text(o, "host", l.host, sizeof l.host);
-  if (!is_uid(l.uid) || !is_uid(l.by) || !strcmp(l.uid, mc_sync_db_device_uid(c->sdb)) ||
-      !from_hex(yyjson_get_str(yyjson_obj_get(o, "key")), l.key, MC_SYNC_KEY_LEN) ||
-      !from_hex(yyjson_get_str(yyjson_obj_get(o, "mac")), l.mac, MAC_LEN))
+  if (!is_uid(l.uid) || !strcmp(l.uid, mc_sync_db_device_uid(c->sdb)) ||
+      !from_hex(yyjson_get_str(yyjson_obj_get(o, "key")), l.key, MC_SYNC_KEY_LEN))
     return -1;
   int have = member_key(c, l.uid, known);
   if (have) return have > 0 && !memcmp(known, l.key, MC_SYNC_KEY_LEN) ? 0 : -1;
-  if (member_key(c, l.by, issuer) != 1) return -1;
-  int ok = voucher_key(c->sdb, issuer, issuer, key) == MC_OK &&
-           voucher_mac(key, mc_sync_db_group_uid(c->sdb), l.uid, l.key, mac) == MC_OK &&
-           same_mac(mac, l.mac);
-  mbedtls_platform_zeroize(key, sizeof key);
-  mbedtls_platform_zeroize(mac, sizeof mac);
-  if (!ok || add_member(c, &l) != MC_OK) return -1;
-  mc_log("kithcore: sync: %.8s joined the group through %.8s\n", l.uid, l.by);
-  return 1;
+  yyjson_val *macs = yyjson_obj_get(o, "by"), *k, *v;
+  size_t i, max;
+  if (yyjson_obj_size(macs) > SHOWN_MAX) return -1;
+  yyjson_obj_foreach(macs, i, max, k, v) {
+    const char *by = yyjson_get_str(k);
+    if (!is_uid(by) || !strcmp(by, mc_sync_db_device_uid(c->sdb)) ||
+        member_key(c, by, issuer) != 1 || !vouched(c, &l, issuer, yyjson_get_str(v)))
+      continue;
+    memcpy(l.by, by, MC_UID_STRLEN);
+    if (add_member(c, &l) != MC_OK) return -1;
+    mc_log("kithcore: sync: %.8s is in the group too, says %.8s\n", l.uid, l.by);
+    return 1;
+  }
+  return -1;
 }
 
 int mc_introduce_serve(mc_sync_conn *c, mc_channel *ch) {
   uint8_t type;
   const unsigned char *payload;
   size_t len;
-  int added = 0, ok = 0;
+  int added = 0, r = -1;
   mc_channel_set_timeout(ch, ANSWER_MS);
   if (mc_channel_recv_clear(ch, &type, &payload, &len) != MC_OK || type != MC_MSG_INTRO_REQ)
     return 0;
   yyjson_doc *doc = yyjson_read((const char *)payload, len, 0);
-  yyjson_val *arr = yyjson_obj_get(yyjson_doc_get_root(doc), "vouchers");
-  if (mc_sync_db_group_uid(c->sdb) && yyjson_is_arr(arr) && yyjson_arr_size(arr) <= CHAIN_MAX) {
-    size_t i, max;
-    yyjson_val *o;
-    yyjson_arr_foreach(arr, i, max, o) {
-      int r = take(c, o);
-      ok = r >= 0;
-      if (r > 0) added = 1;
+  yyjson_val *arr = yyjson_obj_get(yyjson_doc_get_root(doc), "members"), *o;
+  if (mc_sync_db_group_uid(c->sdb) && yyjson_is_arr(arr) && yyjson_arr_size(arr) <= SHOWN_MAX) {
+    /* The first is the device itself. While nobody known here vouches for it, the others are
+     * tried: one of those may, once it's known. */
+    for (int more = 1; more && (r = take(c, yyjson_arr_get_first(arr))) < 0;) {
+      size_t i, max;
+      more = 0;
+      yyjson_arr_foreach(arr, i, max, o)
+        if (i && take(c, o) > 0) added = more = 1;
     }
+    if (r > 0) added = 1;
   }
   yyjson_doc_free(doc);
-  /* Only the last is the device itself. */
-  const char *resp = ok ? "{\"ok\":true}" : "{\"ok\":false}";
+  const char *resp = r >= 0 ? "{\"ok\":true}" : "{\"ok\":false}";
   mc_channel_send_clear(ch, MC_MSG_INTRO_RESP, resp, strlen(resp));
   return added;
 }

@@ -2367,6 +2367,7 @@ void mc_sync_free(mc_sync *sync) {
   free(sync->wextra);
   mc_issues_free(sync->notices, sync->nnotices);
   free(sync->pub_state);
+  free(sync->vouch);
   mc_takeover_free(sync);
   mc_cond_destroy(&sync->cond);
   mc_mutex_destroy(&sync->lock);

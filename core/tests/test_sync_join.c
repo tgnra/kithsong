@@ -9,6 +9,7 @@
 #include "kithcore/kithcore.h"
 #include "net/socket.h"
 #include "sync/channel.h"
+#include "sync/sync_db.h"
 #include "sync/sync_internal.h"
 #include "test.h"
 #include "util/platform.h"
@@ -204,13 +205,13 @@ static mc_pair_reason pair(dev *x, dev *y, int seen) {
   return r;
 }
 
-/* Whether x has heard that y is in the group. */
+/* Whether y is in the group, as far as x has heard. */
 static int knows(dev *x, dev *y) {
   mc_sync_device_list *list = NULL;
   int v = 0;
   if (mc_sync_list_devices(x->sync, &list) != MC_OK) return 0;
   for (int i = 0; i < list->count; i++)
-    if (!strcmp(list->items[i].uid, y->uid)) v = 1;
+    if (!strcmp(list->items[i].uid, y->uid) && !list->items[i].removed) v = 1;
   mc_sync_device_list_free(list);
   return v;
 }
@@ -243,7 +244,7 @@ static int wait_unmet(dev *x, dev *y, int want) {
   return says_unmet(x, y) == want;
 }
 
-/* Discovery on x sees y announce its group (or with port 0, sees it go). */
+/* Discovery on x sees y announce its group. */
 static void see(dev *x, dev *y) {
   char grp[MC_GROUP_HASH_STRLEN];
   mc_mutex_lock(&y->sync->lock);
@@ -263,23 +264,61 @@ static int nearby(dev *x, dev *y) {
   return v;
 }
 
+/* x knows where y listens now. */
+static void point_at(dev *x, dev *y) {
+  mc_sync_test_peer(x->sync, y->uid, y->label, "desktop", "", "127.0.0.1", mc_sync_port(y->sync), 1);
+}
+
 static mc_status press(dev *x, dev *y) {
   int sx = count_done(x);
   CHECK(mc_sync_now(x->sync, y->uid) == MC_OK);
   return wait_done(x, sx, WAIT_MS);
 }
 
+static int group_int(dev *d, const char *sql) {
+  mc_sync_db *sdb = NULL;
+  int v = -1;
+  sqlite3_stmt *stmt;
+  if (mc_sync_db_open(d->config, &sdb) != MC_OK) return -1;
+  if (sqlite3_prepare_v2(mc_sync_db_handle(sdb), sql, -1, &stmt, NULL) == SQLITE_OK) {
+    if (sqlite3_step(stmt) == SQLITE_ROW) v = sqlite3_column_int(stmt, 0);
+    sqlite3_finalize(stmt);
+  }
+  mc_sync_db_close(sdb);
+  return v;
+}
+
+/* Runs sql on d's sync.db as rows from another device would come: nothing is logged. */
+static void group_edit(dev *d, const char *sql) {
+  mc_sync_db *sdb = NULL;
+  CHECK(mc_sync_db_open(d->config, &sdb) == MC_OK);
+  if (!sdb) return;
+  CHECK(mc_sync_db_begin_write(sdb) == MC_OK);
+  sdb->applying_remote = 1;
+  CHECK(sqlite3_exec(mc_sync_db_handle(sdb), sql, NULL, NULL, NULL) == SQLITE_OK);
+  sdb->applying_remote = 0;
+  CHECK(mc_sync_db_commit(sdb) == MC_OK);
+  mc_sync_db_close(sdb);
+}
+
+/* d has no vouchers, as when nobody runs a version that makes them. */
+static void drop_vouchers(dev *d) {
+  group_edit(d, "UPDATE capabilities SET state = json_remove(state, '$.vouch') WHERE state IS NOT NULL");
+}
+
 int main(int argc, char **argv) {
   const char *scratch = argc > 1 ? argv[1] : ".";
   CHECK(mc_init() == MC_OK);
-  char root[1024];
+  char root[1024], sql[512];
   snprintf(root, sizeof root, "%s/test_sync_join.d", scratch);
   remove_tree(root);
 
-  static const char *const labels[] = {"a", "b", "c", "d", "e", "f"};
-  static dev devs[6];
-  dev *a = &devs[0], *b = &devs[1], *c = &devs[2], *d = &devs[3], *e = &devs[4], *f = &devs[5];
-  for (int i = 0; i < 6; i++)
+  enum { DEVICES = 11 };
+  static const char *const labels[DEVICES] = {"a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k"};
+  static dev devs[DEVICES];
+  dev *a = &devs[0], *b = &devs[1], *c = &devs[2], *d = &devs[3], *e = &devs[4], *f = &devs[5],
+      *g = &devs[6], *h = &devs[7], *i1 = &devs[8], *i2 = &devs[9], *i3 = &devs[10];
+  for (int i = 0; i < DEVICES; i++)
     if (!dev_open(&devs[i], root, labels[i]) || !dev_start(&devs[i])) return TEST_RESULT();
 
   /* A and B are a group, and have just synced: the rate limit holds both back. */
@@ -287,51 +326,108 @@ int main(int argc, char **argv) {
   for (int i = 0; i < 2; i++) CHECK(press(a, b) == MC_OK);
   CHECK(pair(a, b, 0) == MC_PAIR_ALREADY_PAIRED);
 
-  /* C joins through B and gets the whole group, A included; but A hasn't heard of C. C says
-   * so, at once, rather than that something else has A's address. */
+  /* C joins through B, and then B is off. A hasn't heard of C, but B vouched for it: C gets
+   * through at the first try. */
   CHECK(pair(c, b, 0) == MC_PAIR_PAIRED);
   CHECK(knows(c, a) && !knows(a, c));
-  CHECK(press(c, a) != MC_OK);
-  CHECK(wait_unmet(c, a, 1));
-
-  /* B tells A by itself, rate limit or not, and then C gets through. */
-  mc_sync_set_test_manual(b->sync, 0);
-  CHECK(wait_knows(a, c, 15000));
-  mc_sync_set_test_manual(b->sync, 1);
-  mc_sleep_ms(500);
+  mc_sync_stop(b->sync);
   CHECK(press(c, a) == MC_OK);
-  CHECK(wait_unmet(c, a, 0));
+  CHECK(knows(a, c));
+  CHECK(!says_unmet(c, a));
+  snprintf(sql, sizeof sql, "SELECT count(*) FROM devices WHERE uid = '%s' AND name = 'c' AND added_by = '%s'",
+           c->uid, b->uid);
+  CHECK(group_int(a, sql) == 1);
+  /* What A wrote itself isn't logged as A's change: the row's history is B's and C's. */
+  snprintf(sql, sizeof sql, "SELECT count(*) FROM changelog WHERE entity = 'devices' AND row_uid = '%s'"
+           " AND origin_uid = '%s'", c->uid, a->uid);
+  CHECK(group_int(a, sql) == 0);
 
-  /* D joins through B, which has no chance to tell. A sees it announce the group: it's listed
-   * nearby, and pairing introduces the two, although D knew A already. */
-  CHECK(pair(d, b, 0) == MC_PAIR_PAIRED);
-  CHECK(knows(d, a) && !knows(a, d));
-  see(a, d);
-  for (int i = 0; i < 100 && !nearby(a, d); i++) mc_sleep_ms(50);
-  CHECK(nearby(a, d));
-  CHECK(pair(a, d, 1) == MC_PAIR_PAIRED);
-  CHECK(knows(a, d) && !nearby(a, d));
-  CHECK(press(d, a) == MC_OK);
+  /* D joins through C, with B still off: B knows neither. C vouches for D, but B doesn't know C;
+   * A vouches for C, though, and B knows A. (B's own voucher for C isn't needed.) */
+  CHECK(pair(d, c, 0) == MC_PAIR_PAIRED);
+  CHECK(mc_sync_start(b->sync) == MC_OK);
+  point_at(a, b); /* at a new port */
+  snprintf(sql, sizeof sql, "DELETE FROM devices WHERE uid = '%s'", c->uid);
+  group_edit(b, sql);
+  CHECK(!knows(b, c) && !knows(b, d));
+  point_at(d, b);
+  CHECK(press(c, a) == MC_OK); /* A's vouchers for C reach C, and from there D */
+  CHECK(press(d, c) == MC_OK);
+  CHECK(press(d, b) == MC_OK);
+  CHECK(knows(b, d) && knows(b, c));
 
-  /* The same started from the new device. */
+  /* No vouchers, as from older versions: E is refused, and says that A doesn't know it, at
+   * once, rather than that something else has A's address. */
   CHECK(pair(e, b, 0) == MC_PAIR_PAIRED);
   CHECK(!knows(a, e));
-  CHECK(pair(e, a, 0) == MC_PAIR_PAIRED);
-  CHECK(knows(a, e));
-  CHECK(pair(e, a, 0) == MC_PAIR_ALREADY_PAIRED);
+  drop_vouchers(e);
+  CHECK(press(e, a) != MC_OK);
+  CHECK(!knows(a, e));
+  CHECK(wait_unmet(e, a, 1));
+  /* B tells A by itself, rate limit or not, and then E gets through. */
+  mc_sleep_ms(2500); /* B's scheduler has seen E join */
+  point_at(b, a);
+  mc_sync_set_test_manual(b->sync, 0);
+  CHECK(wait_knows(a, e, 15000));
+  mc_sync_set_test_manual(b->sync, 1);
+  mc_sleep_ms(500);
+  CHECK(press(e, a) == MC_OK);
+  CHECK(wait_unmet(e, a, 0));
 
-  /* F joins through B; A, seeing it announce the group, asks the members about it. */
+  /* A forged voucher, one for another key, and one for a device that A knows was removed. */
   CHECK(pair(f, b, 0) == MC_PAIR_PAIRED);
   CHECK(!knows(a, f));
+  snprintf(sql, sizeof sql,
+           "UPDATE capabilities SET state = json_set(state, '$.vouch.\"%s\".\"%s\"',"
+           " '00112233445566778899aabbccddeeff') WHERE json_extract(state, '$.vouch.\"%s\"') IS NOT NULL",
+           f->uid, a->uid, f->uid);
+  group_edit(f, sql);
+  CHECK(press(f, a) != MC_OK);
+  CHECK(!knows(a, f));
+  CHECK(pair(g, b, 0) == MC_PAIR_PAIRED);
+  snprintf(sql, sizeof sql, "INSERT INTO devices (uid, name, public_key, removed) VALUES ('%s', 'g', randomblob(32), 1)",
+           g->uid);
+  group_edit(a, sql);
+  CHECK(press(g, a) != MC_OK);
+  snprintf(sql, sizeof sql, "SELECT removed FROM devices WHERE uid = '%s'", g->uid);
+  CHECK(group_int(a, sql) == 1);
+
+  /* Removed by B before A had heard of it, H still gets in with its voucher (as any member
+   * would that A hasn't heard was removed), but only until A hears: letting it in doesn't undo
+   * the removal. */
+  CHECK(pair(h, b, 0) == MC_PAIR_PAIRED);
+  CHECK(mc_sync_remove_device(b->sync, h->uid) == MC_OK);
+  CHECK(press(h, a) == MC_OK);
+  CHECK(knows(a, h));
+  CHECK(press(a, b) == MC_OK);
+  CHECK(!knows(a, h) && !knows(b, h));
+
+  /* Pairing two members directly introduces them too, whichever starts it. */
+  CHECK(pair(i1, b, 0) == MC_PAIR_PAIRED);
+  CHECK(knows(i1, a) && !knows(a, i1));
+  see(a, i1);
+  for (int i = 0; i < 100 && !nearby(a, i1); i++) mc_sleep_ms(50);
+  CHECK(nearby(a, i1));
+  CHECK(pair(a, i1, 1) == MC_PAIR_PAIRED);
+  CHECK(knows(a, i1) && !nearby(a, i1));
+  CHECK(pair(i2, b, 0) == MC_PAIR_PAIRED);
+  CHECK(!knows(a, i2));
+  CHECK(pair(i2, a, 0) == MC_PAIR_PAIRED);
+  CHECK(knows(a, i2));
+  CHECK(pair(i2, a, 0) == MC_PAIR_ALREADY_PAIRED);
+
+  /* A, seeing a device it hasn't heard of announce the group, asks the members about it. */
+  CHECK(pair(i3, b, 0) == MC_PAIR_PAIRED);
+  CHECK(!knows(a, i3));
   mc_mutex_lock(&a->sync->lock);
-  a->sync->stranger_ms = 0; /* D had them asked a moment ago */
+  a->sync->stranger_ms = 0; /* the one before had them asked a moment ago */
   mc_mutex_unlock(&a->sync->lock);
   mc_sync_set_test_manual(a->sync, 0);
-  see(a, f);
-  CHECK(wait_knows(a, f, 15000));
+  see(a, i3);
+  CHECK(wait_knows(a, i3, 15000));
 
-  for (int i = 0; i < 6; i++) mc_sync_stop(devs[i].sync);
-  for (int i = 0; i < 6; i++) dev_free(&devs[i]);
+  for (int i = 0; i < DEVICES; i++) mc_sync_stop(devs[i].sync);
+  for (int i = 0; i < DEVICES; i++) dev_free(&devs[i]);
   mc_shutdown();
   if (!test_failures) remove_tree(root);
   return TEST_RESULT();

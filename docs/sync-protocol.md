@@ -100,7 +100,8 @@ All integers are big-endian.
 The initiator opens a TCP connection and sends a 4-byte preamble:
 
 ```
-'M' 'A' <version: u8 = 1> <mode: u8>    mode 1 = pairing, 2 = session
+'M' 'A' <version: u8 = 1> <mode: u8>    mode 1 = pairing, 2 = session,
+                                        4 = introduction
 ```
 
 The preamble's version stays 1, whatever the protocol version. The protocol version is given
@@ -148,13 +149,15 @@ the code, and A's user enters it.
 
 1. A connects in pairing mode and sends `PAIR_HELLO` in the clear:
    `{"v", "v_min", "app", "dev", "name", "kind", "host", "grp", "library_uid", "tracks":
-   <track count>, "port", "group_library_uid"}`.
+   <track count>, "port", "group_library_uid", "unmet"?: true}`.
    - `v`, `v_min` and `app` are the same as in `HELLO` (see [Versions](#versions)).
    - `port` is where A listens, so a device that can't see A through discovery can still
      ask back.
    - `library_uid` is A's open library.
    - `group_library_uid` is the library A's group syncs, which the join rules need. It's
      only sent when A is in a group.
+   - `unmet` is only sent when A asks a member of its own group that it hasn't heard is one
+     (see [Hearing of a new member](#hearing-of-a-new-member)).
 2. B first checks A's versions. If the two can't sync, B replies `PAIR_REFUSE`
    `{"reason": "version", "v", "v_min", "app", "dev", "name"}` with its own values, and
    closes. This happens before the join rules, before a code and before any write.
@@ -236,7 +239,7 @@ no tracks.
 | no group   | no group   | New group. Its library is whichever side's is non-empty (B's if both are empty); the other side's library must be empty, else `library_mismatch`, unless both have the same `library_uid` (a copied library folder), which is one library: B's side holds it. The device holding the group library becomes the first archive. |
 | no group   | in group   | A joins B's group. A's library must be empty or already have the group's `library_uid`. |
 | in group   | no group   | B joins A's group, same condition for B. |
-| same group | same group | `already_paired` |
+| same group | same group | `already_paired`, unless one of them hasn't heard that the other is a member (its own `devices` rows, or `unmet` in A's `PAIR_HELLO`). Then they pair, and each writes the other's row. The group and the libraries stay as they are. |
 | in group   | other group| `in_group`: one device must leave its group first. |
 
 A device that joins with an empty library adopts the group's `library_uid` through
@@ -270,7 +273,8 @@ doesn't show the device (because multicast is blocked).
 ## Group membership
 
 - `devices` rows replicate like any other group data. So a pairing made between A and B
-  reaches C on C's next session with either of them.
+  reaches C on C's next session with either of them. Until then, the new device can introduce
+  itself (see [Hearing of a new member](#hearing-of-a-new-member)).
 - Any member can add a member (by pairing) or remove one. Removal sets `removed = 1`, and
   members then refuse that key.
 
@@ -310,6 +314,66 @@ doesn't show the device (because multicast is blocked).
   name differs from the one it's running under. If it does, the device switches to it,
   announces it through discovery and writes it to its own `devices.name`. Nearby devices and
   pairing then see the group's name for it.
+
+### Hearing of a new member
+
+A device that joins gets the whole group in its first session, but the other members only hear
+of it when they next sync with one that has. Noise KK needs both keys known beforehand, so until
+then they can't talk to it. Its user only sees that the two are in the same group, so this has
+to work by itself, and with the device that added it switched off.
+
+**Vouchers.** Every member vouches for each member to each other one:
+
+```
+key     = HMAC-SHA256(X25519(voucher's private key, reader's public key),
+                      "kithsong voucher key v1" || voucher's public key)
+voucher = HMAC-SHA256(key, "kithsong voucher v1" || group_uid || newcomer's uid ||
+                      newcomer's public key), its first 16 bytes
+```
+
+Only the one that vouches and the one it's meant for (the reader) can make it, and it's only good
+for one device and key in one group. Each device publishes the ones it makes in its
+`capabilities.state`, as `"vouch": {"<newcomer uid>": {"<reader uid>": "<hex>"}}`, and makes them
+again when the `devices` rows change. So a new device has the vouchers of the device that added
+it from its first session, and those of others as it meets them.
+
+**Introducing itself.** When a member closes the connection at the handshake, and the device has
+vouchers for it, the device connects again with mode 4 and sends one message in the clear:
+
+| Type | Name         | Payload |
+|------|--------------|---------|
+| 0x52 | `INTRO_REQ`  | `{"members": [{"dev", "name", "kind", "host", "key", "by": {"<voucher's uid>": "<hex>"}}]}` |
+| 0x53 | `INTRO_RESP` | `{"ok": bool}` |
+
+The first of `members` is the device itself. The others (64 in all, at most) are there for a
+member that knows none of those who vouch for the device, but does know one who vouches for them.
+
+The member adds a device if a voucher for it checks out, from a device the member knows and
+hasn't seen removed. It never adds one that it has seen removed, or that it knows with another
+key. Then it replies, and the device starts an ordinary session at the same address.
+
+- The row the member writes isn't logged as a change of its own. So if the device was removed and
+  the member hasn't heard, the removal still wins when it arrives. A device removed by one member
+  can get in this way at a member that hasn't heard yet. That's no more than it could do before
+  it was removed from a member that already knew it.
+- A replayed request adds nothing but a real member, which still has to pass the handshake.
+- The request is in the clear, so someone listening on the network sees the members' names, host
+  names and public keys. Discovery already shows the names of those that are on.
+
+**Without a voucher** (from versions before this, or with none that the member can check), the
+device finds out with a reach check whether the member itself answered. If so, it shows
+`MC_ISSUE_WRONG_DEVICE` without an address: that device doesn't know this one yet. Ordinary sync
+then brings the news:
+
+- When a device's `devices` rows change, it lifts the hourly limit on every member (see
+  [Scheduling](#scheduling)) and syncs with them, so the news travels at once.
+- When discovery shows a device announcing this group that isn't a member here, the device does
+  the same, every 10 minutes at most. It also lists the device as nearby, where the two can be
+  paired directly.
+
+**Older versions** don't know mode 4, and close the connection. They ignore `vouch`, but store it
+and pass it on. The protocol version is unchanged, so the new device and the member it meets both
+need this, and so does one member that knows them both.
 
 ### Scrobbling account
 
@@ -452,6 +516,8 @@ Message types:
 | 0x43 | `JPAKE_1`     | `mbedtls_ecjpake_write_round_one` output |
 | 0x44 | `JPAKE_2`     | `mbedtls_ecjpake_write_round_two` output |
 | 0x45 | `PAIR_ACCEPT` | `{"group_uid", "library_uid", "archive": dev \| null, "archive_names"?: [name]}`, or `{}`; see [Pairing](#pairing) |
+| 0x52 | `INTRO_REQ`   | introductions only; see [Hearing of a new member](#hearing-of-a-new-member) |
+| 0x53 | `INTRO_RESP`  | |
 | 0x46 | —             | reserved (`MERGE_REQ`); never sent |
 | 0x47 | —             | reserved (`MERGE_FILES`); never sent |
 
@@ -759,7 +825,8 @@ way, without logging anything.
     the hour is up, then go ahead. So local changes wait too.
   - Sessions the member starts are still served, and `mc_sync_now()` isn't held.
   - A failed or incomplete session lifts the limit, so retries and follow-ups keep their
-    schedule.
+    schedule. So does a change to the group's members, or meeting one that this device hasn't
+    heard of (see [Hearing of a new member](#hearing-of-a-new-member)).
 
   The hour is counted from `peer_contact.last_sync_ms`, which only a complete session
   writes, so it survives a restart. (An incomplete session writes the address it reached and
@@ -819,8 +886,9 @@ way, without logging anything.
   session has carried the press yet. Reach checks carry on.
 - **Addresses.** A session tries the member's discovered address, its address hints and the
   last address it was reached at, in turn. If something answers at an address but the
-  handshake fails, another device or program has that address now. The connection is closed
-  and the next address is tried. After three such failures in a row, the member shows
+  handshake fails, another device or program has that address now, or the member doesn't know
+  this device yet (see [Hearing of a new member](#hearing-of-a-new-member)). The connection is
+  closed and the next address is tried. After three such failures in a row, the member shows
   `MC_ISSUE_WRONG_DEVICE` with the address. A refusal as busy ends the round, since the
   member was reached.
 - **Network changes.** Each platform's network monitor calls `mc_sync_network_changed()`.
@@ -1559,11 +1627,13 @@ The scheduler works out the list along with the waiting tracks and the problems
   Lost tracks aren't repeated.
 - **The peer table:** the hold a member gave when it refused a session (`HELD`, see
   [Session](#session) for `ERROR`), and an address where something else answers
-  (`WRONG_DEVICE`).
+  (`WRONG_DEVICE`), or where the member answers but doesn't know this device yet (the same,
+  without the address).
 - **The members' capabilities:** `capabilities.state` is a JSON object each device writes
   about itself (a synced column, from protocol 2's schema v13). It holds `"hold"`, what's
   holding sync back on its side (`"bin"`, `"cancelled"`, `"auto_off"`, `"not_chosen"`, in
-  that order of precedence), and `"until"` (Unix ms, 0 for no end). Readers ignore keys they
+  that order of precedence), and `"until"` (Unix ms, 0 for no end). It also holds `"vouch"`
+  (see [Hearing of a new member](#hearing-of-a-new-member)). Readers ignore keys they
   don't know, so later versions can add more. A member's published hold is a `HELD` issue
   unless it has lapsed. A refusal from the member is newer, so it outweighs the published
   hold. A member that may convert for others but has less than `MC_SYNC_TRANSCODE_MIN_FREE`
