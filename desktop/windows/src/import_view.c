@@ -472,6 +472,21 @@ static void refresh_row(int idx) {
   mc_import_item_free(it);
 }
 
+/* Asks before leaving out items that still need a decision, if there are any: closing the
+ * session forgets them. TRUE to go on. */
+static BOOL confirm_undecided(void) {
+  int count = 0;
+  for (int i = 0; g_view.imp && g_view.states && i < g_view.item_count; i++) count += g_view.states[i] == MC_IMPORT_REVIEW;
+  if (!count) return TRUE;
+  wchar_t text[512];
+  char title[128], body[256];
+  count_text(title, sizeof title, MC_STR_IMPORT_UNDECIDED_TITLE, count);
+  count_text(body, sizeof body, MC_STR_IMPORT_UNDECIDED_TEXT, count);
+  mc_wformat(text, 512, "{0}\n\n{1}", MC_S(title), MC_S(body));
+  return confirm_dialog(g_view.parent, mc_wstr(MC_STR_IMPORT_MUSIC), text, MB_ICONQUESTION,
+                        mc_wstr_mnemonic(MC_STR_IMPORT_LEAVE_OUT), mc_wstr_mnemonic(MC_STR_IMPORT_KEEP_REVIEWING), TRUE);
+}
+
 BOOL import_view_start(const char *const *paths, int count) {
   if (!g_view.lib) {
     message_dialog(g_view.parent, mc_wstr(MC_STR_IMPORT_MUSIC), mc_wstr(MC_STR_IMPORT_NO_LIBRARY_TEXT), MB_ICONERROR);
@@ -483,6 +498,7 @@ BOOL import_view_start(const char *const *paths, int count) {
     message_dialog(g_view.parent, mc_wstr(MC_STR_IMPORT_MUSIC), text, MB_ICONINFORMATION);
     return FALSE;
   }
+  if (!confirm_undecided()) return FALSE;
   close_session();
   g_view.generation++;
   g_view.idle = FALSE;
@@ -561,6 +577,8 @@ BOOL import_view_confirm_close(void) {
     if (!confirm_dialog(g_view.parent, mc_wstr(MC_STR_IMPORT_MUSIC), text, MB_ICONQUESTION,
                         mc_wstr_mnemonic(MC_STR_WINDOWS_YES), mc_wstr_mnemonic(MC_STR_WINDOWS_NO), FALSE))
       return FALSE;
+  } else if (!confirm_undecided()) {
+    return FALSE;
   }
   close_session();
   return TRUE;

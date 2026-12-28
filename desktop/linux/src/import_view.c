@@ -527,6 +527,27 @@ static void on_event(import_view *v, mc_import_event ev, int arg) {
   if (v->imp) update_status(v); /* a callback may have ended the session */
 }
 
+/* How many items still need a decision, which closing the session leaves out. */
+static int undecided(const import_view *v) {
+  int count = 0;
+  for (int i = 0; v->imp && v->states && i < v->item_count; i++) count += v->states[i] == MC_IMPORT_REVIEW;
+  return count;
+}
+
+typedef struct next_import {
+  GtkWidget *view;
+  char **paths;
+} next_import;
+
+/* The user has said whether to leave out what the last import still had waiting. */
+static void start_next(void *user, gboolean closed) {
+  next_import *n = user;
+  if (closed) import_view_start(n->view, (const char *const *)n->paths, (int)g_strv_length(n->paths));
+  g_object_unref(n->view);
+  g_strfreev(n->paths);
+  g_free(n);
+}
+
 gboolean import_view_start(GtkWidget *view, const char *const *paths, int count) {
   import_view *v = get_view(view);
   if (!v || count <= 0) return FALSE;
@@ -537,6 +558,16 @@ gboolean import_view_start(GtkWidget *view, const char *const *paths, int count)
   if (v->imp && !v->idle) {
     alert(view, mc_str(MC_STR_IMPORT_RUNNING_TITLE), mc_str(MC_STR_IMPORT_RUNNING_TEXT));
     return FALSE;
+  }
+  if (undecided(v)) {
+    next_import *n = g_new(next_import, 1);
+    GStrvBuilder *copy = g_strv_builder_new();
+    for (int i = 0; i < count; i++) g_strv_builder_add(copy, paths[i]);
+    n->paths = g_strv_builder_end(copy);
+    g_strv_builder_unref(copy);
+    n->view = g_object_ref(view);
+    import_view_confirm_close(view, start_next, n);
+    return TRUE;
   }
   close_session(v);
   v->idle = FALSE;
@@ -722,13 +753,23 @@ void import_view_confirm_close(GtkWidget *view, void (*then)(void *user, gboolea
   c->v = g_atomic_rc_box_acquire(v);
   c->then = then;
   c->user = user;
-  if (!v->imp || v->idle) {
+  if (!import_view_needs_confirm(view)) {
     finish_confirm(c, TRUE);
     return;
   }
-  AdwDialog *dlg = adw_alert_dialog_new(mc_str(MC_STR_IMPORT_STOP_TITLE), mc_str(MC_STR_IMPORT_STOP_TEXT));
-  adw_alert_dialog_add_responses(ADW_ALERT_DIALOG(dlg), "keep", mc_str_mnemonic(MC_STR_LINUX_IMPORT_KEEP_GOING),
-                                 "stop", mc_str_mnemonic(MC_STR_LINUX_IMPORT_STOP), NULL);
+  AdwDialog *dlg;
+  if (v->idle) {
+    char title[128], text[256];
+    count_text(MC_STR_IMPORT_UNDECIDED_TITLE, undecided(v), title, sizeof title);
+    count_text(MC_STR_IMPORT_UNDECIDED_TEXT, undecided(v), text, sizeof text);
+    dlg = adw_alert_dialog_new(title, text);
+    adw_alert_dialog_add_responses(ADW_ALERT_DIALOG(dlg), "keep", mc_str_mnemonic(MC_STR_IMPORT_KEEP_REVIEWING),
+                                   "stop", mc_str_mnemonic(MC_STR_IMPORT_LEAVE_OUT), NULL);
+  } else {
+    dlg = adw_alert_dialog_new(mc_str(MC_STR_IMPORT_STOP_TITLE), mc_str(MC_STR_IMPORT_STOP_TEXT));
+    adw_alert_dialog_add_responses(ADW_ALERT_DIALOG(dlg), "keep", mc_str_mnemonic(MC_STR_LINUX_IMPORT_KEEP_GOING),
+                                   "stop", mc_str_mnemonic(MC_STR_LINUX_IMPORT_STOP), NULL);
+  }
   adw_alert_dialog_set_response_appearance(ADW_ALERT_DIALOG(dlg), "stop", ADW_RESPONSE_DESTRUCTIVE);
   adw_alert_dialog_set_default_response(ADW_ALERT_DIALOG(dlg), "keep");
   adw_alert_dialog_set_close_response(ADW_ALERT_DIALOG(dlg), "keep");
@@ -754,9 +795,9 @@ gboolean import_view_has_session(GtkWidget *view) {
   return v && v->imp;
 }
 
-gboolean import_view_is_running(GtkWidget *view) {
+gboolean import_view_needs_confirm(GtkWidget *view) {
   import_view *v = get_view(view);
-  return v && v->imp && !v->idle;
+  return v && v->imp && (!v->idle || undecided(v) > 0);
 }
 
 void import_view_set_library(GtkWidget *view, mc_library *lib) {

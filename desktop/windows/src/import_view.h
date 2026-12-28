@@ -31,7 +31,8 @@ void import_view_set_font(HFONT font);
 void import_view_show(BOOL show);
 void import_view_layout(int x, int y, int w, int h, UINT dpi);
 
-/* Starts importing the given UTF-8 paths. Returns FALSE if an import is still running. */
+/* Starts importing the given UTF-8 paths. Returns FALSE if an import is still running, or
+ * the user keeps the last one, which has items that need a decision. */
 BOOL import_view_start(const char *const *paths, int count);
 void import_view_browse(void);
 /* For screenshots (--page import, import-review): starts the demo import (kithcore/demo.h)
@@ -43,8 +44,8 @@ BOOL import_view_item_shown(int idx);
 void import_view_open_review(int idx);
 /* Handles a WM_DROPFILES; returns TRUE if anything was imported. */
 BOOL import_view_drop(HDROP drop);
-/* Asks to stop a running import, then ends the session. Returns FALSE if the user wants to
- * keep it running. Items already imported stay in the library. */
+/* Asks to stop a running import, or to leave out items that need a decision, then ends the
+ * session. Returns FALSE if the user wants to keep it. Items already imported stay in the library. */
 BOOL import_view_confirm_close(void);
 
 void import_view_on_event(WPARAM wp, LPARAM lp);

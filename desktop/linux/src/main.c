@@ -549,12 +549,12 @@ static void close_confirmed(void *user, gboolean closed) {
   gtk_window_destroy(a->win);
 }
 
-/* Closing the window while an import runs asks first. */
+/* Closing the window while an import runs, or has items waiting for a decision, asks first. */
 static gboolean on_close_request(GtkWindow *win, gpointer user) {
   (void)win;
   app *a = user;
   if (edit_dialog_saving()) return TRUE; /* the dialog is up, with Cancel to stop it */
-  if (import_view_is_running(a->import)) {
+  if (import_view_needs_confirm(a->import)) {
     import_view_confirm_close(a->import, close_confirmed, a);
     return TRUE;
   }

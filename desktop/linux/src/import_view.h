@@ -38,7 +38,7 @@ void import_view_set_library(GtkWidget *view, mc_library *lib);
 
 /* Starts importing the given folders and/or files (UTF-8 paths). Returns FALSE, after telling
  * the user why, if an import is still running or it couldn't start. A finished session is
- * replaced. */
+ * replaced, once the user agrees if it has items that need a decision (TRUE before that). */
 gboolean import_view_start(GtkWidget *view, const char *const *paths, int count);
 
 /* For screenshots (--page import, import-review, with --demo-library): starts the demo import
@@ -58,10 +58,11 @@ void import_view_choose_zips(GtkWidget *view);
 void import_view_add_drop_target(GtkWidget *view, GtkWidget *widget);
 
 gboolean import_view_has_session(GtkWidget *view);
-/* TRUE while the import thread still has work: matching, or writing an accepted item. */
-gboolean import_view_is_running(GtkWidget *view);
+/* TRUE if import_view_confirm_close() would ask: the import thread still has work (matching, or
+ * writing an accepted item), or items need a decision, which closing leaves out. */
+gboolean import_view_needs_confirm(GtkWidget *view);
 
-/* Ends the session, first asking whether to stop it if it's still running. then(user, closed)
+/* Ends the session, first asking if it's still running or has items that need a decision. then(user, closed)
  * is called once the user has decided; closed is FALSE if they want to keep it running. Items
  * already imported stay in the library. then may be NULL. */
 void import_view_confirm_close(GtkWidget *view, void (*then)(void *user, gboolean closed),
