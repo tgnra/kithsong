@@ -67,6 +67,7 @@ typedef struct file_entry {
   int name_track;   /* likewise for the track number, or 0 */
   int64_t size;
   int64_t mtime_ms;
+  int retagged; /* its copy in the library has a match's tags, not these (write_item) */
 } file_entry;
 
 static void guess_names(file_entry *f);
@@ -110,6 +111,9 @@ typedef struct item {
    * accepted by itself, as nothing but a folder name says what it is. rip_untitled: the
    * folder's name doesn't look like a release, so it's shown but not searched for. */
   int rip, rip_untitled;
+  /* Some of its files are the library's already (skip_known): never accepted by itself, as
+   * that would write over what the user may have corrected since. */
+  int known;
   /* Disc folders (see join_discs): the disc this item looks like, and the first item of the
    * discs it seems to be one of, or -1. Only the import thread uses them. */
   int disc, disc_set;
@@ -326,7 +330,21 @@ static const char *audio_format(const char *path) {
   return NULL;
 }
 
+/* The extension, in capitals, of music the player can't play, or NULL for any other file. */
+static const char *unplayable_format(const char *path) {
+  static const char *const exts[] = {"M4A", "M4B", "AAC", "ALAC", "OGG", "OGA", "WMA", "APE", "WV",
+                                     "MPC", "TTA", "TAK", "DSF", "DFF", "MKA", NULL};
+  const char *ext = extension(path);
+  for (const char *const *e = exts; *e; e++) {
+    size_t i = 0;
+    while ((*e)[i] && toupper((unsigned char)ext[i]) == (*e)[i]) i++;
+    if (!(*e)[i] && !ext[i]) return *e;
+  }
+  return NULL;
+}
+
 static void add_zip_failure(mc_import *imp, const char *path, const char *error);
+static void note_unplayable(mc_import *imp, const char *path, const char *format);
 static int note_zip(mc_import *imp, const char *path);
 
 /* Whether path, being scanned, is in the library's MC_OTHER_FILES_DIR. */
@@ -343,7 +361,11 @@ static int scan_file(void *user, const char *path) {
   mc_import *imp = user;
   if (cancelled(imp)) return 1;
   if (in_other_files(imp, path)) return 0;
-  if (!audio_format(path)) return !imp->in_zip && mc_unzip_is_zip(path) ? note_zip(imp, path) : 0;
+  if (!audio_format(path)) {
+    const char *unplayable = unplayable_format(path);
+    if (unplayable) note_unplayable(imp, path, unplayable);
+    return !imp->in_zip && mc_unzip_is_zip(path) ? note_zip(imp, path) : 0;
+  }
 
   if (imp->file_count == imp->file_cap) {
     int cap = imp->file_cap ? imp->file_cap * 2 : 256;
@@ -634,6 +656,62 @@ static void name_rip(item *it) {
   mc_folder_name_clear(&fn);
 }
 
+/* Two albums of one title in one folder ("Greatest Hits" by two artists, saved together) have
+ * one key. The files with files[first]'s are told apart by who they're by, if that makes albums
+ * of them: each artist has two files or more, numbered without a clash, and a number that
+ * another's file in the same folder has too. A compilation has neither: one file an artist, or
+ * one tracklist. Not files of one MusicBrainz release. Marks the keys of all but the first. */
+static mc_status split_namesakes(mc_import *imp, char **keys, int n, int first) {
+  int count = 0, parts = 0, clash = 0, whole = 0;
+  for (int j = first; j < n; j++) count += keys[j] && strcmp(keys[first], keys[j]) == 0;
+  if (count < 4) return MC_OK;
+  int *at = malloc((size_t)count * sizeof *at), *part = malloc((size_t)count * sizeof *part);
+  int *size = calloc((size_t)count, sizeof *size);
+  mc_status st = at && part && size ? MC_OK : MC_ERR_NOMEM;
+  for (int j = first, k = 0; st == MC_OK && j < n; j++)
+    if (keys[j] && strcmp(keys[first], keys[j]) == 0) at[k++] = j;
+  for (int i = 0; st == MC_OK && i < count && !whole; i++) {
+    const file_entry *f = &imp->files[at[i]];
+    const char *by = f->tags.album_artist ? f->tags.album_artist : f->tags.artist;
+    char *dir = dirname_of(f->path);
+    if (!by || !dir) whole = 1;
+    part[i] = -1;
+    for (int j = 0; j < i && !whole; j++) {
+      const file_entry *g = &imp->files[at[j]];
+      int same = same_text(by, g->tags.album_artist ? g->tags.album_artist : g->tags.artist);
+      if (same) part[i] = part[j];
+      else if (f->tags.mb_albumid && g->tags.mb_albumid && !strcmp(f->tags.mb_albumid, g->tags.mb_albumid)) whole = 1;
+      if (!file_track(f) || file_track(f) != file_track(g) || f->tags.disc != g->tags.disc) continue;
+      char *other = dirname_of(g->path);
+      int beside = other && dir && strcmp(dir, other) == 0;
+      free(other);
+      if (beside && same) whole = 1;
+      if (beside && !same) clash = 1;
+    }
+    free(dir);
+    if (part[i] < 0) part[i] = parts++;
+    size[part[i]]++;
+  }
+  if (parts < 2 || !clash) whole = 1;
+  for (int p = 0; st == MC_OK && p < parts && !whole; p++) whole = size[p] < 2;
+  for (int i = 0; st == MC_OK && i < count && !whole; i++) {
+    if (!part[i]) continue;
+    size_t len = strlen(keys[at[i]]) + 16;
+    char *key = malloc(len);
+    if (!key) {
+      st = MC_ERR_NOMEM;
+      break;
+    }
+    snprintf(key, len, "%s\x1f%d", keys[at[i]], part[i]);
+    free(keys[at[i]]);
+    keys[at[i]] = key;
+  }
+  free(at);
+  free(part);
+  free(size);
+  return st;
+}
+
 /* Builds the items into *out, which the caller publishes once complete. */
 static mc_status group_files(mc_import *imp, item_list *out) {
   int n = imp->file_count;
@@ -658,6 +736,12 @@ static mc_status group_files(mc_import *imp, item_list *out) {
       }
     }
     item_of[i] = -1;
+  }
+
+  for (int i = 0; i < n; i++) {
+    int first = keys[i] != NULL;
+    for (int j = 0; j < i && first; j++) first = !keys[j] || strcmp(keys[i], keys[j]) != 0;
+    if (first && split_namesakes(imp, keys, n, i) != MC_OK) goto done;
   }
 
   /* A file with neither, in the album folder of exactly one album, is that album's: an
@@ -1262,7 +1346,7 @@ static void search_recordings(mc_import *imp, const mc_tags *file, const char *a
 static int should_accept(const item *it, const candidate *c, double threshold) {
   if (1.0 - c->distance < threshold) return 0;
   /* A rip has only its folder's name and its files' lengths to go by: the user decides. */
-  if (it->rip) return 0;
+  if (it->rip || it->known) return 0;
   /* Never one that too little agrees with, however it scores: a common title with a length
    * that fits, an artist of the same name, placeholders ("Unknown Artist", "Track 01"), or
    * an album whose tracks disagree. */
@@ -1651,6 +1735,7 @@ static int match_item(mc_import *imp, mc_library *lib, int idx, const char *arti
       snprintf(decision, sizeof decision, "review: #1 is %.1f%% (threshold %.0f%%)%s", (1.0 - l.c[0].distance) * 100,
                imp->threshold * 100,
                it->rip ? ", and a rip with no tags is never accepted"
+               : it->known ? ", and some of its files are in the library already"
                : l.c[0].missing || l.c[0].extra ? ", and partial matches are never accepted"
                : l.c[0].weak ? ", and too little agrees to accept it by itself"
                                                               : "");
@@ -1888,6 +1973,7 @@ typedef struct placement {
   file_entry *f;
   mc_tags tags; /* what to write; only used when write_tags is set */
   int write_tags;
+  int own_tags; /* tags are the file's own from before a match's were written, put back */
   /* For a file of a track the library has but not its original: a file already at its place
    * that is that track's is replaced, not kept beside it (place_files). Else NULL. */
   const char *releasetrackid;
@@ -1912,6 +1998,22 @@ static void placements_free(placement *p, int n) {
     free(p[i].final_rel);
   }
   free(p);
+}
+
+/* t as mc_tags_write() makes a file have just those: what t hasn't got is removed. It shares t's
+ * strings. */
+static mc_tags whole_tags(const mc_tags *t) {
+  mc_tags w = *t;
+  char **const texts[] = {&w.title, &w.artist, &w.album, &w.album_artist, &w.genre, &w.mb_trackid,
+                          &w.mb_releasetrackid, &w.mb_albumid, &w.mb_artistid, &w.mb_albumartistid,
+                          &w.mb_releasegroupid, &w.artists, &w.album_artists, &w.mb_artistids,
+                          &w.mb_albumartistids};
+  for (size_t i = 0; i < sizeof texts / sizeof texts[0]; i++)
+    if (!*texts[i]) *texts[i] = "";
+  int *const numbers[] = {&w.year, &w.original_year, &w.track, &w.disc};
+  for (size_t i = 0; i < sizeof numbers / sizeof numbers[0]; i++)
+    if (!*numbers[i]) *numbers[i] = -1;
+  return w;
 }
 
 static char *join_rel(const char *dir, const char *name) {
@@ -2295,7 +2397,7 @@ static int apply_dupes(mc_import *imp, const item *it, mc_library *lib, mc_db_al
       pl.write_tags = 1;
     }
     /* An item imported as it is keeps its tags, so only a match's are changed. */
-    int joining = d->action == MC_DUPE_IMPORT && dp->has_album_tags && pl.write_tags;
+    int joining = d->action == MC_DUPE_IMPORT && dp->has_album_tags && pl.write_tags && !pl.own_tags;
     if (joining) mc_dupes_join_album(dp, &row, &pl.tags);
     char *dest = NULL;
     if (d->action == MC_DUPE_SWAP) {
@@ -2645,6 +2747,10 @@ static void write_item(mc_import *imp, mc_library *lib, int idx, int match) {
       }
       free(stem);
       places[count].f = f;
+      if (f->retagged) { /* written with a match before: the tags to keep are those it came with */
+        places[count].tags = whole_tags(&f->tags);
+        places[count].write_tags = places[count].own_tags = 1;
+      }
     }
   }
   if (!error && count == 0) error = mc_str(MC_STR_IMPORT_ERROR_NO_FILES);
@@ -2671,8 +2777,15 @@ static void write_item(mc_import *imp, mc_library *lib, int idx, int match) {
       error = mc_str(MC_STR_IMPORT_ERROR_NOMEM);
   if (!error && !all_dupes) error = place_files(imp, lib, places, count);
 
+  /* The tags of files that aren't fresh copies, to put back if a later step fails. */
+  mc_tags *before = calloc((size_t)count + 1, sizeof *before);
+  int *saved = calloc((size_t)count + 1, sizeof *saved);
+  if (!before || !saved) error = error ? error : mc_str(MC_STR_IMPORT_ERROR_NOMEM);
   for (int i = 0; i < count && !error; i++) {
-    if (places[i].write_tags && mc_tags_write(places[i].dest_abs, &places[i].tags) != MC_OK)
+    if (!places[i].write_tags) continue;
+    if (places[i].op == OP_NONE || places[i].op == OP_MOVED)
+      saved[i] = mc_tags_read(places[i].dest_abs, &before[i]) == MC_OK;
+    if (mc_tags_write(places[i].dest_abs, &places[i].tags) != MC_OK)
       error = mc_str(MC_STR_IMPORT_ERROR_WRITE_TAGS);
   }
 
@@ -2688,9 +2801,20 @@ static void write_item(mc_import *imp, mc_library *lib, int idx, int match) {
     if (g_db_write(lib, &album, rows, count) != MC_OK) error = mc_str(MC_STR_IMPORT_ERROR_SAVE);
   }
 
+  for (int i = 0; saved && i < count; i++) {
+    if (!saved[i]) continue;
+    mc_tags tags = whole_tags(&before[i]);
+    if (error) mc_tags_write(places[i].dest_abs, &tags);
+    mc_tags_clear(&before[i]);
+  }
+  free(before);
+  free(saved);
+
   if (error) {
     unplace_files(lib, places, count);
   } else {
+    for (int i = 0; i < count; i++)
+      if (places[i].write_tags) places[i].f->retagged = !places[i].own_tags;
     finish_swaps(lib, places, count);
     /* Done: tidy up folders that moves emptied, and remember where each file is now, so
      * choosing another match later moves it again instead of copying it a second time. */
@@ -2728,7 +2852,7 @@ static void write_item(mc_import *imp, mc_library *lib, int idx, int match) {
   free(lone_map);
   free(numbered);
   set_state(imp, idx, error ? MC_IMPORT_FAILED : all_dupes ? MC_IMPORT_SKIPPED : MC_IMPORT_DONE,
-            error);
+            all_dupes ? mc_str(MC_STR_IMPORT_DUPLICATE_HINT) : error);
 }
 
 /* --- Requests from the UI --- */
@@ -2856,6 +2980,38 @@ static int online(mc_import *imp) {
 
 /* Matches an item without the user: as-is with tagging skipped, straight to review while
  * offline, else against MusicBrainz. */
+/* Files in the library folder that are its tracks' already: an item of nothing else is skipped
+ * before anything is looked up, since importing it again (the library folder dropped on the
+ * app, say) would write MusicBrainz's data over the user's corrections. They can still search
+ * for it, or correct the album in the library. */
+static void skip_known(mc_import *imp, mc_library *lib) {
+  sqlite3_stmt *stmt = NULL;
+  if (sqlite3_prepare_v2(mc_library_db(lib), "SELECT 1 FROM files WHERE path = ?1 AND track_uid IS NOT NULL", -1,
+                         &stmt, NULL) != SQLITE_OK)
+    return;
+  for (int i = 0; i < imp->item_count; i++) {
+    item *it = &imp->items[i];
+    int known = 0;
+    if (it->state != MC_IMPORT_PENDING) continue;
+    for (int k = 0; k < it->file_count; k++) {
+      char *rel = mc_library_relpath(lib, imp->files[it->files[k]].path);
+      if (!rel) continue;
+      sqlite3_bind_text(stmt, 1, rel, -1, SQLITE_STATIC);
+      known += sqlite3_step(stmt) == SQLITE_ROW;
+      sqlite3_reset(stmt);
+      free(rel);
+    }
+    it->known = known > 0;
+    if (!known || known < it->file_count) continue;
+    mc_mutex_lock(&imp->lock);
+    it->outcome = MC_IMPORT_OUTCOME_DUPLICATE;
+    it->duplicates = known;
+    mc_mutex_unlock(&imp->lock);
+    set_state(imp, i, MC_IMPORT_SKIPPED, mc_str(MC_STR_IMPORT_DUPLICATE_HINT));
+  }
+  sqlite3_finalize(stmt);
+}
+
 static void auto_match(mc_import *imp, mc_library *lib, int idx) {
   if (skipping_tags(imp)) write_item(imp, lib, idx, -1);
   else if (!online(imp)) {
@@ -3916,6 +4072,21 @@ static void add_zip_failure(mc_import *imp, const char *path, const char *error)
   imp->zip_failure_count++;
 }
 
+/* path is music in a format (its extension) that can't be played: a failed item for its folder,
+ * once for each format. */
+static void note_unplayable(mc_import *imp, const char *path, const char *format) {
+  char *dir = dirname_of(path);
+  char *why = mc_format_alloc(mc_str(MC_STR_IMPORT_ERROR_FORMAT), MC_S(format));
+  int noted = 0;
+  for (int i = 0; dir && why && i < imp->zip_failure_count && !noted; i++) {
+    const struct zip_failure *z = &imp->zip_failures[i];
+    noted = z->path && z->error && strcmp(z->path, dir) == 0 && strcmp(z->error, why) == 0;
+  }
+  if (dir && why && !noted) add_zip_failure(imp, dir, why);
+  free(dir);
+  mc_free(why);
+}
+
 /* Extracts the zip at path into the staging folder, returning the folder to scan (malloc'd),
  * or NULL with a failure noted. */
 static char *stage_zip(mc_import *imp, const char *path) {
@@ -4093,6 +4264,8 @@ static void import_thread(void *arg) {
   imp->item_cap = staged.cap;
   mc_mutex_unlock(&imp->lock);
   emit(imp, MC_IMPORT_EV_SCANNED, imp->item_count);
+
+  if (lib) skip_known(imp, lib);
 
   /* One quick check up front, so an offline import says so before the first item. */
   if (lib && imp->item_count && !skipping_tags(imp) && !cancelled(imp)) probe(imp);

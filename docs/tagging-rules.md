@@ -18,6 +18,8 @@ Everything runs on one thread per import session, owned by the core (`tagger.c`)
 1. **Scan**: walk the dropped folders and files, and read the existing tags of every audio
    file the player can play (`flac mp3 opus wav aif aiff`). Hidden files, symlinks and
    junctions are skipped.
+   - A folder with music in another format (`m4a`, `ogg`, `wma` and so on) gets one failed item
+     that says so, rather than its files being left out without a word.
    - A `.zip` given to the import, or found in a folder given to it, is extracted (`unzip.c`,
      miniz) and then scanned like a folder, so its `cover.jpg` counts too.
    - It's extracted into a staging folder named after the zip. The staging folder sits in a
@@ -44,6 +46,10 @@ Everything runs on one thread per import session, owned by the core (`tagger.c`)
      album folder is the file's folder, or its parent for disc folders such as `CD1` or
      `Disc 2`. That way a multi-disc album stays together, but two copies of an album in
      different folders stay apart.
+   - Two albums of one title in one folder ("Greatest Hits" by two artists) are told apart by
+     album artist, or else artist, if each has two files or more, none of one artist's have the
+     same number, and some number is in both. That leaves compilations and split releases,
+     with their one tracklist, whole.
    - Files with neither an album tag nor a release id are **singles**, one item each.
    - A lone file whose album tag is the same as its title is also a single.
    - Untagged singles get their artist and title from the file name: `03 - Artist - Title.mp3`.
@@ -53,6 +59,8 @@ Everything runs on one thread per import session, owned by the core (`tagger.c`)
      agree. Several of these may be one album, if they have the same title once the disc is
      taken off, each is a different disc, and they're in the same folder or in folders side
      by side.
+     - On Android, folders named so side by side are copied and imported together, since each
+       import there is one album folder's.
      - Before they're matched, Kithsong asks MusicBrainz for a release with as many discs as
        there are items (not counting video discs, see Score). On that release, at least half
        of each item's files must pair with tracks on that item's disc.
@@ -383,6 +391,11 @@ library.db
   existing tags, then the file name for the title.
 - An as-is album with no album artist tag is filed under the artist at least half of its files
   are by (a "feat." guest doesn't count), or else under Various Artists.
+- Keeping the existing tags of an item that was already imported with a match undoes the
+  match: the library's copies get back the tags they came with, with nothing of the match's
+  left, and are filed by them.
+- If a later step of an import fails, files that were already in the library get back the tags
+  they had before it.
 - An as-is album joins one in the library with the same artist and title, unless both have a
   year and the years differ.
 - Names are made safe for Windows everywhere (it's the strictest of our platforms), so a
@@ -473,6 +486,9 @@ The full rules are in `core/include/kithcore/tagger.h` ("Duplicates"). In short:
   takes the album's title, album artist, year and ids rather than its match's, which can be
   another release of the group. It has no release track id, as its own belongs to that
   release.
+- **The library's own files** (the library folder, or part of it, given to an import) are
+  skipped before anything is looked up, since a match would write over corrections made with
+  Edit. An item with some of them and some new files always waits for the user.
 - **The same file again** is skipped.
   - Every file new to the library records the SHA-256 of the bytes it was imported from,
     before its copy was tagged (`files.source_sha256`; sync passes it on with an original).

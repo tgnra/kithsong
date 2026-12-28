@@ -277,9 +277,89 @@ static void test_apart(const char *root) {
     CHECK(wait_state(imp, MC_IMPORT_DONE));
     mc_import_free(imp);
   }
+
+  /* A match applied, then the existing tags kept instead: the library's copy gets the tags it
+   * came with back, and none of the match's ids stay. */
+  mb_set_fake(&k_fake);
+  TRACK("w/1.wav", 16, 1500, "Tribute", "Mixes", "Mix (ours)", 1);
+  paths[0] = FOLDER("w");
+  imp = NULL;
+  CHECK(mc_import_start(lib, paths, 1, &tagged, NULL, NULL, &imp) == MC_OK);
+  if (imp) {
+    CHECK(wait_state(imp, MC_IMPORT_REVIEW));
+    CHECK(mc_import_accept(imp, 0, 0) == MC_OK);
+    CHECK(wait_state(imp, MC_IMPORT_DONE));
+    CHECK(mc_import_accept_as_is(imp, 0) == MC_OK);
+    mc_sleep_ms(300);
+    CHECK(wait_state(imp, MC_IMPORT_DONE));
+    mc_import_free(imp);
+    CHECK(query_int(lib, "SELECT count(*) FROM tracks WHERE title = 'Mix (ours)'") == 1);
+    snprintf(path, sizeof path, "%s/Tribute/Mixes/01 Mix (ours).wav", libdir);
+    mc_tags t;
+    CHECK(mc_tags_read(path, &t) == MC_OK);
+    CHECK_STR(t.artist, "Tribute");
+    CHECK_STR(t.title, "Mix (ours)");
+    CHECK(!t.mb_albumid && !t.mb_trackid && !t.mb_releasetrackid && !t.album_artist && t.track == 1);
+    mc_tags_clear(&t);
+  }
+
+  /* The library's own files given to the import: left alone, whatever MusicBrainz says. */
+  CHECK(sqlite3_exec(mc_library_db(lib), "UPDATE tracks SET title = 'Corrected' WHERE title = 'Mix (ours)'", NULL,
+                     NULL, NULL) == SQLITE_OK);
+  before = query_int(lib, "SELECT count(*) FROM tracks");
+  char ours[1400];
+  snprintf(ours, sizeof ours, "%s/Tribute", libdir);
+  paths[0] = ours;
+  imp = NULL;
+  CHECK(mc_import_start(lib, paths, 1, &tagged, NULL, NULL, &imp) == MC_OK);
+  if (imp) {
+    CHECK(wait_state(imp, MC_IMPORT_SKIPPED));
+    CHECK(mc_import_item_get(imp, 0, &it) == MC_OK && it->outcome == MC_IMPORT_OUTCOME_DUPLICATE &&
+          it->duplicate_files == 1 && it->error);
+    mc_import_item_free(it);
+    mc_import_free(imp);
+  }
+  CHECK(query_int(lib, "SELECT count(*) FROM tracks") == before);
+  CHECK(query_int(lib, "SELECT count(*) FROM tracks WHERE title = 'Corrected'") == 1);
+
+  /* Music in a format that can't be played isn't left out without a word: one item a folder. */
+  CHECK(mc_mkdirs(FOLDER("m4a")) == MC_OK);
+  for (int k = 1; k < 3; k++) {
+    snprintf(path, sizeof path, "%s/m4a/%d.M4a", root, k);
+    FILE *f = mc_fopen(path, "wb");
+    CHECK(f && fclose(f) == 0);
+  }
+  it = import(lib, dir);
+  CHECK(it && it->state == MC_IMPORT_FAILED && it->error && strstr(it->error, "M4A"));
+  mc_import_item_free(it);
+
+  /* Two artists' albums of one title, saved into one folder. */
+  TRACK("gh/a1.wav", 16, 100, "Abba", "Greatest Hits", "Waterloo", 1);
+  TRACK("gh/a2.wav", 16, 100, "Abba", "Greatest Hits", "Fernando", 2);
+  TRACK("gh/q1.wav", 16, 100, "Queen", "Greatest Hits", "Bohemian Rhapsody", 1);
+  TRACK("gh/q2.wav", 16, 100, "Queen", "Greatest Hits", "Bicycle Race", 2);
+  paths[0] = FOLDER("gh");
+  imp = NULL;
+  CHECK(mc_import_start(lib, paths, 1, &as_is, NULL, NULL, &imp) == MC_OK);
+  if (imp) {
+    CHECK(wait_state(imp, MC_IMPORT_DONE));
+    CHECK(mc_import_item_count(imp) == 2);
+    for (int w = 0; w < 500 && query_int(lib, "SELECT count(*) FROM albums WHERE title = 'Greatest Hits'") < 2; w++)
+      mc_sleep_ms(20);
+    mc_import_free(imp);
+  }
+  CHECK(query_int(lib, "SELECT count(*) FROM albums WHERE title = 'Greatest Hits'") == 2);
+  /* One tracklist by two artists is one album, and so are two discs. */
+  TRACK("sp/1.wav", 16, 100, "Ann", "Split", "One", 1);
+  TRACK("sp/2.wav", 16, 100, "Ann", "Split", "Two", 2);
+  TRACK("sp/3.wav", 16, 100, "Bob", "Split", "Three", 3);
+  TRACK("sp/4.wav", 16, 100, "Bob", "Split", "Four", 4);
+  mc_import_item_free(import(lib, FOLDER("sp")));
+  CHECK(query_int(lib, "SELECT count(*) FROM albums WHERE title = 'Split'") == 1);
+
   mb_set_fake(NULL);
   CHECK(query_int(lib, "SELECT count(DISTINCT duration_ms) FROM tracks WHERE title = 'Mix'") == 2);
-  CHECK(query_int(lib, "SELECT count(*) FROM albums WHERE title = 'Mixes'") == 1);
+  CHECK(query_int(lib, "SELECT count(*) FROM albums WHERE title = 'Mixes'") == 2); /* Band's and Tribute's */
   mc_library_close(lib);
 }
 
