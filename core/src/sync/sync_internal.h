@@ -115,6 +115,12 @@ typedef struct mc_sync_peer {
    * last such address ("host:port"); 0 once a handshake succeeds. */
   int wrong_count;
   char wrong_addr[MC_SYNC_ADDR_MAX + 8];
+  /* It was the member itself that answered there and failed the handshake: it doesn't know this
+   * device, most likely because it hasn't heard yet that this one joined. */
+  int unmet;
+  /* Discovery sees it announce our group, but no devices row names it: it joined through a
+   * member this device hasn't synced with since. */
+  int stranger;
   int64_t held_wall_ms;      /* held_ms, as Unix ms */
   uint64_t seen_written_ms;  /* mono: when peer_contact.seen_ms was last written for it */
 } mc_sync_peer;
@@ -171,6 +177,10 @@ struct mc_sync {
   int nchans, chans_cap;
   int absorb; /* sessions applied rows: the changelog poll shouldn't take them for edits */
   char group_hash[MC_GROUP_HASH_STRLEN];
+  uint64_t members_sig; /* who's in the group, as last seen by the scheduler; 0 = not yet */
+  char *vouch;          /* this device's vouchers (introduce.h) for the group with vouch_sig */
+  uint64_t vouch_sig;
+  uint64_t stranger_ms; /* mono: when a stranger last had the members asked; 0 = never */
   uint64_t changed_ms; /* mono: a local change to tell members about; 0 = none */
   int files_busy; /* a session is fetching files or reconciling, or a verify runs */
   /* This device's sync_status as a file phase last found it, waiting to be written before

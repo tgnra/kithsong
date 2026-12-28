@@ -33,6 +33,7 @@ typedef struct side {
   uint16_t port; /* where it listens: the other side may know it by no other means */
   mc_sync_version ver; /* as the other side judges it; this side's own is in sync */
   int compatible;      /* ver says the two can sync */
+  int unmet;           /* it doesn't know the device it sends this to (PAIR_HELLO) */
 } side;
 
 /* Where the pair ends up. */
@@ -40,18 +41,23 @@ typedef enum outcome {
   NEW_GROUP_A_LIBRARY, /* a new group syncing A's library, with A as its archive */
   NEW_GROUP_B_LIBRARY,
   A_JOINS_B,
-  B_JOINS_A
+  B_JOINS_A,
+  SAME_GROUP /* both in it, but one hadn't heard of the other */
 } outcome;
 
 static int is_uid(const char *s) {
   return s && strlen(s) == MC_UID_STRLEN - 1;
 }
 
-/* The join rules. MC_PAIR_PAIRED if the pair is possible, with *out set. Two libraries are
+/* The join rules. MC_PAIR_PAIRED if the pair is possible, with *out set. For two members of one
+ * group it's MC_PAIR_ALREADY_PAIRED, unless B finds that one of them doesn't know the other. Two libraries are
  * never mixed: a device that would join with music of another library is refused. */
 static mc_pair_reason decide(const side *a, const side *b, outcome *out) {
   int a_in = a->grp[0] != '\0', b_in = b->grp[0] != '\0';
-  if (a_in && b_in) return !strcmp(a->grp, b->grp) ? MC_PAIR_ALREADY_PAIRED : MC_PAIR_IN_GROUP;
+  if (a_in && b_in) {
+    *out = SAME_GROUP;
+    return !strcmp(a->grp, b->grp) ? MC_PAIR_ALREADY_PAIRED : MC_PAIR_IN_GROUP;
+  }
   if (!a_in && !b_in) {
     /* Libraries with the same uid are one library (a copied folder), so either may hold it. */
     if (a->tracks > 0 && b->tracks > 0 && strcmp(a->library_uid, b->library_uid))
@@ -131,6 +137,14 @@ static mc_status my_side(mc_sync *sync, mc_sync_conn *c, side *me) {
   return mc_library_count(c->lib, MC_ENTITY_TRACKS, &me->tracks);
 }
 
+/* Whether uid is a member of this device's group, as far as it has heard. */
+static int is_member(mc_sync_conn *c, const char *uid) {
+  char found[MC_UID_STRLEN];
+  text_column(mc_sync_db_handle(c->sdb), "SELECT uid FROM devices WHERE uid = ?1 AND removed = 0",
+              uid, found, sizeof found);
+  return found[0] != '\0';
+}
+
 static mc_status send_side(mc_sync *sync, mc_channel *ch, uint8_t type, const side *s) {
   yyjson_mut_doc *doc = yyjson_mut_doc_new(NULL);
   if (!doc) return MC_ERR_NOMEM;
@@ -149,6 +163,7 @@ static mc_status send_side(mc_sync *sync, mc_channel *ch, uint8_t type, const si
   yyjson_mut_obj_add_uint(doc, root, "port", s->port);
   if (s->group_library_uid[0])
     yyjson_mut_obj_add_str(doc, root, "group_library_uid", s->group_library_uid);
+  if (s->unmet) yyjson_mut_obj_add_bool(doc, root, "unmet", 1);
   size_t len = 0;
   char *json = yyjson_mut_write(doc, 0, &len);
   yyjson_mut_doc_free(doc);
@@ -187,6 +202,7 @@ static mc_status parse_side(mc_sync *sync, const unsigned char *payload, size_t 
     copy_field(root, "grp", s->grp, sizeof s->grp);
     copy_field(root, "library_uid", s->library_uid, sizeof s->library_uid);
     copy_field(root, "group_library_uid", s->group_library_uid, sizeof s->group_library_uid);
+    s->unmet = yyjson_is_true(yyjson_obj_get(root, "unmet"));
     yyjson_val *t = yyjson_obj_get(root, "tracks");
     s->tracks = yyjson_is_int(t) ? yyjson_get_sint(t) : 0;
     yyjson_val *p = yyjson_obj_get(root, "port");
@@ -564,6 +580,7 @@ void mc_pairing_initiate(void *arg) {
 
   while (st == MC_OK) {
     if ((st = my_side(sync, &c, &me)) != MC_OK) break;
+    me.unmet = me.grp[0] && t->device_uid[0] && !is_member(&c, t->device_uid);
     if ((st = mc_channel_connect(t->host, t->port, MC_MODE_PAIRING, CONNECT_MS, &ch)) != MC_OK)
       break;
     mc_sync_track_pairing(sync, ch, 0);
@@ -602,6 +619,8 @@ void mc_pairing_initiate(void *arg) {
     peer = ready;
     outcome out;
     reason = decide(&me, &peer, &out);
+    /* B accepted: one of the two hadn't heard of the other. */
+    if (reason == MC_PAIR_ALREADY_PAIRED) reason = MC_PAIR_PAIRED;
     if (reason != MC_PAIR_PAIRED) {
       st = reason_status(reason);
       break;
@@ -668,6 +687,11 @@ void mc_pairing_initiate(void *arg) {
                          me.dev, 0);
       if (st == MC_OK)
         st = send_accept(ch, group_uid, me.group_library_uid, NULL, mc_sync_db_handle(c.sdb));
+    } else if (out == SAME_GROUP) {
+      const char *group = mc_sync_db_group_uid(c.sdb);
+      st = group && !strcmp(group, group_uid)
+             ? apply_pairing(sync, &c, group_uid, library_uid, NULL, &me, &peer, peer_key, me.dev, 0)
+             : MC_ERR_FORMAT;
     } else {
       if (!group_uid[0]) {
         st = MC_ERR_FORMAT;
@@ -749,6 +773,8 @@ void mc_pairing_respond(mc_sync *sync, mc_sync_conn *c, mc_channel *ch) {
   outcome out = NEW_GROUP_B_LIBRARY;
   mc_pair_reason reason = MC_PAIR_FAILED;
   if ((st = my_side(sync, c, &me)) == MC_OK) reason = decide(&peer, &me, &out);
+  if (reason == MC_PAIR_ALREADY_PAIRED && (peer.unmet || !is_member(c, peer.dev)))
+    reason = MC_PAIR_PAIRED;
   if (reason != MC_PAIR_PAIRED) {
     send_refuse(sync, ch, reason, 0, NULL);
     result_at(sync, &peer, 0, reason, 0, reason_status(reason), from, peer.port);
@@ -822,7 +848,7 @@ void mc_pairing_respond(mc_sync *sync, mc_sync_conn *c, mc_channel *ch) {
     if (st == MC_OK && !group_uid[0]) st = MC_ERR_FORMAT;
     if (st == MC_OK)
       st = apply_pairing(sync, c, group_uid, library_uid, NULL, &me, &peer, peer_key, NULL, 1);
-  } else if (out == A_JOINS_B) {
+  } else if (out == A_JOINS_B || out == SAME_GROUP) {
     const char *group = mc_sync_db_group_uid(c->sdb);
     snprintf(group_uid, sizeof group_uid, "%s", group ? group : "");
     st = is_uid(me.group_library_uid) ? MC_OK : MC_ERR_NOT_FOUND;

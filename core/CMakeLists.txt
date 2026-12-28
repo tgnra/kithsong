@@ -136,6 +136,7 @@ add_library(kithcore STATIC
   src/sync/hashahead.c
   src/sync/pace.c
   src/sync/reach.c
+  src/sync/introduce.c
   src/sync/problems.c
   src/sync/issues.c
   src/sync/takeover.c

@@ -3,6 +3,7 @@
 #define _POSIX_C_SOURCE 200809L /* localtime_r */
 #endif
 #include "sync/issues.h"
+#include "sync/introduce.h"
 
 #include <ctype.h>
 #include <stdio.h>
@@ -249,6 +250,7 @@ char *mc_self_state(mc_sync *sync, mc_sync_conn *c) {
     yyjson_mut_obj_add_int(doc, root, "until", until);
   }
   mc_archive_state_add(sync, c, doc, root);
+  mc_vouch_state_add(sync, c, doc, root);
   char *json = yyjson_mut_obj_size(root) ? yyjson_mut_write(doc, 0, NULL) : NULL;
   yyjson_mut_doc_free(doc);
   char *out = json ? mc_strdup(json) : NULL;
@@ -551,6 +553,7 @@ typedef struct peer_note {
   mc_sync_hold hold;
   int64_t until;
   int wrong;
+  int unmet;
   int busy;
   char addr[MC_SYNC_ADDR_MAX + 8];
 } peer_note;
@@ -571,7 +574,10 @@ static int from_peers(builder *b, peer_note **out) {
       x->hold = p->refused_hold;
       x->until = p->refused_until_ms;
     }
-    if (p->wrong_count >= MC_SYNC_WRONG_SHOW && p->wrong_addr[0]) {
+    if (p->unmet) {
+      x->wrong = p->wrong_count;
+      x->unmet = 1;
+    } else if (p->wrong_count >= MC_SYNC_WRONG_SHOW && p->wrong_addr[0]) {
       x->wrong = p->wrong_count;
       memcpy(x->addr, p->wrong_addr, sizeof x->addr);
     }
@@ -587,7 +593,7 @@ static int from_peers(builder *b, peer_note **out) {
     }
     if (notes[i].wrong && (is = add(b, MC_ISSUE_WRONG_DEVICE, notes[i].uid))) {
       is->count = notes[i].wrong;
-      set_text(b, &is->detail, notes[i].addr);
+      if (!notes[i].unmet) set_text(b, &is->detail, notes[i].addr);
     }
   }
   *out = notes;
@@ -1003,9 +1009,15 @@ void mc_sync_issue_describe(const mc_sync_issue *is, int flags, mc_sync_issue_te
       mc_format(fix, fs, mc_str(MC_STR_SYNC_ISSUE_LOW_SPACE_FIX), MC_S(name));
       break;
     case MC_ISSUE_WRONG_DEVICE:
+      if (!is->detail) {
+        mc_format(t, ts, mc_str(MC_STR_SYNC_ISSUE_UNMET_TITLE), MC_S(name));
+        mc_format(body, bs, mc_str(MC_STR_SYNC_ISSUE_UNMET_BODY), MC_S(name));
+        mc_format(fix, fs, mc_str(MC_STR_SYNC_ISSUE_UNMET_FIX), MC_S(name));
+        break;
+      }
       mc_format(t, ts, mc_str(MC_STR_SYNC_ISSUE_WRONG_DEVICE_TITLE), MC_S(name));
       mc_format(body, bs, mc_str_plural(MC_STR_SYNC_ISSUE_WRONG_DEVICE_BODY, is->count),
-                MC_D(is->count), MC_S(name), MC_S(is->detail ? is->detail : "?"));
+                MC_D(is->count), MC_S(name), MC_S(is->detail));
       mc_format(fix, fs, mc_str(MC_STR_SYNC_ISSUE_WRONG_DEVICE_FIX), MC_S(name));
       break;
     case MC_ISSUE_NOTICE_ARCHIVE:
@@ -1175,7 +1187,7 @@ size_t mc_sync_device_warning(mc_sync *sync, const mc_sync_device *d, int flags,
     if (mc_sync_reach_text(sync, d->uid, d->name, 1, reach, sizeof reach) > 0)
       return copy_out(buf, size, reach);
   }
-  if (d->wrong_address) {
+  if (d->wrong_address || d->unmet) {
     mc_sync_issue is = {.kind = MC_ISSUE_WRONG_DEVICE, .device_name = d->name,
                         .device_kind = d->kind, .count = d->wrong_count,
                         .detail = d->wrong_address, .bytes_free = -1};

@@ -516,6 +516,9 @@ typedef struct mc_sync_device {
    * running; NULL if not. */
   char *wrong_address;
   int wrong_count;
+  /* It answers, but doesn't know this device: it hasn't heard yet that this one joined the
+   * group (a member that knows both tells it), or it has left the group. */
+  int unmet;
   /* The newest of its last complete session, discovery seeing it and a connection with it
    * (Unix ms, kept in sync.db); 0 if never. */
   int64_t last_seen_ms;
@@ -582,7 +585,9 @@ typedef struct mc_sync_nearby_list {
   int count;
 } mc_sync_nearby_list;
 
-/* Devices discovery currently sees that aren't in our group, ordered by name. */
+/* Devices discovery currently sees that aren't in our group, ordered by name. One that says it's
+ * in our group, but that this device hasn't heard of, is among them: pairing with it introduces
+ * the two at once. */
 mc_status mc_sync_list_nearby(mc_sync *sync, mc_sync_nearby_list **out);
 void mc_sync_nearby_list_free(mc_sync_nearby_list *list);
 
@@ -848,7 +853,8 @@ typedef enum mc_sync_issue_kind {
   MC_ISSUE_HELD,              /* device holds sync back on its side: hold, until_ms */
   MC_ISSUE_LOW_SPACE,         /* device doesn't convert for others: under
                                * MC_SYNC_TRANSCODE_MIN_FREE free (bytes_free) */
-  MC_ISSUE_WRONG_DEVICE,      /* something else answered at device's address detail, count times */
+  MC_ISSUE_WRONG_DEVICE,      /* something else answered at device's address detail, count times;
+                               * detail NULL: device itself did, and doesn't know this one */
   /* Archives. */
   MC_ISSUE_ARCHIVE_AWAY,      /* device keeps the only full copy and was last seen until_ms */
   MC_ISSUE_ARCHIVE_DAMAGED,   /* device, an archive, is missing or failed to check tracks; those

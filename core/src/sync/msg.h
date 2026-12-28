@@ -12,6 +12,7 @@
 #define MC_MODE_PAIRING 1
 #define MC_MODE_SESSION 2
 #define MC_MODE_REACH 3 /* "can you connect back to me?"; older versions close it */
+#define MC_MODE_INTRO 4 /* "I'm new here, and this member vouches for me"; likewise */
 
 /* Session */
 #define MC_MSG_HELLO 0x01
@@ -51,5 +52,9 @@
 /* Reach, in the clear. */
 #define MC_MSG_REACH_REQ 0x50
 #define MC_MSG_REACH_RESP 0x51
+
+/* Introductions, in the clear. */
+#define MC_MSG_INTRO_REQ 0x52
+#define MC_MSG_INTRO_RESP 0x53
 
 #endif

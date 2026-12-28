@@ -40,6 +40,7 @@
 #include "library/folder_gate.h"
 #include "library/library_internal.h"
 #include "sync/archive.h"
+#include "sync/introduce.h"
 #include "sync/issues.h"
 #include "sync/takeover.h"
 #include "sync/plan.h"
@@ -50,6 +51,7 @@
 #include "sync/transfer.h"
 #include "sync/problems.h"
 #include "sync/waiting.h"
+#include "util/hlc.h"
 #include "util/log.h"
 #include "util/power.h"
 
@@ -79,6 +81,8 @@
  * the sessions the scheduler starts at once (and the higher uid's, after its grace) go
  * first, so a member about to sync isn't named for a moment. */
 #define WAITING_GRACE_MS (HIGHER_GRACE_MS + 30000)
+/* A device of the group this one hasn't heard of has the members asked at most this often. */
+#define STRANGER_MS (10 * 60 * 1000)
 
 /* --- Small helpers --- */
 
@@ -767,6 +771,7 @@ int mc_sync_seed_profile_name(mc_sync *sync, mc_sync_conn *c) {
 
 /* --- Group state --- */
 
+static int count_query(sqlite3 *db, const char *sql, const char *arg);
 static int alone_in_group(mc_sync_db *sdb, const char *self);
 static int dissolve_if_alone(mc_sync *sync);
 
@@ -1116,8 +1121,37 @@ static void contact_failed(mc_sync *sync, const char *uid) {
   mc_mutex_unlock(&sync->lock);
 }
 
-/* Something other than uid answered at host:port: its handshake failed. */
-static void note_wrong(mc_sync *sync, const char *uid, const char *host, uint16_t port) {
+/* Whether it's uid itself that answers at host:port, as a reach check (reach.h) says. Not
+ * authenticated: it only words the problem. */
+static int answers_itself(mc_sync *sync, const char *uid, const char *host, uint16_t port) {
+  mc_mutex_lock(&sync->lock);
+  uint16_t ours = sync->reach_port_override ? sync->reach_port_override : sync->port;
+  mc_mutex_unlock(&sync->lock);
+  mc_channel *ch = NULL;
+  if (mc_channel_connect(host, port, MC_MODE_REACH, CONNECT_MS, &ch) != MC_OK) return 0;
+  mc_reach_answer a;
+  mc_sync_track(sync, ch);
+  mc_reach_ask(ch, sync->device_uid, ours, &a);
+  mc_sync_untrack(sync, ch);
+  mc_channel_close(ch);
+  return a.answered && !strcmp(a.uid, uid);
+}
+
+/* Shows uid, at host:port, who vouches for this device (introduce.h). Whether it knows it now. */
+static int introduce(mc_sync *sync, mc_sync_conn *c, const char *uid, const char *host,
+                     uint16_t port) {
+  mc_channel *ch = NULL;
+  if (mc_channel_connect(host, port, MC_MODE_INTRO, CONNECT_MS, &ch) != MC_OK) return 0;
+  mc_sync_track(sync, ch);
+  mc_status st = mc_introduce_ask(c, ch, uid);
+  mc_sync_untrack(sync, ch);
+  mc_channel_close(ch);
+  return st == MC_OK;
+}
+
+/* A handshake with uid failed at host:port: something else answered there, or (itself) the
+ * member did, and doesn't know this device. */
+static void note_wrong(mc_sync *sync, const char *uid, const char *host, uint16_t port, int itself) {
   mc_mutex_lock(&sync->lock);
   mc_sync_peer *p = find_peer(sync, uid, 0);
   if (p) {
@@ -1125,19 +1159,23 @@ static void note_wrong(mc_sync *sync, const char *uid, const char *host, uint16_
     int v6 = strchr(host, ':') != NULL;
     snprintf(p->wrong_addr, sizeof p->wrong_addr, "%s%s%s:%u", v6 ? "[" : "", host, v6 ? "]" : "",
              (unsigned)port);
-    if (p->wrong_count >= MC_SYNC_WRONG_SHOW) sync->waiting_dirty = 1;
+    if (p->wrong_count >= MC_SYNC_WRONG_SHOW || itself || p->unmet) sync->waiting_dirty = 1;
+    p->unmet = itself;
     mc_cond_broadcast(&sync->cond);
   }
   mc_mutex_unlock(&sync->lock);
-  mc_log("kithcore: sync: something else answered for %.8s at %s:%u\n", uid, host, (unsigned)port);
+  mc_log(itself ? "kithcore: sync: %.8s at %s:%u doesn't know this device\n"
+                : "kithcore: sync: something else answered for %.8s at %s:%u\n",
+         uid, host, (unsigned)port);
 }
 
 static void note_handshake(mc_sync *sync, const char *uid) {
   mc_mutex_lock(&sync->lock);
   mc_sync_peer *p = find_peer(sync, uid, 0);
   if (p && p->wrong_count) {
-    if (p->wrong_count >= MC_SYNC_WRONG_SHOW) sync->waiting_dirty = 1;
+    if (p->wrong_count >= MC_SYNC_WRONG_SHOW || p->unmet) sync->waiting_dirty = 1;
     p->wrong_count = 0;
+    p->unmet = 0;
     p->wrong_addr[0] = '\0';
   }
   mc_mutex_unlock(&sync->lock);
@@ -1208,7 +1246,7 @@ static mc_status initiate(mc_sync *sync, mc_sync_conn *c, session_job *j, int qu
   memcpy(s.peer_uid, j->uid, MC_UID_STRLEN);
   s.asked = j->user;
   s.pressed = j->now;
-  int claimed = 0, claimed_any = 0, cancelled = 0, peer_cancelled = 0;
+  int claimed = 0, claimed_any = 0, cancelled = 0, peer_cancelled = 0, introduced = 0;
   /* Each address in turn, until one answers as the member: what answers at an old one may be
    * another device, or another program. */
   for (int i = 0; i < j->n && !ch && !stopping(sync); i++) {
@@ -1246,7 +1284,15 @@ static mc_status initiate(mc_sync *sync, mc_sync_conn *c, session_job *j, int qu
     mc_channel_close(tried);
     s.ch = NULL;
     if (silent || stopping(sync)) break;
-    note_wrong(sync, j->uid, j->host[i], j->port[i]);
+    /* It may not have heard yet that this device joined: it's told, and tried again. */
+    if (!introduced && introduce(sync, c, j->uid, j->host[i], j->port[i])) {
+      introduced = 1;
+      i--;
+      continue;
+    }
+    int itself = answers_itself(sync, j->uid, j->host[i], j->port[i]);
+    note_wrong(sync, j->uid, j->host[i], j->port[i], itself);
+    if (itself) break; /* its other addresses would say the same */
   }
   mc_sync_trace("initiate %.8s: connect %s in %llu ms (%d addresses)", j->uid,
                 answered ? "ok" : "failed", (unsigned long long)(mc_mono_ms() - t0), j->n);
@@ -1396,6 +1442,13 @@ static void serve_worker(void *arg) {
   }
   if (mc_channel_mode(ch) == MC_MODE_REACH) {
     serve_reach(sync, ch);
+    mc_sync_untrack(sync, ch);
+    mc_channel_close(ch);
+    mc_sync_conn_give(sync, &c);
+    return;
+  }
+  if (mc_channel_mode(ch) == MC_MODE_INTRO) {
+    mc_introduce_serve(&c, ch);
     mc_sync_untrack(sync, ch);
     mc_channel_close(ch);
     mc_sync_conn_give(sync, &c);
@@ -1769,6 +1822,48 @@ static void publish_hold(mc_sync *sync, mc_sync_conn *c) {
   if (changed) mc_session_refresh_self(sync, c);
 }
 
+/* On the scheduler's thread. Who's in the group changed (a device joined through this one, or a
+ * session told of one), or discovery sees a device in it that this one hasn't heard of: every
+ * member is due now, whatever the rate limit says. Until a member hears of a new one it refuses
+ * it, and only another member can tell it. */
+static void watch_members(mc_sync *sync, mc_sync_conn *c, uint64_t now) {
+  uint64_t sig = mc_group_signature(c);
+  char seen[16][MC_UID_STRLEN];
+  int n = 0, known[16];
+  mc_mutex_lock(&sync->lock);
+  int tell = sig && sync->members_sig && sig != sync->members_sig;
+  sync->members_sig = sig;
+  for (int i = 0; i < sync->npeers; i++) {
+    mc_sync_peer *p = &sync->peers[i];
+    int ours = sig && p->discovered && !p->member && sync->group_hash[0] &&
+               !strcmp(p->grp, sync->group_hash);
+    if (!ours) p->stranger = 0;
+    else if (n < 16) memcpy(seen[n++], p->uid, MC_UID_STRLEN);
+  }
+  mc_mutex_unlock(&sync->lock);
+  for (int i = 0; i < n; i++)
+    known[i] = count_query(mc_sync_db_handle(c->sdb), "SELECT count(*) FROM devices WHERE uid = ?1",
+                           seen[i]);
+  mc_mutex_lock(&sync->lock);
+  for (int i = 0; i < n; i++) {
+    mc_sync_peer *p = find_peer(sync, seen[i], 0);
+    if (!p) continue;
+    int stranger = known[i] == 0;
+    /* What it announces isn't authenticated, so it can't have the members asked again and again. */
+    if (stranger && !p->stranger && (!sync->stranger_ms || now >= sync->stranger_ms + STRANGER_MS)) {
+      sync->stranger_ms = now;
+      tell = 1;
+    }
+    p->stranger = stranger;
+  }
+  if (tell) {
+    for (int i = 0; i < sync->npeers; i++)
+      if (sync->peers[i].member) sync->peers[i].auto_after_ms = 0;
+    trigger_members(sync, NULL, MC_TRIGGER_CHANGED, now);
+  }
+  mc_mutex_unlock(&sync->lock);
+}
+
 /* Notes when this device last saw each member discovery sees (peer_contact.seen_ms), at most
  * once a minute each. */
 static void write_seen(mc_sync *sync, mc_sync_conn *c, uint64_t now) {
@@ -1863,6 +1958,7 @@ static void sched_main(void *arg) {
       if (alone_in_group(c.sdb, sync->device_uid) && dissolve_if_alone(sync))
         seen_group = max_seq(mc_sync_db_handle(c.sdb));
       publish_hold(sync, &c);
+      watch_members(sync, &c, now);
       write_seen(sync, &c, now);
     }
     mc_mutex_lock(&sync->lock);
@@ -2100,15 +2196,18 @@ static void on_discovered(const mc_peer_info *peer, int online, void *user) {
 
 /* Seeds the rate limit from peer_contact.last_sync_ms (written after each successful
  * session). Failures aren't recorded there, so after a restart a retry may be held back for
- * one interval at most. A future last_sync_ms (clock went back) counts as now. Before any
+ * one interval at most. Nor is a member held back that hasn't synced since a device joined or
+ * left the group (watch_members()). A future last_sync_ms (clock went back) counts as now. Before any
  * thread runs. */
 static void seed_auto_after(mc_sync *sync) {
   sqlite3_stmt *stmt;
   if (sqlite3_prepare_v2(mc_sync_db_handle(sync->api.sdb),
                          "SELECT device_uid, last_sync_ms FROM peer_contact"
-                         " WHERE last_sync_ms > 0",
+                         " WHERE last_sync_ms > coalesce((SELECT max(hlc) >> ?1 FROM changelog"
+                         " WHERE entity = 'devices' AND field IN ('public_key', 'removed')), 0)",
                          -1, &stmt, NULL) != SQLITE_OK)
     return;
+  sqlite3_bind_int(stmt, 1, MC_HLC_COUNTER_BITS);
   uint64_t mono = mc_mono_ms();
   int64_t wall = mc_wall_ms(), interval = (int64_t)sync->auto_interval_ms;
   while (sqlite3_step(stmt) == SQLITE_ROW) {
@@ -2867,6 +2966,7 @@ void mc_sync_network_changed(mc_sync *sync) {
     if (!p->member) continue;
     p->backoff_ms = 0;
     p->wrong_count = 0;
+    p->unmet = 0;
     p->wrong_addr[0] = '\0';
     /* What failed may get through now. The holds stay as they are. */
     if (!p->busy && !p->reached && p->trigger != MC_TRIGGER_NOW &&
@@ -3067,7 +3167,9 @@ mc_status mc_sync_list_devices(mc_sync *sync, mc_sync_device_list **out) {
       d->peer_hold = MC_HOLD_NONE;
       d->peer_hold_until_ms = 0;
     }
-    if (p->wrong_count >= MC_SYNC_WRONG_SHOW && p->wrong_addr[0]) {
+    if (p->unmet) {
+      d->unmet = 1;
+    } else if (p->wrong_count >= MC_SYNC_WRONG_SHOW && p->wrong_addr[0]) {
       d->wrong_address = mc_strdup(p->wrong_addr);
       d->wrong_count = p->wrong_count;
     }
@@ -3116,9 +3218,9 @@ mc_status mc_sync_list_nearby(mc_sync *sync, mc_sync_nearby_list **out) {
   for (int i = 0; st == MC_OK && i < sync->npeers; i++) {
     const mc_sync_peer *p = &sync->peers[i];
     int ours = sync->group_hash[0] && !strcmp(p->grp, sync->group_hash);
-    if (!p->discovered || p->member || ours) continue;
+    if (!p->discovered || p->member || (ours && !p->stranger)) continue;
     /* Not in a group ourselves, we'd just join theirs; only two groups clash. */
-    int other = p->grp[0] && sync->group_hash[0];
+    int other = p->grp[0] && sync->group_hash[0] && !ours;
     mc_sync_nearby *n = &list->items[list->count++];
     memcpy(n->uid, p->uid, MC_UID_STRLEN);
     n->name = mc_strdup(p->name);
