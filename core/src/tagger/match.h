@@ -37,7 +37,9 @@ typedef struct mc_release_score {
   int extra;   /* files with no release track */
   /* Too little agrees to accept it by itself, however it scores: no artist could be
    * compared, or fewer than half the files agree with their tracks by title (or by length
-   * and number), and the files aren't tagged with this release. */
+   * and number), the album title isn't the release's, or only one side is a live or an
+   * instrumental version, and the files aren't tagged with this release. Or a file is on
+   * another track than the one its title names. */
   int weak;
 } mc_release_score;
 
@@ -70,7 +72,9 @@ double mc_score_recording(const mb_release *rec, const mc_tags *file);
 
 /* Whether too little was compared to accept a recording by itself, however it scores:
  * one of title, artist and length couldn't be (missing on one side, or a placeholder). A
- * common title with a length that fits, or an artist of the same name, isn't enough. */
+ * common title with a length that fits, or an artist of the same name, isn't enough. Nor
+ * is a recording that's a live or an instrumental version when the file isn't, or the other
+ * way round. */
 int mc_recording_weak(const mb_release *rec, const mc_tags *file);
 
 /* Values that say nothing ("Unknown Artist", MusicBrainz's "[unknown]", "Track 01",

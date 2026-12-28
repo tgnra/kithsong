@@ -615,6 +615,110 @@ static track_verdict track_verdict_of(const mc_tags *file, const mb_track *track
   return TRACK_UNSURE;
 }
 
+/* --- Versions --- */
+
+#define VERSION_LIVE 1
+#define VERSION_INSTRUMENTAL 2
+
+/* Whether s has the word want (ASCII lower case) as a whole one, whatever its case. */
+static int has_word(const char *s, const char *want) {
+  size_t n = strlen(want);
+  for (const char *p = s; *p; p++) {
+    if (p > s && isalnum((unsigned char)p[-1])) continue;
+    size_t i = 0;
+    while (i < n && p[i] && lower_ascii(p[i]) == want[i]) i++;
+    if (i == n && !isalnum((unsigned char)p[n])) return 1;
+  }
+  return 0;
+}
+
+/* Which versions a title or a note says something is: VERSION_* flags. Only good beside
+ * another's, as "Live and Let Die" says so too. */
+static int versions_of(const char *s) {
+  static const struct {
+    const char *word;
+    int version;
+  } words[] = {{"live", VERSION_LIVE},
+               {"instrumental", VERSION_INSTRUMENTAL},
+               {"instrumentals", VERSION_INSTRUMENTAL},
+               {"karaoke", VERSION_INSTRUMENTAL},
+               {"off vocal", VERSION_INSTRUMENTAL}};
+  static const struct {
+    const char *text;
+    int version;
+  } texts[] = {{"ライブ", VERSION_LIVE},
+               {"ライヴ", VERSION_LIVE},
+               {"カラオケ", VERSION_INSTRUMENTAL},
+               {"インストゥルメンタル", VERSION_INSTRUMENTAL}};
+  int v = 0;
+  if (!s) return 0;
+  for (size_t i = 0; i < sizeof words / sizeof words[0]; i++)
+    if (has_word(s, words[i].word)) v |= words[i].version;
+  for (size_t i = 0; i < sizeof texts / sizeof texts[0]; i++)
+    if (strstr(s, texts[i].text)) v |= texts[i].version;
+  return v;
+}
+
+/* Whether a file and the release track it's on are different versions of a song. An album's
+ * title counts for all its tracks. MusicBrainz tends to say that a track is live only in its
+ * recording's note or the release group's type, so those answer for a mark the file has, but
+ * don't count against a file without one. */
+static int other_version(const mb_release *rel, const mb_track *t, const char *album, const mc_tags *file) {
+  if (!file->title || mc_placeholder_title(file->title)) return 0;
+  int ours = versions_of(album) | versions_of(file->title);
+  int theirs = versions_of(rel->title) | versions_of(t->title);
+  int answered = versions_of(t->note) | (rel->live ? VERSION_LIVE : 0);
+  return ((ours ^ theirs) & ~answered) != 0;
+}
+
+/* Further than this, an album title isn't the release's: more than a suffix, a translation or
+ * a slip of the keyboard apart. */
+#define ALBUM_AGREE_MAX 0.15
+
+/* The numbers in [s, end), up to max of them; returns how many there are. */
+static int numbers_in(const char *s, const char *end, long *out, int max) {
+  int n = 0;
+  while (s < end) {
+    if (!isdigit((unsigned char)*s)) {
+      s++;
+      continue;
+    }
+    long v = 0;
+    for (; s < end && isdigit((unsigned char)*s); s++) v = v < 100000000 ? v * 10 + (*s - '0') : v;
+    if (n < max) out[n] = v;
+    n++;
+  }
+  return n;
+}
+
+/* Whether an album tag is another title than the release's. In a long title, another volume's
+ * number is nearly no distance, so the numbers are compared by themselves. */
+static int other_album(const char *album, const char *title) {
+  if (!album || !title || mc_placeholder_album(album)) return 0;
+  if (mc_album_distance(album, title) > ALBUM_AGREE_MAX) return 1;
+  long a[8], b[8];
+  int n = numbers_in(album, suffix_start(album), a, 8), m = numbers_in(title, suffix_start(title), b, 8);
+  if (n != m) return 0;
+  for (int i = 0; i < n && i < 8; i++) {
+    int found = 0; /* in any order: "1994-2002 Hits" is "Hits 1994-2002" */
+    for (int j = 0; j < m && j < 8; j++) found |= a[i] == b[j];
+    if (!found) return 1;
+  }
+  return 0;
+}
+
+/* Whether file, on track t of rel, has the title of another of its tracks: its tags and its
+ * length say different things (fix_length_misfits), and MusicBrainz's lengths can be wrong. */
+static int crossed(const mb_release *rel, int t, const mc_tags *file) {
+  if (!file->title || mc_placeholder_title(file->title)) return 0;
+  if (mc_string_distance(file->title, rel->tracks[t].title) <= TITLE_AGREE_MAX) return 0;
+  for (int j = 0; j < rel->track_count; j++) {
+    double d = j == t ? -1.0 : mc_string_distance(file->title, rel->tracks[j].title);
+    if (d >= 0 && d <= 0.1) return 1;
+  }
+  return 0;
+}
+
 /* --- Assignment --- */
 
 /* Hungarian algorithm with potentials, O(n^2 m), for n <= m. a is n x m, row-major.
@@ -885,7 +989,7 @@ mc_status mc_score_release_map(const mb_release *rel, const mc_tags *files, int 
   if (audio)
     for (int j = 0; j < m; j++) scored -= rel->tracks[j].video;
   double track_sum = 0;
-  int agree = 0, contradict = 0, track_artists = 0, tagged = 1;
+  int agree = 0, contradict = 0, track_artists = 0, tagged = 1, versions = 0, cross = 0;
   for (int i = 0; i < n; i++) {
     tagged = tagged && files[i].mb_albumid && rel->id && strcmp(files[i].mb_albumid, rel->id) == 0;
     if (map[i] < 0 || map[i] >= m) continue;
@@ -896,6 +1000,8 @@ mc_status mc_score_release_map(const mb_release *rel, const mc_tags *files, int 
     track_verdict v = track_verdict_of(&files[i], t, map[i]);
     agree += v == TRACK_AGREES;
     contradict += v == TRACK_CONTRADICTS;
+    versions += other_version(rel, t, album, &files[i]);
+    cross += crossed(rel, map[i], &files[i]);
     track_artists += artist_distance(files[i].artist, t->artist, &t->credit) >= 0;
   }
 
@@ -920,10 +1026,12 @@ mc_status mc_score_release_map(const mb_release *rel, const mc_tags *files, int 
 
   /* Enough to accept by itself: who it's by (the album artist, the label it names, or for a
    * compilation the track artists), and the tracks themselves, at least half of them, with
-   * none of the files plainly another song. A release the files are already tagged with
-   * needs none of that. */
+   * none of the files plainly another song or another version of it, and the album's title.
+   * A release the files are already tagged with needs none of that. None may be on another
+   * track than its title says, though. */
   int by = (artist_part && artist_d >= 0) || names_label || (matched > 0 && track_artists * 2 >= matched);
-  out->weak = !tagged && !(by && matched > 0 && agree * 2 >= matched && contradict == 0);
+  out->weak = cross || (!tagged && !(by && matched > 0 && agree * 2 >= matched && contradict == 0 &&
+                                     versions == 0 && !other_album(album, rel->title)));
   return MC_OK;
 }
 
@@ -943,6 +1051,10 @@ double mc_score_recording(const mb_release *rec, const mc_tags *file) {
 int mc_recording_weak(const mb_release *rec, const mc_tags *file) {
   if (rec->track_count < 1) return 1;
   const mb_track *t = &rec->tracks[0];
+  /* There's no album here to say so instead: a recording noted as live is one. */
+  int ours = versions_of(file->title), theirs = versions_of(t->title) | versions_of(t->note);
+  int answered = versions_of(file->album) | versions_of(rec->title) | (rec->live ? VERSION_LIVE : 0);
+  if ((ours & ~theirs & ~answered) || (theirs & ~ours & ~versions_of(file->album))) return 1;
   return mc_placeholder_title(file->title) || mc_string_distance(file->title, t->title) < 0 ||
          artist_distance(file->artist, t->artist, &t->credit) < 0 ||
          length_distance(file->duration_ms, t->length_ms) < 0;

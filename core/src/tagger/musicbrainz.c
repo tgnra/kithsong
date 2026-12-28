@@ -422,6 +422,7 @@ void mb_release_clear(mb_release *rel) {
     mb_track *t = &rel->tracks[i];
     free(t->id);
     free(t->recording_id);
+    free(t->note);
     free(t->title);
     free(t->artist);
     free(t->artist_id);
@@ -659,6 +660,17 @@ mc_status mb_release_parse(const char *json, size_t len, mb_release *out) {
   return st;
 }
 
+/* Whether a release group has the secondary type want: "Live", "Compilation", ... */
+static int has_secondary_type(yyjson_val *rg, const char *want) {
+  size_t idx, max;
+  yyjson_val *t;
+  yyjson_arr_foreach(yyjson_obj_get(rg, "secondary-types"), idx, max, t) {
+    const char *s = yyjson_get_str(t);
+    if (s && strcmp(s, want) == 0) return 1;
+  }
+  return 0;
+}
+
 /* A release lookup's JSON into *out (zeroed); on failure *out is left empty. */
 static mc_status release_from(yyjson_val *root, mb_release *out) {
   mc_status st = MC_OK;
@@ -670,6 +682,7 @@ static mc_status release_from(yyjson_val *root, mb_release *out) {
   set_release_artist(out, parse_credit(yyjson_obj_get(root, "artist-credit")));
   out->releasegroup_id = json_strdup(rg, "id");
   out->release_type = json_strdup(rg, "primary-type");
+  out->live = has_secondary_type(rg, "Live");
   out->country = json_strdup(root, "country");
   out->format = media_formats(media);
   out->year = json_year(root, "date");
@@ -707,6 +720,7 @@ static mc_status release_from(yyjson_val *root, mb_release *out) {
       tr->id = json_strdup(t, "id");
       tr->recording_id = json_strdup(rec, "id");
       tr->title = json_strdup(t, "title");
+      tr->note = json_strdup(rec, "disambiguation");
       set_track_artist(tr, parse_credit(yyjson_obj_get(t, "artist-credit")));
       tr->disc = disc ? disc : (int)mi + 1;
       tr->number = json_int(t, "position");
@@ -736,11 +750,7 @@ static int single_rank(yyjson_val *rel) {
   if (str_is(yyjson_get_str(yyjson_obj_get(rel, "status")), "Official")) rank += 4;
   if (str_is(type, "Single")) rank += 2;
   else if (str_is(type, "Album") || str_is(type, "EP")) rank += 1;
-  size_t idx, max;
-  yyjson_val *st;
-  yyjson_arr_foreach(yyjson_obj_get(rg, "secondary-types"), idx, max, st) {
-    if (str_is(yyjson_get_str(st), "Compilation")) rank -= 6;
-  }
+  if (has_secondary_type(rg, "Compilation")) rank -= 6;
   return rank;
 }
 
@@ -776,6 +786,7 @@ static mc_status recording_to_release(yyjson_val *rec, mb_release *out) {
   mb_track *t = &out->tracks[0];
   t->recording_id = json_strdup(rec, "id");
   t->title = json_strdup(rec, "title");
+  t->note = json_strdup(rec, "disambiguation");
   t->artist = mc_strdup(out->artist);
   t->artist_id = mc_strdup(out->artist_id);
   t->credit = credit_copy(&out->credit);
@@ -790,6 +801,7 @@ static mc_status recording_to_release(yyjson_val *rec, mb_release *out) {
     out->title = json_strdup(best, "title");
     out->releasegroup_id = json_strdup(rg, "id");
     out->release_type = json_strdup(rg, "primary-type");
+    out->live = has_secondary_type(rg, "Live");
     out->country = json_strdup(best, "country");
     out->format = media_formats(media);
     out->year = json_year(best, "date");

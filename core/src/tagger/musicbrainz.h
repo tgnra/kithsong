@@ -32,6 +32,7 @@ typedef struct mb_track {
   int disc;
   int number;
   int length_ms;
+  char *note; /* the recording's disambiguation ("live, 1992-07-01: ..."), if any */
   int video; /* a video: its recording is flagged as one, or it's on a video medium (DVD-Video) */
 } mb_track;
 
@@ -53,6 +54,7 @@ typedef struct mb_release {
   mb_credit credit; /* every credited artist, in order */
   char *releasegroup_id;
   char *release_type; /* release group primary type: "Album", "Single", "EP", ... */
+  int live;           /* the release group is a live one (a secondary type) */
   char *country;
   char *label;   /* the first label */
   char **labels; /* every label's name, in order (label is the first) */

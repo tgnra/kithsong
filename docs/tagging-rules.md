@@ -205,10 +205,24 @@ Everything runs on one thread per import session, owned by the core (`tagger.c`)
    distance matrix. A pair with a track distance over 0.6 is dropped, so a wrong title is
    never written just to fill a slot.
 6. **Confirm**: confidence = 1 - distance. The best candidate is accepted automatically if
-   its confidence is at least the threshold (default 0.9) **and** it's complete: no missing
-   tracks and no leftover files (a recording candidate is always complete). Everything else
-   waits for the user in the review dialog. There they can pick another candidate, search
+   its confidence is at least the threshold (default 0.9), it's complete (no missing tracks and
+   no leftover files; a recording candidate is always complete) **and** nothing about it is
+   doubtful (below). Everything else waits for the user in the review dialog. There they can pick another candidate, search
    again with their own terms, keep the existing tags, or skip the item.
+   - **Doubtful** matches always wait, however high they score:
+     - too little could be compared (no artist, or fewer than half the tracks agree), or a file
+       is plainly another song
+     - the album tag isn't the release's title: over 0.15 apart, so more than a suffix, a
+       translation or a typo, or with another number ("Now 42" and "Now 43"). Any of the titles
+       it's scored with will do (see Score)
+     - only one side is marked live ("live", ライブ) or instrumental ("instrumental", "karaoke",
+       "off vocal", カラオケ), in the track's title or the album's. MusicBrainz often says that a
+       track is live only in the recording's disambiguation or the release group's type. For an
+       album, those answer for a mark the files have, but don't count against files without one.
+       For a single, a recording noted as live needs a file that says so too
+     - a file's title is another of the release's tracks: its length put it where its tags don't.
+
+     Files already tagged with the release (`MUSICBRAINZ_ALBUMID`) only need the last.
    - Results of a manual search are never accepted automatically, and neither are joined disc
      folders or other discs (see Group).
    - They can also **search more widely**: the extended search on request, for an album or a

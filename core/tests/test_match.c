@@ -601,6 +601,13 @@ static void test_swapped_lengths(void) {
   CHECK(mc_score_release(&rel, files, 4, "Things We Lost in the Fire", "Low", map, &s) == MC_OK);
   CHECK(map[0] == 0 && map[1] == 2 && map[2] == 1 && map[3] == 3);
   CHECK(s.missing == 0 && s.extra == 0);
+  /* MusicBrainz's lengths can be the ones that are wrong, so the user decides, even when the
+   * files are tagged with the release. */
+  CHECK(s.weak);
+  rel.id = "11111111-1111-4111-8111-111111111111";
+  for (int i = 0; i < 4; i++) files[i].mb_albumid = rel.id;
+  CHECK(mc_score_release(&rel, files, 4, "Things We Lost in the Fire", "Low", map, &s) == MC_OK && s.weak);
+  for (int i = 0; i < 4; i++) files[i].mb_albumid = NULL;
 
   /* Only one file off: nothing to trade with. */
   files[1].duration_ms = 228000;
@@ -615,6 +622,82 @@ static void test_swapped_lengths(void) {
   CHECK(map[1] == 1 && map[2] == 2);
 }
 
+/* Whether files, tagged album, would be left to the user on rel. */
+static int album_weak(const mb_release *rel, const mc_tags *files, const char *album) {
+  int map[3];
+  mc_release_score s;
+  CHECK(mc_score_release(rel, files, 3, album, "Low", map, &s) == MC_OK);
+  CHECK(map[0] == 0 && map[1] == 1 && map[2] == 2);
+  return s.weak;
+}
+
+/* Matches that score well but may be another album, or another version of it. */
+static void test_doubtful(void) {
+  mb_track tracks[] = {track(1, "Sunflower", 274000), track(2, "Whore", 228000), track(3, "Dinosaur Act", 224000)};
+  mb_release rel = {0};
+  rel.id = "11111111-1111-4111-8111-111111111111";
+  rel.title = "Now That's What I Call Music 42";
+  rel.artist = "Low";
+  rel.tracks = tracks;
+  rel.track_count = 3;
+  mc_tags files[] = {file(1, "Sunflower", 274000), file(2, "Whore", 228000), file(3, "Dinosaur Act", 224000)};
+
+  /* The album's title: a typo or an edition is fine, another number or title isn't. */
+  CHECK(!album_weak(&rel, files, "Now That's What I Call Music 42"));
+  CHECK(!album_weak(&rel, files, "Now Thats What I Cal Music 42"));
+  CHECK(!album_weak(&rel, files, "Now That's What I Call Music 42 (2011 Remaster)"));
+  CHECK(!album_weak(&rel, files, NULL));
+  CHECK(!album_weak(&rel, files, "Unknown Album"));
+  CHECK(album_weak(&rel, files, "Now That's What I Call Music 43"));
+  CHECK(album_weak(&rel, files, "Now That's What I Call Christmas 42"));
+  for (int i = 0; i < 3; i++) files[i].mb_albumid = rel.id;
+  CHECK(!album_weak(&rel, files, "Now That's What I Call Music 43")); /* tagged with it */
+  for (int i = 0; i < 3; i++) files[i].mb_albumid = NULL;
+
+  /* Live on one side only. */
+  rel.title = "Trust";
+  CHECK(!album_weak(&rel, files, "Trust"));
+  CHECK(album_weak(&rel, files, "Trust (Live)"));
+  files[1].title = "Whore (live at the Bowl)";
+  CHECK(album_weak(&rel, files, "Trust"));
+  tracks[1].note = "live, 2001-02-03: The Bowl"; /* MusicBrainz's way of saying so */
+  CHECK(!album_weak(&rel, files, "Trust"));
+  tracks[1].note = NULL;
+  rel.live = 1;
+  CHECK(!album_weak(&rel, files, "Trust"));
+  files[1].title = "Whore"; /* a live album whose tags don't say so */
+  CHECK(!album_weak(&rel, files, "Trust"));
+  rel.live = 0;
+  tracks[1].title = "Whore (instrumental)";
+  CHECK(album_weak(&rel, files, "Trust"));
+  files[1].title = "Whore (Off Vocal)";
+  CHECK(!album_weak(&rel, files, "Trust") || mc_string_distance(files[1].title, tracks[1].title) > 0.25);
+  /* A word of the title on both sides says nothing, nor part of a word. */
+  tracks[1].title = files[1].title = "Live Forever";
+  CHECK(!album_weak(&rel, files, "Trust"));
+  files[1].title = "Olive Tree";
+  tracks[1].title = "Olive Trees";
+  CHECK(!album_weak(&rel, files, "Trust"));
+
+  /* A recording, which has no album to say it for it. */
+  mb_track one[] = {track(1, "Sunflower", 274000)};
+  mb_release rec = {0};
+  rec.title = "Things We Lost in the Fire";
+  rec.artist = "Low";
+  rec.tracks = one;
+  rec.track_count = 1;
+  mc_tags lone = file(0, "Sunflower", 274000);
+  CHECK(!mc_recording_weak(&rec, &lone));
+  one[0].note = "live, 2001-02-03";
+  CHECK(mc_recording_weak(&rec, &lone));
+  lone.title = "Sunflower (Live)";
+  CHECK(!mc_recording_weak(&rec, &lone));
+  one[0].note = NULL;
+  CHECK(mc_recording_weak(&rec, &lone));
+  rec.live = 1;
+  CHECK(!mc_recording_weak(&rec, &lone));
+}
+
 int main(void) {
   test_strings();
   test_title_decorations();
@@ -623,6 +706,7 @@ int main(void) {
   test_assign();
   test_release();
   test_swapped_lengths();
+  test_doubtful();
   test_video_discs();
   test_various();
   test_label();
