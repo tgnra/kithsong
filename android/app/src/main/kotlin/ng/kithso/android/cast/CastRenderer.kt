@@ -9,34 +9,32 @@ import android.opengl.EGLSurface
 import android.opengl.GLES20
 import android.opengl.GLUtils
 import android.view.Surface
+import ng.kithso.android.ui.theme.BackdropCorners
+import ng.kithso.android.ui.theme.BackdropRadius
 import ng.kithso.android.ui.theme.BackdropStrength
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.max
 
 /**
- * Draws the cast's video into an encoder's input [surface]: the app's art backdrop as
- * [MusicMotion] moves it, and a [CastPicture] over it, fading from one to the next. Use it, from
- * making it to [release], on one thread.
+ * Draws the cast's video into an encoder's input [surface]: the app's art backdrop, with a
+ * [CastPicture] over it. Use it, from making it to [release], on one thread.
  */
 class CastRenderer(surface: Surface, private val width: Int, private val height: Int) {
     private val display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
     private var context: EGLContext = EGL14.EGL_NO_CONTEXT
     private var window: EGLSurface = EGL14.EGL_NO_SURFACE
     private val program: Int
-    private val textures = IntArray(2)
+    private val texture = IntArray(1)
     private val quad = ByteBuffer.allocateDirect(32).order(ByteOrder.nativeOrder()).asFloatBuffer()
         .put(floatArrayOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f)).apply { position(0) }
 
-    // Which of the textures shows, the other being what it fades from; and how far it has faded.
-    private var front = 0
-    private var fade = 1f
-    // The glows' colours, of what's faded from, what's shown now, and what's faded to.
-    // All are the bare background's to begin with, so the first glows come up from it.
-    private val fromColors = FloatArray(GLOWS * 3) { SURFACE[it % 3] }
-    private val colors = fromColors.copyOf()
-    private val toColors = fromColors.copyOf()
-    private val glowData = FloatArray(GLOWS * 4)
+    // The glows' colours: the bare background's until there's a picture.
+    private val colors = FloatArray(GLOWS * 3) { SURFACE[it % 3] }
+    // Where each is, how far it reaches and its strength, as ArtBackdrop has them.
+    private val glows = BackdropCorners.flatMap {
+        listOf(it.x * width, it.y * height, max(width, height) * BackdropRadius, BackdropStrength)
+    }.toFloatArray()
 
     init {
         try {
@@ -57,9 +55,9 @@ class CastRenderer(surface: Surface, private val width: Int, private val height:
             window = EGL14.eglCreateWindowSurface(display, configs[0], surface, intArrayOf(EGL14.EGL_NONE), 0)
             check(EGL14.eglMakeCurrent(display, window, window, context)) { "No EGL surface: ${EGL14.eglGetError()}" }
             program = link()
-            GLES20.glGenTextures(2, textures, 0)
+            GLES20.glGenTextures(1, texture, 0)
             val clear = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
-            textures.forEach { upload(it, clear) }
+            upload(clear)
             clear.recycle()
         } catch (e: Exception) {
             release()
@@ -67,56 +65,28 @@ class CastRenderer(surface: Surface, private val width: Int, private val height:
         }
     }
 
-    /** Whether it's still fading to the last picture; another would cut that short. */
-    val fading get() = fade < 1f
-
-    /** Ends the fade under way, if there's one, there and then. */
-    fun finishFade() {
-        fade = 1f
-    }
-
-    /** Fades to [picture] over the frames to come, or shows it at once if it's to be [still]. */
-    fun show(picture: CastPicture, still: Boolean) {
-        front = 1 - front
-        upload(textures[front], picture.card)
-        colors.copyInto(fromColors)
+    /** Shows [picture] from the next frame on. */
+    fun show(picture: CastPicture) {
+        upload(picture.card)
         for (i in 0 until GLOWS) {
             val argb = picture.colors.getOrElse(i) { 0 }
-            toColors[i * 3] = (argb shr 16 and 0xff) / 255f
-            toColors[i * 3 + 1] = (argb shr 8 and 0xff) / 255f
-            toColors[i * 3 + 2] = (argb and 0xff) / 255f
+            colors[i * 3] = (argb shr 16 and 0xff) / 255f
+            colors[i * 3 + 1] = (argb shr 8 and 0xff) / 255f
+            colors[i * 3 + 2] = (argb and 0xff) / 255f
         }
-        fade = if (still) 1f else 0f
     }
 
-    /**
-     * Draws a frame that's [seconds] after the last, at [us] in the stream. It may wait for the
-     * encoder. It's the same as the last if [glows] are and no fade is under way.
-     */
-    fun draw(glows: List<Glow>, seconds: Float, us: Long) {
-        fade = (fade + seconds / FADE_S).coerceAtMost(1f)
-        val eased = fade * fade * (3 - 2 * fade)
-        for (i in colors.indices) colors[i] = fromColors[i] + (toColors[i] - fromColors[i]) * eased
-        val radius = max(width, height) * RADIUS
-        for (i in 0 until GLOWS) {
-            glowData[i * 4] = glows[i].x * width
-            glowData[i * 4 + 1] = glows[i].y * height
-            glowData[i * 4 + 2] = glows[i].size * radius
-            glowData[i * 4 + 3] = (glows[i].strength * BackdropStrength).coerceAtMost(1f)
-        }
+    /** Draws a frame, at [us] in the stream. It may wait for the encoder. */
+    fun draw(us: Long) {
         GLES20.glViewport(0, 0, width, height)
         GLES20.glUseProgram(program)
         GLES20.glUniform2f(uniform("size"), width.toFloat(), height.toFloat())
         GLES20.glUniform3fv(uniform("surface"), 1, SURFACE, 0)
-        GLES20.glUniform4fv(uniform("glows"), GLOWS, glowData, 0)
+        GLES20.glUniform4fv(uniform("glows"), GLOWS, glows, 0)
         GLES20.glUniform3fv(uniform("colors"), GLOWS, colors, 0)
-        GLES20.glUniform1f(uniform("fade"), eased)
-        for (i in 0..1) {
-            GLES20.glActiveTexture(GLES20.GL_TEXTURE0 + i)
-            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, textures[if (i == 0) 1 - front else front])
-        }
-        GLES20.glUniform1i(uniform("before"), 0)
-        GLES20.glUniform1i(uniform("card"), 1)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texture[0])
+        GLES20.glUniform1i(uniform("card"), 0)
         val position = GLES20.glGetAttribLocation(program, "position")
         GLES20.glEnableVertexAttribArray(position)
         GLES20.glVertexAttribPointer(position, 2, GLES20.GL_FLOAT, false, 0, quad)
@@ -138,9 +108,9 @@ class CastRenderer(surface: Surface, private val width: Int, private val height:
     private val uniforms = HashMap<String, Int>()
     private fun uniform(name: String) = uniforms.getOrPut(name) { GLES20.glGetUniformLocation(program, name) }
 
-    private fun upload(texture: Int, bitmap: Bitmap) {
+    private fun upload(bitmap: Bitmap) {
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
-        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texture)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texture[0])
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
@@ -169,9 +139,6 @@ class CastRenderer(surface: Surface, private val width: Int, private val height:
 
     private companion object {
         const val GLOWS = 4
-        // ArtBackdrop's, of the longer side.
-        const val RADIUS = 0.75f
-        const val FADE_S = 0.7f
         // The dark theme's surface, as the app has without dynamic colour.
         val SURFACE = floatArrayOf(0x14 / 255f, 0x12 / 255f, 0x18 / 255f)
         // EGLExt's constant is only there from Android 8.
@@ -188,9 +155,8 @@ class CastRenderer(surface: Surface, private val width: Int, private val height:
 
         // As ArtBackdrop draws: each glow over the last, from its strength at the centre straight
         // down to nothing. A grain of about a step of colour keeps the encoder from turning so
-        // soft a gradient into bands. It's the same in every frame, so from one frame to the next
-        // it cancels out, and the encoder spends next to nothing on it: grain new each frame
-        // can't be predicted, and took most of the bits.
+        // soft a gradient into bands. It's the same in every frame, so the encoder spends next to
+        // nothing on it after the first.
         const val FRAGMENT = """
             #ifdef GL_FRAGMENT_PRECISION_HIGH
             precision highp float;
@@ -202,9 +168,7 @@ class CastRenderer(surface: Surface, private val width: Int, private val height:
             uniform vec3 surface;
             uniform vec4 glows[4];
             uniform vec3 colors[4];
-            uniform sampler2D before;
             uniform sampler2D card;
-            uniform float fade;
 
             float noise(vec2 p) {
                 return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
@@ -218,7 +182,7 @@ class CastRenderer(surface: Surface, private val width: Int, private val height:
                     c = mix(c, colors[i], a);
                 }
                 c += (noise(p) + noise(p + 47.0) - 1.0) / 255.0;
-                vec4 over = mix(texture2D(before, at), texture2D(card, at), fade);
+                vec4 over = texture2D(card, at);
                 gl_FragColor = vec4(c * (1.0 - over.a) + over.rgb, 1.0);
             }
         """

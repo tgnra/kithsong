@@ -70,7 +70,6 @@ import ng.kithso.android.data.Track
 import ng.kithso.android.playback.Playback
 import ng.kithso.android.ui.art.AlbumArt
 import ng.kithso.android.ui.theme.ArtBackdrop
-import ng.kithso.android.ui.theme.rememberMusicGlows
 import ng.kithso.android.ui.theme.rememberArtColors
 import kotlinx.coroutines.flow.dropWhile
 import kotlinx.coroutines.flow.first
@@ -211,8 +210,7 @@ internal fun FullPlayer(
         color = MaterialTheme.colorScheme.surface,
         modifier = Modifier.fillMaxSize().onSizeChanged { slide.page = it.height.toFloat() },
     ) {
-        // Moving to the music, as the cast's picture does.
-        ArtBackdrop(rememberArtColors(track.art), Modifier.fillMaxSize(), rememberMusicGlows(playback.isPlaying))
+        ArtBackdrop(rememberArtColors(track.art), Modifier.fillMaxSize())
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val fold = tabletopFold(shape)
             val queueBeside = fold?.queueBeside == true

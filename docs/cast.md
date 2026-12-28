@@ -27,9 +27,10 @@ The phone sends the device one constant, live stream, served from the phone (`Lo
 for the whole cast, which carries whatever the phone's player is playing:
 
 - A device with a screen gets it as video: HLS, H.264 and AAC in MPEG-TS segments
-  (`HlsStream.kt`, `HlsServer.kt`, `TsMuxer.kt`). The picture is the art backdrop moving to the
-  music, with the track's art, title, artist and album (`CastRenderer.kt`, `CastPicture.kt`).
-  Its bit rate follows what the network takes (`StreamRate.kt`).
+  (`HlsStream.kt`, `HlsServer.kt`, `TsMuxer.kt`). The picture is the track's
+  art, title, artist and album over the art backdrop (`CastRenderer.kt`, `CastPicture.kt`). It's
+  still, and changes only with the track, so it's sent at 5 frames a second, and the encoder rests
+  once it has made a good segment to repeat (`StillLoop.kt`). The stream's bit rate follows what the network takes (`StreamRate.kt`).
 - One without a screen, or that won't play the video, gets only the sound, as one endless WAV
   file (`WavServer.kt`).
 

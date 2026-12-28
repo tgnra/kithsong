@@ -11,9 +11,6 @@ import java.net.HttpURLConnection
 import java.net.InetAddress
 import java.net.URI
 import kotlin.concurrent.thread
-import kotlin.math.PI
-import kotlin.math.abs
-import kotlin.math.sin
 
 class HlsStreamTest {
     // What a transport stream carries: each PID's payloads, joined, one for each payload start.
@@ -386,96 +383,6 @@ class HlsStreamTest {
         clock.sound(48_000, 500)
         assertEquals(0, clock.silence(900))
         assertEquals(4800, clock.silence(1100))
-    }
-
-    private val homes = listOf(0.1f to 0.05f, 0.9f to 0.2f, 0.15f to 0.75f, 0.9f to 0.95f)
-
-    private fun tone(hz: Double, from: Int, frames: Int, gain: Double) =
-        ShortArray(frames * 2) { (sin((from + it / 2) * 2 * PI * hz / STREAM_RATE) * gain * 32767).toInt().toShort() }
-
-    @Test
-    fun eachGlowFollowsItsBand() {
-        for ((hz, glow) in listOf(40.0 to 0, 10_000.0 to 3)) {
-            val motion = MusicMotion(homes = homes)
-            repeat(30) {
-                motion.hear(tone(hz, it * 1600, 1600, 0.5), 0, 1600)
-                motion.advance(1 / 30f)
-            }
-            // The other end's moves with what leaks into its band, but much less.
-            assertTrue("$hz: ${motion.swellOf(glow)}", motion.swellOf(glow) > 0.35f)
-            assertTrue("$hz: ${motion.swellOf(3 - glow)}", motion.swellOf(3 - glow) < motion.swellOf(glow) * 0.6f)
-        }
-    }
-
-    @Test
-    fun aBeatSwellsMoreThanTheSameSoundHeld() {
-        val motion = MusicMotion(homes = homes)
-        var top = 0f
-        var held = 0f
-        for (i in 0 until 150) {
-            motion.hear(tone(60.0, i * 1600, 1600, 0.5), 0, 1600)
-            motion.advance(1 / 30f)
-            top = maxOf(top, motion.swellOf(0))
-            held = motion.swellOf(0)
-        }
-        assertTrue("$top then $held", top > held * 1.5f)
-    }
-
-    @Test
-    fun silenceSettlesAndStillDrifts() {
-        val motion = MusicMotion(homes = homes)
-        repeat(30) {
-            motion.hear(tone(60.0, it * 1600, 1600, 0.9), 0, 1600)
-            motion.advance(1 / 30f)
-        }
-        repeat(120) {
-            motion.hear(ShortArray(3200), 0, 1600)
-            motion.advance(1 / 30f)
-        }
-        assertTrue((0..3).all { motion.swellOf(it) < 0.01f })
-        val before = motion.glows[0].x
-        repeat(60) { motion.advance(1 / 30f) }
-        assertTrue(abs(motion.glows[0].x - before) > 0.001f)
-    }
-
-    @Test
-    fun soundInBurstsDoesNotFlicker() {
-        // As on the phone: the core's period of sound every 100 ms, drawn at 120 frames a second.
-        val motion = MusicMotion(homes = homes)
-        val burst = STREAM_RATE / 10
-        var at = 0
-        var lowest = 1f
-        var highest = 0f
-        for (i in 0 until 600) {
-            if (i % 12 == 0) {
-                motion.hear(tone(60.0, at, burst, 0.5), 0, burst)
-                at += burst
-            }
-            motion.advance(1 / 120f)
-            if (i >= 480) {
-                lowest = minOf(lowest, motion.glows[0].strength)
-                highest = maxOf(highest, motion.glows[0].strength)
-            }
-        }
-        assertTrue("$lowest to $highest", highest - lowest < 0.02f)
-    }
-
-    @Test
-    fun nothingJumps() {
-        // The loudest there is, beating: no glow goes far, or brightens much, from one frame to the next.
-        val motion = MusicMotion(homes = homes)
-        var last = motion.glows.map { Glow(it.x, it.y, it.size, it.strength) }
-        val random = java.util.Random(1)
-        for (i in 0 until 600) {
-            val loud = i % 15 < 4
-            motion.hear(ShortArray(3200) { if (loud) (random.nextInt(65536) - 32768).toShort() else 0 }, 0, 1600)
-            motion.advance(1 / 30f)
-            if (i > 0) motion.glows.forEachIndexed { g, glow ->
-                assertTrue(abs(glow.x - last[g].x) < 0.06f && abs(glow.y - last[g].y) < 0.06f)
-                assertTrue(abs(glow.strength - last[g].strength) < 0.2f)
-            }
-            last = motion.glows.map { Glow(it.x, it.y, it.size, it.strength) }
-        }
     }
 
     @Test

@@ -1,7 +1,7 @@
 package ng.kithso.android.cast
 
 /**
- * Finds a segment of a still picture worth repeating, of the ones an encoder makes of it: its
+ * Finds a segment of the still picture worth repeating, of the ones an encoder makes of it: its
  * frames can then go out again and again, as they are, with the encoder at rest. The picture is
  * steady, where segments encoded one by one would differ, and so is its size.
  *

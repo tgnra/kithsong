@@ -40,7 +40,7 @@ suspend fun castPicture(context: Context, track: Track?, width: Int, height: Int
     val art = track?.let { loadArtBitmap(context, it.art, (ART * scale).roundToInt()) }
     val found = track?.let { ArtColors.find(context, it.art) }.orEmpty()
     return withContext(Dispatchers.Default) {
-        // Art without a colour of its own still has glows to move: grey ones.
+        // Art without a colour of its own still has glows: grey ones.
         val colors = glowColors(found.ifEmpty { listOf(ArtColor(GREY, 1f)) }, dark = true)
         CastPicture(drawCard(context, track, art, width, height, scale), IntArray(colors.size) { colors[it].toArgb() })
     }

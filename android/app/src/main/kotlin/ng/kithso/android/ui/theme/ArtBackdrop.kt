@@ -37,11 +37,9 @@ import kotlin.math.pow
  * It starts in its colours, so a screen sliding in arrives coloured, and fades as they change
  * after that. Colours that come just after it's shown, while its screen is still mostly off
  * screen, are taken at once too; any later than that, the first fade in quickly from clear.
- *
- * With [music], the glows go where it has them (see [rememberMusicGlows]).
  */
 @Composable
-fun ArtBackdrop(colors: List<ArtColor>, modifier: Modifier = Modifier, music: MusicGlows? = null) {
+fun ArtBackdrop(colors: List<ArtColor>, modifier: Modifier = Modifier) {
     val dark = isSystemInDarkTheme()
     val surface = MaterialTheme.colorScheme.surface
     val shownAt = remember { SystemClock.uptimeMillis() }
@@ -66,19 +64,16 @@ fun ArtBackdrop(colors: List<ArtColor>, modifier: Modifier = Modifier, music: Mu
     }
     Box(
         modifier.drawBehind {
-            music?.frame // read, so it draws again as they move
-            val radius = size.maxDimension * 0.75f
+            val radius = size.maxDimension * BackdropRadius
             glows.forEachIndexed { i, glow ->
                 val color = glow.value
                 if (color.alpha == 0f) return@forEachIndexed
-                val moved = music?.glows?.get(i)
-                val corner = moved?.let { Offset(it.x, it.y) } ?: BackdropCorners[i]
-                val alpha = (color.alpha * BackdropStrength * (moved?.strength ?: 1f)).coerceAtMost(1f)
+                val corner = BackdropCorners[i]
                 drawRect(
                     Brush.radialGradient(
-                        listOf(color.copy(alpha = alpha), color.copy(alpha = 0f)),
+                        listOf(color.copy(alpha = color.alpha * BackdropStrength), color.copy(alpha = 0f)),
                         center = Offset(corner.x * size.width, corner.y * size.height),
-                        radius = radius * (moved?.size ?: 1f),
+                        radius = radius,
                     ),
                 )
             }
@@ -221,6 +216,8 @@ private const val MaxCorners = 2
 private const val MinShare = 0.05f
 // Each glow's, at its centre.
 internal const val BackdropStrength = 0.8f
+// Of the longer side, where a glow has thinned out to nothing.
+internal const val BackdropRadius = 0.75f
 private const val FadeMs = 700
 // Colours that come this soon after the backdrop is shown are taken at once; later ones from
 // clear fade in over ArriveMs.

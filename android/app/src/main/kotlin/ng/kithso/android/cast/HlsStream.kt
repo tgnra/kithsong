@@ -9,7 +9,6 @@ import android.media.MediaFormat
 import android.os.Bundle
 import android.util.Log
 import android.view.Surface
-import ng.kithso.android.ui.theme.BackdropCorners
 import java.io.IOException
 import java.net.InetAddress
 import java.nio.ByteBuffer
@@ -20,14 +19,12 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
 /**
- * The phone's sound as a live video (HLS, H.264 and AAC), for a Cast device with a screen: the art
- * backdrop moving to the music ([MusicMotion]) behind what's playing ([show]). The picture is made
- * from the sound at its own place in the stream, so the two stay together however far behind the
- * phone the device plays.
+ * The phone's sound as a live video (HLS, H.264 and AAC), for a Cast device with a screen over a
+ * still picture of what's playing ([show]). It changes only with the track, so a few frames a
+ * second do, and once the encoder has made a good segment of it, that's repeated ([StillLoop]).
  *
  * The bit rate follows what the network takes ([StreamRate]), without a break in the stream: the
- * picture is made with less, and at the least of it, it's frozen, changing only with the track,
- * as a still picture takes next to nothing ([StillLoop]), and the sound is made with less too.
+ * picture and the sound are both made with less.
  *
  * [source] is as [WavServer]'s, and silence fills in as there; it's only called from one thread,
  * and never once [close] has returned. If it can't go on (no encoder for it, say), it calls
@@ -97,25 +94,22 @@ class HlsStream private constructor(
         // A player starts this far back from the newest segment, so give it that much at once.
         repeat(LEAD_CHUNKS) {
             if (closed) return
-            pipeline.sound(ShortArray(CHUNK_FRAMES * 2), CHUNK_FRAMES, behind = false)
+            pipeline.sound(ShortArray(CHUNK_FRAMES * 2), CHUNK_FRAMES)
         }
         val silence = ShortArray(CHUNK_FRAMES * 2)
-        // Full reads in a row: some are only what played while this started.
-        var full = 0
         while (true) {
             // Under the lock, so close() waits for a read under way, and none starts after it.
             val frames = synchronized(lock) { if (closed) -1 else source(samples, rate) }
             if (frames < 0) return
-            full = if (frames == CHUNK_FRAMES) full + 1 else 0
             if (frames > 0) {
                 val sound = resampler.process(samples, frames, rate[0].takeIf { it > 0 } ?: STREAM_RATE)
                 clock.sound(sound.size / 2, nowMs())
-                pipeline.sound(sound, sound.size / 2, behind = full > BEHIND_READS)
+                pipeline.sound(sound, sound.size / 2)
             } else {
                 var left = clock.silence(nowMs())
                 while (left > 0 && !closed) {
                     val count = minOf(left, CHUNK_FRAMES)
-                    pipeline.sound(silence, count, behind = false)
+                    pipeline.sound(silence, count)
                     left -= count
                 }
             }
@@ -126,7 +120,7 @@ class HlsStream private constructor(
     }
 
     /** Bits a second of H.264 and of AAC. */
-    private class Level(val picture: Int, val sound: Int, val frozen: Boolean = false)
+    private class Level(val picture: Int, val sound: Int)
 
     /** The encoders, and what draws for them. On the stream's thread, all of it. */
     private inner class Pipeline {
@@ -137,16 +131,14 @@ class HlsStream private constructor(
         private var surface: Surface? = null
         private var renderer: CastRenderer? = null
         private var level = LEVELS.first()
-        private val motion = MusicMotion(STREAM_RATE, HOMES)
 
         // Frames of sound given so far, frames of video, and of AAC taken.
         private var heard = 0L
         private var drawn = 0L
-        private var lastDrawn = -1L
         private var aacFrames = 0L
+        private var still = stillAt(level)
         // The rate the video encoder was last asked for.
-        private var asked = 0
-        private val still = StillLoop(SEGMENT_US, LEVELS.last().picture / 8 * SEGMENT_S, FROZEN_FIRST_ASK)
+        private var asked = still.ask
         // Its frames are going out, rather than the encoder's.
         private var looping = false
         // After them, nothing of the encoder's goes out before a key frame at this time or later; -1 for anything.
@@ -213,7 +205,7 @@ class HlsStream private constructor(
                     val constant = can.encoderCapabilities?.isBitrateModeSupported(EncoderCapabilities.BITRATE_MODE_CBR) == true
                     val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, WIDTH, HEIGHT).apply {
                         setInteger(MediaFormat.KEY_COLOR_FORMAT, CodecCapabilities.COLOR_FormatSurface)
-                        setInteger(MediaFormat.KEY_BIT_RATE, level.picture)
+                        setInteger(MediaFormat.KEY_BIT_RATE, asked)
                         setInteger(MediaFormat.KEY_FRAME_RATE, FPS)
                         setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, SEGMENT_S)
                         // Constant where it can be, as the rate is for what the network takes.
@@ -250,59 +242,48 @@ class HlsStream private constructor(
             throw failure ?: IOException("No video")
         }
 
-        /**
-         * [count] frames of stereo [samples], and the frames of video that go with them.
-         * [behind]: the sound is getting ahead of the encoder, so every other frame of video is
-         * left out, to catch up.
-         */
-        fun sound(samples: ShortArray, count: Int, behind: Boolean) {
+        /** [count] frames of stereo [samples], and the frames of video that go with them. */
+        fun sound(samples: ShortArray, count: Int) {
             var at = 0
             while (at < count && !closed) {
-                // Up to the next frame of video, so it's drawn from the sound before it.
+                // Up to the next frame of video.
                 val until = (drawn + 1) * STREAM_RATE / FPS
                 val part = minOf(count - at, (until - heard).toInt())
                 encode(samples, at, part)
-                motion.hear(samples, at, part)
                 heard += part
                 at += part
-                if (heard == until) frame(behind)
+                if (heard == until) frame()
             }
         }
 
-        private fun frame(behind: Boolean) {
+        private fun frame() {
             val number = drawn++
             val us = number * 1_000_000 / FPS
             val segmentStart = number % (SEGMENT_S * FPS) == 0L
             changeLevel()
             val renderer = renderer ?: return
-            val shown = if (renderer.fading) null else next.getAndSet(null)
-            if (shown != null) renderer.show(shown, still = level.frozen)
-            if (level.frozen) {
-                if (shown != null) still.reset()
-                val loop = still.frames
-                if (loop != null && (looping || segmentStart)) {
-                    looping = true
-                    loop.firstOrNull { it.us == us % SEGMENT_US }?.let { segmenter.video(it.data, us, it.key) }
-                    return
-                }
-                if (segmentStart && still.ask != asked) askRate(still.ask)
-            } else {
-                motion.advance(1f / FPS)
+            next.getAndSet(null)?.let {
+                renderer.show(it)
+                still.reset()
             }
+            val loop = still.frames
+            if (loop != null && (looping || segmentStart)) {
+                looping = true
+                loop.firstOrNull { it.us == us % SEGMENT_US }?.let { segmenter.video(it.data, us, it.key) }
+                return
+            }
+            if (segmentStart && still.ask != asked) askRate(still.ask)
             // The encoder's own frames go on from its last, so after others it's from a key frame.
             val resuming = looping
             if (resuming) {
                 looping = false
                 keyFromUs = us
             }
-            val needed = segmentStart || resuming || shown != null
-            if (!needed && (level.frozen && number % FROZEN_EVERY != 0L || behind && number % 2 == 1L)) return
             // Each segment starts on a key frame, so ask, in case its interval is inexact.
             if ((segmentStart || resuming) && number > 0) {
                 video?.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) })
             }
-            renderer.draw(motion.glows, (number - lastDrawn) / FPS.toFloat(), us)
-            lastDrawn = number
+            renderer.draw(us)
             drain()
         }
 
@@ -316,10 +297,9 @@ class HlsStream private constructor(
             if (wanted === level) return
             val before = level
             level = wanted
-            Log.i(TAG, "The cast goes to ${if (wanted.frozen) "a frozen picture" else "${wanted.picture / 1000} kbps"}")
-            still.reset()
-            if (wanted.frozen) renderer?.finishFade()
-            askRate(if (wanted.frozen) still.ask else wanted.picture)
+            Log.i(TAG, "The cast goes to ${(wanted.picture + wanted.sound) / 1000} kbps")
+            still = stillAt(wanted)
+            askRate(still.ask)
             if (wanted.sound != before.sound) restartAudio()
         }
 
@@ -355,7 +335,7 @@ class HlsStream private constructor(
                     // What it still had from before others' frames is too late.
                     if (!looping && keyFromUs < 0) {
                         val frame = if (key) parameters + data else data
-                        if (level.frozen) still.add(frame, us, key)
+                        still.add(frame, us, key)
                         segmenter.video(frame, us, key)
                     }
                 }
@@ -416,8 +396,9 @@ class HlsStream private constructor(
 
     companion object {
         private const val TAG = "kithsong"
-        // The glows move slowly, and a beat's swell takes a few frames even at this.
-        private const val FPS = 15
+        // The picture is still between tracks, so this is only how soon a new one shows. Even
+        // unchanged, each frame takes a packet.
+        private const val FPS = 5
         private const val SEGMENT_S = 2
         private const val SEGMENT_US = SEGMENT_S * 1_000_000L
         /** The picture's size, which a [CastPicture] is best made at. */
@@ -425,20 +406,14 @@ class HlsStream private constructor(
         const val HEIGHT = 720
         // What StreamRate picks from.
         private val LEVELS = listOf(
-            Level(600_000, 256_000),
-            Level(300_000, 256_000),
-            Level(140_000, 128_000, frozen = true),
+            Level(400_000, 256_000),
+            Level(140_000, 128_000),
         )
-        private const val FROZEN_FIRST_ASK = 300_000
-        // Frames from one drawn to the next while it's frozen. Even unchanged, each takes a packet.
-        private const val FROZEN_EVERY = 3L
         private const val AAC_CODEC = "mp4a.40.2"
         private const val AAC_FRAMES = 1024
         private const val CHUNK_FRAMES = 4096
         // A little over three segments of silence.
         private const val LEAD_CHUNKS = (3 * SEGMENT_S * STREAM_RATE + STREAM_RATE / 2) / CHUNK_FRAMES
-        // Three and a half seconds' worth, of the tap's five.
-        private const val BEHIND_READS = 40
         private const val TICK_MS = 20L
         private const val QUIET_MS = 200L
         private const val FIRST_PICTURE_MS = 1000L
@@ -446,8 +421,6 @@ class HlsStream private constructor(
         private const val CODEC_WAIT_US = 10_000L
         // MediaFormat's is only there from Android 10; before it, it's ignored.
         private const val KEY_MAX_B_FRAMES = "max-bframes"
-        // Where ArtBackdrop has its glows.
-        private val HOMES = BackdropCorners.map { it.x to it.y }
 
         /**
          * A stream on the phone's address towards [device] (see [LocalServer.localAddress]); null
@@ -468,6 +441,8 @@ class HlsStream private constructor(
                 null
             }
         }
+
+        private fun stillAt(level: Level) = StillLoop(SEGMENT_US, level.picture / 8 * SEGMENT_S, level.picture)
 
         private fun nowMs() = System.nanoTime() / 1_000_000
 
