@@ -439,7 +439,11 @@ static void test_rename_stuck(void) {
   mc_library_move_result result;
   CHECK(mc_library_move(src, dst, NULL, NULL, NULL, &result) == MC_ERR_IO);
   CHECK(!result.renamed);
-  CHECK(result.failed_path && !strncmp(result.failed_path, dst, strlen(dst)) && mc_file_exists(result.failed_path));
+  /* In full, as the result may have Windows' separators where dst has '/'. */
+  char *in = mc_full_path(dst), *failed = result.failed_path ? mc_full_path(result.failed_path) : NULL;
+  CHECK(in && failed && !strncmp(failed, in, strlen(in)) && mc_file_exists(failed));
+  free(in);
+  free(failed);
   mc_library_move_result_free(&result);
   CHECK(exists("src/library.db"));
   int moved = 0;

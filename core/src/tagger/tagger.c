@@ -422,8 +422,22 @@ static int scan_file(void *user, const char *path) {
   return 0;
 }
 
+/* strcmp() of two paths, but on Windows '/' is '\\': what's given may have either, and a scan
+ * adds the latter. */
+static int path_cmp(const char *a, const char *b) {
+#ifdef _WIN32
+  for (;; a++, b++) {
+    unsigned char x = *a == '/' ? '\\' : (unsigned char)*a, y = *b == '/' ? '\\' : (unsigned char)*b;
+    if (x != y) return x < y ? -1 : 1;
+    if (!x) return 0;
+  }
+#else
+  return strcmp(a, b);
+#endif
+}
+
 static int compare_paths(const void *a, const void *b) {
-  return strcmp(((const file_entry *)a)->path, ((const file_entry *)b)->path);
+  return path_cmp(((const file_entry *)a)->path, ((const file_entry *)b)->path);
 }
 
 /* --- Grouping --- */
@@ -4174,8 +4188,8 @@ static int note_zip(mc_import *imp, const char *path) {
   return 0;
 }
 
-static int compare_strings(const void *a, const void *b) {
-  return strcmp(*(char *const *)a, *(char *const *)b);
+static int compare_path_strings(const void *a, const void *b) {
+  return path_cmp(*(char *const *)a, *(char *const *)b);
 }
 
 static const char *zip_file_name(const char *path) {
@@ -4322,7 +4336,7 @@ static void scan_path(mc_import *imp, const char *path) {
   free(imp->other_files);
   imp->other_files = NULL;
   if (imp->found_zip_count > 1)
-    qsort(imp->found_zips, (size_t)imp->found_zip_count, sizeof *imp->found_zips, compare_strings);
+    qsort(imp->found_zips, (size_t)imp->found_zip_count, sizeof *imp->found_zips, compare_path_strings);
   imp->in_zip = 1;
   for (int i = 0; i < imp->found_zip_count; i++) {
     char *dir = cancelled(imp) ? NULL : stage_zip(imp, imp->found_zips[i]);
@@ -4402,7 +4416,7 @@ static const char **waiting_paths(const mc_import *imp, int *n) {
     for (int k = 0; k < it->removed_count && *n < imp->file_count; k++)
       paths[(*n)++] = imp->files[it->removed[k].file].path;
   }
-  if (*n > 1) qsort(paths, (size_t)*n, sizeof *paths, compare_strings);
+  if (*n > 1) qsort(paths, (size_t)*n, sizeof *paths, compare_path_strings);
   return paths;
 }
 
@@ -4427,7 +4441,7 @@ static void add_paths(mc_import *imp, mc_library *lib, request *r) {
   const char **have = waiting_paths(imp, &waiting);
   for (int i = 0; i < sub.file_count; i++) {
     const char *path = sub.files[i].path;
-    if (waiting && bsearch(&path, have, (size_t)waiting, sizeof *have, compare_strings)) file_entry_clear(&sub.files[i]);
+    if (waiting && bsearch(&path, have, (size_t)waiting, sizeof *have, compare_path_strings)) file_entry_clear(&sub.files[i]);
     else sub.files[n++] = sub.files[i];
   }
   free(have);
