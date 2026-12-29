@@ -21,4 +21,9 @@ void dlg_template_header(dlg_template *t, int num_items, int w, int h, const wch
 void dlg_template_item(dlg_template *t, WORD atom, const wchar_t *cls, const wchar_t *text, DWORD style, int x,
                        int y, int w, int h, int id);
 
+/* From WM_INITDIALOG: Windows leaves dlg and its controls as they are when the DPI changes, for a
+ * dialog that lays itself out again on WM_DPICHANGED. Looked up at run time, as Wine lacks the
+ * function and stops a program that calls it. */
+void dlg_scales_itself(HWND dlg);
+
 #endif

@@ -35,6 +35,9 @@ extern theme_colors theme;
 
 typedef enum { STATE_NORMAL, STATE_HOT, STATE_PRESSED, STATE_SELECTED } control_state;
 
+/* Whether this is Wine, for testing on Linux: it accepts DWM's calls but composes nothing, so
+ * there's no Mica and no caption buttons over the client area. */
+BOOL theme_on_wine(void);
 /* Reads the Windows settings. Call at startup and whenever theme_is_change says so. */
 void theme_update(void);
 /* TRUE for a message that means the theme may have changed. */

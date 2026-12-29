@@ -467,7 +467,7 @@ static void apply_theme(void) {
 
 static void on_init(HWND dlg) {
   g.dlg = dlg;
-  SetDialogDpiChangeBehavior(dlg, DDC_DISABLE_ALL, DDC_DISABLE_ALL); /* WM_DPICHANGED does it */
+  dlg_scales_itself(dlg); /* WM_DPICHANGED does it */
   g.dpi = GetDpiForWindow(dlg);
   g.close = GetDlgItem(dlg, IDCANCEL);
   SetWindowSubclass(g.close, close_proc, 0, 0);

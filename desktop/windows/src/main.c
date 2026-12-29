@@ -222,7 +222,7 @@ static int frame_thickness(void) {
  * by its border, and its client area starts there too (WM_NCCALCSIZE), so the toolbar
  * starts that far down to be on the screen. */
 static int bar_top(void) {
-  return IsZoomed(g_app.wnd) ? frame_thickness() : 0;
+  return IsZoomed(g_app.wnd) && !theme_on_wine() ? frame_thickness() : 0;
 }
 
 static int bar_bottom(void) {
@@ -231,6 +231,7 @@ static int bar_bottom(void) {
 
 /* From the client area's right edge to the left of the minimise, maximise and close buttons. */
 static int caption_buttons_width(void) {
+  if (theme_on_wine()) return 0; /* they're in the title bar, which stays */
   RECT b, wr, client;
   POINT origin = {0, 0};
   if (FAILED(DwmGetWindowAttribute(g_app.wnd, DWMWA_CAPTION_BUTTON_BOUNDS, &b, sizeof b)) || IsRectEmpty(&b))
@@ -1818,7 +1819,7 @@ static LRESULT CALLBACK wnd_proc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
       SetTimer(wnd, TIMER_POLL_DEVICES, POLL_DEVICES_MS, NULL);
       return 0;
     case WM_NCCALCSIZE:
-      if (wp) {
+      if (wp && !theme_on_wine()) { /* there the desktop's title bar would cover the toolbar */
         /* Keep the standard side and bottom borders, but no title bar: the client area goes
          * up to the top. Maximised too, though the window hangs off the screen by its border
          * then: insetting the client area by that much leaves DWM drawing the caption
@@ -1836,7 +1837,7 @@ static LRESULT CALLBACK wnd_proc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
       if (hit != HTCLIENT) return hit;
       POINT pt = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
       ScreenToClient(wnd, &pt);
-      if (!IsZoomed(wnd) && pt.y < frame_thickness()) return HTTOP; /* the top border is in the client area */
+      if (!IsZoomed(wnd) && !theme_on_wine() && pt.y < frame_thickness()) return HTTOP; /* the top border is in the client area */
       return pt.y < bar_bottom() ? HTCAPTION : HTCLIENT;           /* toolbar buttons are child windows */
     }
     /* The strip lets right-clicks on the cover and title through, so they reach us as title

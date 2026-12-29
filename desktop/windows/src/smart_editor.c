@@ -16,6 +16,7 @@
 #include <yyjson.h>
 
 #include "canvas.h"
+#include "dlg_template.h"
 #include "prompt_dialog.h"
 #include "resource.h"
 #include "theme.h"
@@ -2938,7 +2939,7 @@ static INT_PTR CALLBACK editor_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_INITDIALOG: {
       const editor_args *a = (const editor_args *)lp;
       ed.dlg = dlg;
-      SetDialogDpiChangeBehavior(dlg, DDC_DISABLE_ALL, DDC_DISABLE_ALL); /* on_dpi_changed() does it */
+      dlg_scales_itself(dlg); /* on_dpi_changed() does it */
       SetWindowTextW(dlg, a->caption);
       SetDlgItemTextW(dlg, IDOK, mc_wstr_mnemonic(ed.creating ? MC_STR_CREATE : MC_STR_SAVE));
       SetDlgItemTextW(dlg, IDCANCEL, mc_wstr_mnemonic(MC_STR_CANCEL));

@@ -119,7 +119,14 @@ BOOL theme_is_change(UINT msg, WPARAM wp, LPARAM lp) {
   return FALSE;
 }
 
+BOOL theme_on_wine(void) {
+  static int wine = -1;
+  if (wine < 0) wine = GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "wine_get_version") != NULL;
+  return wine;
+}
+
 BOOL theme_apply_backdrop(HWND wnd) {
+  if (theme_on_wine()) return FALSE;
   int type = theme.high_contrast ? BACKDROP_NONE : BACKDROP_MICA;
   return SUCCEEDED(DwmSetWindowAttribute(wnd, DWMWA_BACKDROP, &type, sizeof type)) && type == BACKDROP_MICA;
 }

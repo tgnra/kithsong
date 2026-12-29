@@ -58,3 +58,10 @@ void dlg_template_item(dlg_template *t, WORD atom, const wchar_t *cls, const wch
   put_string(t, text);
   put_word(t, 0); /* no creation data */
 }
+
+void dlg_scales_itself(HWND dlg) {
+  typedef BOOL(WINAPI * behavior_fn)(HWND, DIALOG_DPI_CHANGE_BEHAVIORS, DIALOG_DPI_CHANGE_BEHAVIORS);
+  behavior_fn set =
+    (behavior_fn)(void (*)(void))GetProcAddress(GetModuleHandleW(L"user32.dll"), "SetDialogDpiChangeBehavior");
+  if (set) set(dlg, DDC_DISABLE_ALL, DDC_DISABLE_ALL);
+}
