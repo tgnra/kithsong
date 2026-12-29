@@ -22,8 +22,7 @@ GtkWidget *now_playing_new(void (*seek)(void *user, int ms), void (*shuffle)(voi
  * open, or an import session has the library). */
 void now_playing_set_track_menu(const track_list_callbacks *cb, mc_library *(*library)(void *user));
 
-/* An ArtBackdrop (art_backdrop.h) to keep in the colours of the cover shown, with the CSS class
- * "tinted" while there is one. */
+/* An ArtBackdrop (art_backdrop.h) to keep in the colours of the cover shown. */
 void now_playing_set_backdrop(GtkWidget *backdrop);
 
 /* Shows shuffle on or off, without calling shuffle. */

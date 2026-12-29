@@ -335,10 +335,7 @@ static void cover_loaded(GdkTexture *texture, gpointer user) {
 }
 
 static void show_backdrop(void) {
-  if (!s.backdrop) return;
-  art_backdrop_set_file(ART_BACKDROP(s.backdrop), s.cover);
-  if (s.cover) gtk_widget_add_css_class(s.backdrop, "tinted");
-  else gtk_widget_remove_css_class(s.backdrop, "tinted");
+  if (s.backdrop) art_backdrop_set_file(ART_BACKDROP(s.backdrop), s.cover);
 }
 
 void now_playing_set_backdrop(GtkWidget *backdrop) {

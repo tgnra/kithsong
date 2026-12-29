@@ -94,13 +94,14 @@ static const char css[] =
   ".home-tile { padding: 8px; border-radius: 12px; font-weight: normal; }"
   ".album-cover.home-round { border-radius: 50%; }"
   /* The backdrop in the playing cover's colours (now_playing_set_backdrop()), behind the top bar
-   * and the sidebar. It has the sidebar's colour, and they're clear over it; the top bar only
-   * while there's a cover, as in light mode its own colour is another. The pages stay opaque. */
+   * and the sidebar: it has the sidebar's colour, and they're clear over it with no line between
+   * them, so they look like one. The pages are opaque, with a line along the edges they share with it and
+   * the corner between those rounded. */
   ".frame-backdrop { background-color: @sidebar_bg_color; }"
-  ".frame-split > .sidebar-pane { background: none; }"
-  ".frame-pages { background-color: @window_bg_color; }"
-  ".frame-backdrop > toolbarview > .top-bar { transition: background-color 250ms; }"
-  ".frame-backdrop.tinted > toolbarview > .top-bar { background-color: transparent; }";
+  ".frame-split > .sidebar-pane { background: none; border: none; box-shadow: none; }"
+  ".frame-pages { background-color: @window_bg_color; border: 0 solid @headerbar_shade_color; border-top-width: 1px; }"
+  ".frame-pages:dir(ltr) { border-left-width: 1px; border-top-left-radius: 12px; }"
+  ".frame-pages:dir(rtl) { border-right-width: 1px; border-top-right-radius: 12px; }";
 
 static GtkWidget *play_button;
 static guint save_volume_source; /* a timeout, so a held key saves the volume once */
@@ -2299,10 +2300,11 @@ static void on_activate(GtkApplication *gapp, gpointer user) {
   adw_overlay_split_view_set_content(ADW_OVERLAY_SPLIT_VIEW(nav_split), content);
   gtk_widget_add_css_class(nav_split, "frame-split");
   gtk_widget_add_css_class(content, "frame-pages");
+  gtk_widget_set_overflow(content, GTK_OVERFLOW_HIDDEN); /* to the rounded corner */
 
   GtkWidget *toolbar = adw_toolbar_view_new();
   adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(toolbar), header);
-  adw_toolbar_view_set_top_bar_style(ADW_TOOLBAR_VIEW(toolbar), ADW_TOOLBAR_RAISED_BORDER);
+  adw_toolbar_view_set_top_bar_style(ADW_TOOLBAR_VIEW(toolbar), ADW_TOOLBAR_FLAT); /* .frame-pages has the line */
   adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(toolbar), nav_split);
   import_view_add_drop_target(a->import, toolbar); /* folders and zips dropped anywhere are imported */
 
