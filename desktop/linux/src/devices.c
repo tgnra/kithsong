@@ -4,6 +4,7 @@
 
 #include "add_device.h"
 #include "issue_dialog.h"
+#include "kithcore/perf.h"
 #include "tidy_prompt.h"
 #include "pair_dialog.h"
 #include "playback.h"
@@ -13,6 +14,7 @@
 
 enum {
   REFRESH_DEVICES_MS = 200, /* after sync events, once for a burst */
+  START_WAIT_MS = 2000,     /* devices_start_later(), if the window never paints */
   NETWORK_CHANGED_MS = 1000, /* after the network changes, once for a burst */
   REFRESH_LIBRARY_MS = 500, /* after library rows or files arrive, once for a burst */
   POLL_DEVICES_S = 10,      /* renames elsewhere fire no event */
@@ -21,6 +23,7 @@ enum {
 static struct {
   app *a;
   guint refresh_source, library_source, poll_source, network_source;
+  guint start_source; /* devices_start_later()'s, until sync starts or stops */
   gulong network_handler; /* on g_network_monitor_get_default(), while sync runs */
   devices_state state; /* as of the last refresh */
 } d;
@@ -396,7 +399,26 @@ static void on_network_changed(GNetworkMonitor *monitor, gboolean available, gpo
   d.network_source = g_timeout_add(NETWORK_CHANGED_MS, on_network_timeout, NULL);
 }
 
+static gboolean on_start_due(gpointer data) {
+  d.start_source = 0;
+  devices_start(data);
+  return G_SOURCE_REMOVE;
+}
+
+void devices_start_later(app *a) {
+  g_clear_handle_id(&d.start_source, g_source_remove);
+  /* Low priority, so a slow first paint still goes first. */
+  d.start_source = g_timeout_add_full(G_PRIORITY_LOW, START_WAIT_MS, on_start_due, a, NULL);
+}
+
+void devices_start_waiting(app *a) {
+  if (!d.start_source) return;
+  g_source_remove(d.start_source);
+  d.start_source = g_idle_add(on_start_due, a);
+}
+
 void devices_start(app *a) {
+  g_clear_handle_id(&d.start_source, g_source_remove);
   char *name = saved_name();
   sync_bridge_start(a->lib, a->settings_dir, name, on_sync_event, a);
   g_free(name);
@@ -408,10 +430,12 @@ void devices_start(app *a) {
   tidy_prompt_start(a);
   refresh_devices();
   app_update_waiting(a); /* the old sync's banner goes; the new one's comes with its event */
+  mc_perf_mark("sync_started");
 }
 
 void devices_stop(app *a) {
   (void)a;
+  g_clear_handle_id(&d.start_source, g_source_remove);
   pair_dialog_close_all();
   sync_view_open(NULL, NULL);
   issue_dialog_stop();

@@ -32,6 +32,12 @@ typedef void (*cover_done)(GdkTexture *texture, gpointer user);
 void cover_load(const char *dir, int size, GCancellable *cancellable, cover_done done, gpointer user);
 void cover_load_file(const char *path, int size, GCancellable *cancellable, cover_done done, gpointer user);
 
+/* Until this is called covers are decoded one at a time, as decoding many at once slows down
+ * the UI thread while it builds the window. main.c calls it once the window has painted. */
+void cover_full_speed(void);
+/* Whether any cover asked for is still to come. */
+gboolean cover_loading(void);
+
 /* The cached cover if there is one, otherwise starts cover_load() and returns NULL. For
  * one-off images (the track list header, the now-playing strip). */
 GdkTexture *cover_get(const char *dir, int size, GCancellable *cancellable, cover_done done,

@@ -19,6 +19,11 @@
 void devices_init(app *a);
 /* Starts sync for a->lib (stopping any running first) and refreshes the devices. */
 void devices_start(app *a);
+/* As the app opens: starts sync when devices_start_waiting() says the window has painted, or in
+ * two seconds if it hasn't (behind a locked screen, say). devices_start() or devices_stop()
+ * before then takes its place. */
+void devices_start_later(app *a);
+void devices_start_waiting(app *a);
 /* Stops sync: call before a->lib closes. Closes the pairing dialogs and lets the Sync page go
  * of sync first. */
 void devices_stop(app *a);

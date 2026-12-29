@@ -7,6 +7,8 @@
 
 /* Decoded covers kept for scrolling back: about three screens of a big window at 2x. */
 enum { CACHE_BYTES = 96 * 1024 * 1024 };
+/* Covers decoded at once after cover_full_speed(); before it, one. */
+enum { DECODE_THREADS = 10 };
 
 typedef struct entry {
   char *key; /* "<size>:<path>" */
@@ -29,6 +31,9 @@ static struct {
   GHashTable *cache; /* key -> entry */
   GQueue lru;
   size_t bytes;
+  GThreadPool *pool; /* runs decode_task() on GTasks, in the order they're asked for */
+  gboolean full_speed;
+  guint loading; /* decodes asked for and not back yet */
 } s;
 
 /* Covers found before, by folder. The album grid asks for every album's on every reload
@@ -185,21 +190,34 @@ static void job_free(gpointer data) {
   g_free(j);
 }
 
-static void decode_thread(GTask *task, gpointer source, gpointer data, GCancellable *cancellable) {
-  (void)source;
-  job *j = data;
-  if (g_cancellable_is_cancelled(cancellable)) {
+/* Takes the pool's reference to the task. */
+static void decode_task(gpointer data, gpointer user) {
+  (void)user;
+  GTask *task = data;
+  job *j = g_task_get_task_data(task);
+  if (g_cancellable_is_cancelled(g_task_get_cancellable(task))) {
     g_task_return_pointer(task, NULL, NULL); /* never started: nothing to cache */
-    return;
+  } else {
+    GdkTexture *texture = decode(j->path, j->size);
+    g_task_return_pointer(task, texture ? texture : (gpointer)g_object_new(G_TYPE_OBJECT, NULL), g_object_unref);
   }
-  GdkTexture *texture = decode(j->path, j->size);
-  g_task_return_pointer(task, texture ? texture : (gpointer)g_object_new(G_TYPE_OBJECT, NULL), g_object_unref);
+  g_object_unref(task);
+}
+
+gboolean cover_loading(void) {
+  return s.loading > 0;
+}
+
+void cover_full_speed(void) {
+  s.full_speed = TRUE;
+  if (s.pool) g_thread_pool_set_max_threads(s.pool, DECODE_THREADS, NULL);
 }
 
 /* On the UI thread. A plain GObject stands for "decoded, but failed". */
 static void decode_done(GObject *source, GAsyncResult *result, gpointer user) {
   (void)source;
   (void)user;
+  s.loading--;
   GTask *task = G_TASK(result);
   job *j = g_task_get_task_data(task);
   GObject *obj = g_task_propagate_pointer(task, NULL);
@@ -232,8 +250,9 @@ void cover_load_file(const char *path, int size, GCancellable *cancellable, cove
   GTask *task = g_task_new(NULL, cancellable, decode_done, NULL);
   g_task_set_check_cancellable(task, FALSE); /* a finished decode is cached even if unwanted */
   g_task_set_task_data(task, j, job_free);
-  g_task_run_in_thread(task, decode_thread);
-  g_object_unref(task);
+  if (!s.pool) s.pool = g_thread_pool_new(decode_task, NULL, s.full_speed ? DECODE_THREADS : 1, FALSE, NULL);
+  s.loading++;
+  g_thread_pool_push(s.pool, task, NULL);
 }
 
 GdkTexture *cover_get(const char *dir, int size, GCancellable *cancellable, cover_done done,

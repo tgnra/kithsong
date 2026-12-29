@@ -2149,16 +2149,23 @@ static gboolean take_options(int *argc, char **argv, app *a, gboolean *demo) {
   return TRUE;
 }
 
-static void load_artists(gpointer user) {
+/* Once the covers are in: this holds up the UI thread, and they'd wait for it. */
+static gboolean load_artists(gpointer user) {
   (void)user;
+  if (cover_loading()) return G_SOURCE_CONTINUE;
   artist_view_load();
+  return G_SOURCE_REMOVE;
 }
 
-/* The window's first frame is painted: now what it didn't need. In an idle, so the frame gets
- * to the screen first. */
+enum { LOAD_ARTISTS_MS = 50 }; /* between looks at whether the covers are in */
+
+/* The window's first frame is painted: now what it didn't need. None of it in this call, so the
+ * frame gets to the screen first. */
 static void on_first_paint(GdkFrameClock *clock, gpointer user) {
   g_signal_handlers_disconnect_by_func(clock, on_first_paint, user);
-  g_idle_add_once(load_artists, NULL);
+  cover_full_speed();
+  devices_start_waiting(user);
+  g_timeout_add(LOAD_ARTISTS_MS, load_artists, NULL);
 }
 
 static void on_activate(GtkApplication *gapp, gpointer user) {
@@ -2327,8 +2334,7 @@ static void on_activate(GtkApplication *gapp, gpointer user) {
   perf_ui_watch(track_list_scrolled(), "tracks");
   app_reload_library(a);
   perf_ui_content_ready();
-  if (!a->first_run) devices_start(a); /* else once there's a library, on_first_run_done() */
-  mc_perf_mark("sync_started");
+  if (!a->first_run) devices_start_later(a); /* else once there's a library, on_first_run_done() */
   library_opened(a);
   g_signal_connect(win, "notify::is-active", G_CALLBACK(on_active_changed), a);
   g_signal_connect(win, "destroy", G_CALLBACK(on_window_destroy), a);
