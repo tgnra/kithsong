@@ -285,13 +285,15 @@ internal class StagedFiles(
             Document.COLUMN_SIZE,
         )
 
-        // The core's audio extensions (tagger.c's audio_format).
-        val AUDIO = setOf("flac", "mp3", "opus", "wav", "aif", "aiff")
+        // The core's audio extensions (util/audio_format.c).
+        val AUDIO = setOf(
+            "flac", "mp3", "opus", "wav", "aif", "aiff", "m4a", "m4b", "aac", "ogg", "oga", "wma", "ape", "wv", "mpc", "tta", "dsf", "dff",
+        )
         // Covers the core picks up (coverart.c), and other pictures of the album.
         val PICTURES = setOf("jpg", "jpeg", "png")
         val ZIP_TYPES = setOf("application/zip", "application/x-zip-compressed", "application/x-zip")
-        // Music the core can't play (tagger.c's unplayable_format).
-        val UNPLAYABLE = setOf("m4a", "m4b", "aac", "alac", "ogg", "oga", "wma", "ape", "wv", "mpc", "tta", "tak", "dsf", "dff", "mka")
+        // Music the core can't play (mc_audio_format_unplayable()).
+        val UNPLAYABLE = setOf("alac", "tak", "mka")
         // "Title CD1", "Title (Disc 1 of 2)": the title, and the disc.
         val TITLE_DISC = Regex("(?i)(.*[^ _.(\\[-])[ _.(\\[-]+(?:cd|disc|disk)[ _.-]*(\\d+)(?: *(?:of|/) *\\d+)?[)\\]]?")
         val DISC = Regex("(?i)(cd|disc|disk)[ _.-]*\\d+")

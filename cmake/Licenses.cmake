@@ -1,16 +1,17 @@
 # The license texts LICENSES.md asks every distributed package to carry: LICENSES.md itself
-# plus each fetched dependency's own license file, renamed <dependency>-<file>.txt.
+# and Kithsong's own LICENSE, plus each fetched dependency's own license file, renamed <dependency>-<file>.txt.
 # SQLite (public domain) and the CA bundle (MPL-2.0, named in LICENSES.md) ship none.
 include_guard(GLOBAL)
 include(FetchContent)
 set(_kithsong_licenses_md "${CMAKE_CURRENT_LIST_DIR}/../LICENSES.md")
+set(_kithsong_license "${CMAKE_CURRENT_LIST_DIR}/../LICENSE")  # Kithsong's own
 
 # <dependency>:<file>:<name>:<licence>, the last two as the Android app's licence list shows
 # them (LICENSES.md's names).
 set(_kithsong_license_files
     "yyjson:LICENSE:yyjson:MIT"
     "miniaudio:LICENSE:miniaudio:Public domain / MIT-0"
-    "dr_libs:LICENSE:dr_libs:Public domain / MIT-0"
+    "ffmpeg:COPYING.LGPLv2.1:FFmpeg:LGPL-2.1"
     "stb:LICENSE:stb:Public domain / MIT"
     "miniz:LICENSE:miniz:MIT"
     "mdns:LICENSE:mdns:Public domain (Unlicense)"
@@ -18,10 +19,8 @@ set(_kithsong_license_files
     "utfcpp:LICENSE:utfcpp:BSL-1.0"
     "curl:COPYING:curl:curl"
     "mbedtls:LICENSE:Mbed TLS:Apache-2.0"
-    "ogg:COPYING:libogg:BSD-3-Clause"
     "opus:COPYING:libopus:BSD-3-Clause"
-    "opusenc:COPYING:libopusenc:BSD-3-Clause"
-    "opusfile:COPYING:opusfile:BSD-3-Clause")
+    "opusenc:COPYING:libopusenc:BSD-3-Clause")
 
 # Calls <callback>(source renamed name licence) for each license file, after checking it exists.
 macro(_kithsong_each_license callback)
@@ -41,7 +40,7 @@ endmacro()
 
 # Installs them into <destination> (the desktop packages).
 function(kithsong_install_licenses destination)
-  install(FILES "${_kithsong_licenses_md}" DESTINATION "${destination}" COMPONENT kithsong)
+  install(FILES "${_kithsong_licenses_md}" "${_kithsong_license}" DESTINATION "${destination}" COMPONENT kithsong)
   function(_kithsong_install_license src renamed name license)
     install(FILES "${src}" DESTINATION "${destination}" RENAME "${renamed}" COMPONENT kithsong)
   endfunction()
@@ -53,7 +52,8 @@ endfunction()
 function(kithsong_copy_licenses directory)
   file(MAKE_DIRECTORY "${directory}")
   file(COPY_FILE "${_kithsong_licenses_md}" "${directory}/LICENSES.md" ONLY_IF_DIFFERENT)
-  set_property(GLOBAL PROPERTY _kithsong_license_index "")
+  file(COPY_FILE "${_kithsong_license}" "${directory}/LICENSE" ONLY_IF_DIFFERENT)
+  set_property(GLOBAL PROPERTY _kithsong_license_index "Kithsong\tLICENSE\tMIT\n")
   function(_kithsong_copy_license src renamed name license)
     file(COPY_FILE "${src}" "${directory}/${renamed}" ONLY_IF_DIFFERENT)
     set_property(GLOBAL APPEND_STRING PROPERTY _kithsong_license_index "${name}\t${renamed}\t${license}\n")

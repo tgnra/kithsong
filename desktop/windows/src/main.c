@@ -2757,13 +2757,15 @@ static BOOL go_back(void) {
 
 
 /* F1, or About in the sidebar: the app's name, version and build, what it is, the library's
- * database version, where other devices reach this PC, and its website. */
+ * database version, where other devices reach this PC, the notice FFmpeg's licence asks for
+ * (LICENSES.md), and its website. */
 static void show_about(void) {
-  wchar_t title[64], version[160], details[256 + MAX_ADDRESSES * 64], content[512 + MAX_ADDRESSES * 64];
+  wchar_t title[64], version[160], details[256 + MAX_ADDRESSES * 64], content[1024 + MAX_ADDRESSES * 64];
   mc_wformat(title, 64, mc_str(MC_STR_ABOUT_TITLE), MC_S(mc_str(MC_STR_APP_NAME)));
   mc_wformat(version, 160, mc_str(MC_STR_WINDOWS_ABOUT_VERSION), MC_S(mc_version()), MC_D(KITHSONG_BUILD_NUMBER));
   about_details(details, sizeof details / sizeof details[0]);
-  swprintf(content, sizeof content / sizeof content[0], L"%ls\n\n%ls", mc_wstr(MC_STR_APP_SUMMARY), details);
+  swprintf(content, sizeof content / sizeof content[0], L"%ls\n\n%ls\n\n%ls\n%ls", mc_wstr(MC_STR_APP_SUMMARY), details,
+           mc_wstr(MC_STR_ABOUT_FFMPEG), mc_wstr(MC_STR_FFMPEG_SOURCE_URL));
   prompt_dialog about = {.caption = title, .heading = version, .text = content, .link = WEBSITE,
                          .ok = mc_wstr_mnemonic(MC_STR_OK)};
   prompt_dialog_show(g_app.wnd, &about);

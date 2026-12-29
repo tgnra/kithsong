@@ -37,6 +37,7 @@
 #include "tagger/search_keys.h"
 #include "tagger/tagger_internal.h"
 #include "tagger/unzip.h"
+#include "util/audio_format.h"
 #include "util/pathkey.h"
 #include "util/platform.h"
 
@@ -331,40 +332,6 @@ static int skipping_tags(mc_import *imp) {
 
 /* --- Scan --- */
 
-static const char *extension(const char *path) {
-  const char *dot = strrchr(path, '.');
-  const char *sep = strrchr(path, MC_PATH_SEP);
-  const char *slash = strrchr(path, '/');
-  if (slash > sep) sep = slash;
-  return dot && dot > (sep ? sep : path) ? dot + 1 : "";
-}
-
-/* The lowercase extension of an audio file the player decodes (decoder.c): "flac", "mp3",
- * ..., or NULL for other files. */
-static const char *audio_format(const char *path) {
-  static const char *const exts[] = {"flac", "mp3", "opus", "wav", "aif", "aiff", NULL};
-  const char *ext = extension(path);
-  for (const char *const *e = exts; *e; e++) {
-    size_t i = 0;
-    while ((*e)[i] && tolower((unsigned char)ext[i]) == (*e)[i]) i++;
-    if (!(*e)[i] && !ext[i]) return *e;
-  }
-  return NULL;
-}
-
-/* The extension, in capitals, of music the player can't play, or NULL for any other file. */
-static const char *unplayable_format(const char *path) {
-  static const char *const exts[] = {"M4A", "M4B", "AAC", "ALAC", "OGG", "OGA", "WMA", "APE", "WV",
-                                     "MPC", "TTA", "TAK", "DSF", "DFF", "MKA", NULL};
-  const char *ext = extension(path);
-  for (const char *const *e = exts; *e; e++) {
-    size_t i = 0;
-    while ((*e)[i] && toupper((unsigned char)ext[i]) == (*e)[i]) i++;
-    if (!(*e)[i] && !ext[i]) return *e;
-  }
-  return NULL;
-}
-
 static void add_zip_failure(mc_import *imp, const char *path, const char *error);
 static void note_unplayable(mc_import *imp, const char *path, const char *format);
 static int note_zip(mc_import *imp, const char *path);
@@ -383,8 +350,8 @@ static int scan_file(void *user, const char *path) {
   mc_import *imp = user;
   if (cancelled(imp)) return 1;
   if (in_other_files(imp, path)) return 0;
-  if (!audio_format(path)) {
-    const char *unplayable = unplayable_format(path);
+  if (!mc_audio_format(path)) {
+    const char *unplayable = mc_audio_format_unplayable(path);
     if (unplayable) note_unplayable(imp, path, unplayable);
     return !imp->in_zip && mc_unzip_is_zip(path) ? note_zip(imp, path) : 0;
   }
@@ -977,7 +944,7 @@ static void find_disc_sets(item_list *l) {
 /* Whether the importer takes path as music: what scan_file() takes, outside a zip, as long as
  * it has audio. */
 static int classify_file(mc_import *imp, const char *path) {
-  if (!audio_format(path)) return 0;
+  if (!mc_audio_format(path)) return 0;
   int64_t size = 0, mtime_ms = 0;
   if (mc_file_info(path, &size, &mtime_ms) != MC_OK || mc_file_too_big(size)) return 0;
   if (imp->file_count == imp->file_cap) {
@@ -1831,7 +1798,7 @@ static int lookup_lone_release(mc_import *imp, const candidate *c, mb_release *f
 /* Library rows for a file, from its tags as they are now. The caller sets the paths. */
 static void track_from_tags(const file_entry *f, mc_db_track *t) {
   memset(t, 0, sizeof *t);
-  t->format = audio_format(f->path);
+  t->format = mc_audio_format(f->path);
   t->size_bytes = f->size;
   t->mtime_ms = f->mtime_ms;
   t->bitrate_kbps = f->tags.bitrate_kbps;
@@ -2401,7 +2368,7 @@ static int apply_dupes(mc_import *imp, const item *it, mc_library *lib, mc_db_al
     in[i].row = &rows[i];
     in[i].src_path = f->path;
     in[i].size = f->size;
-    in[i].quality = (mc_audio_quality){audio_format(f->path), f->tags.bitrate_kbps,
+    in[i].quality = (mc_audio_quality){mc_audio_format(f->path), f->tags.bitrate_kbps,
                                        f->tags.sample_rate, f->tags.bits_per_sample};
     in[i].mb_length_ms = places[i].mb_length_ms;
   }
@@ -2444,11 +2411,11 @@ static int apply_dupes(mc_import *imp, const item *it, mc_library *lib, mc_db_al
       pl.old_rel = d->old_path;
       /* The old name, or for a whole release the match's. */
       pl.final_rel = dp->whole ? mc_strdup(pl.dest_rel)
-                               : swap_path(d->old_path, audio_format(pl.f->path));
+                               : swap_path(d->old_path, mc_audio_format(pl.f->path));
       dest = mc_strdup(pl.final_rel);
     } else if (album_dir && pl.dest_rel) {
       char *name = d->has_tags || joining ? mc_track_file(pl.tags.title, pl.tags.disc, pl.tags.disc_total,
-                                                          pl.tags.track, audio_format(pl.f->path))
+                                                          pl.tags.track, mc_audio_format(pl.f->path))
                                           : NULL;
       dest = join_rel(album_dir, name ? name : base_name(pl.dest_rel));
       free(name);
@@ -2759,7 +2726,7 @@ static void write_item(mc_import *imp, mc_library *lib, int idx, int match) {
         tags.mb_albumid = tags.mb_releasegroupid = "";
         tags.year = rel->original_year ? rel->original_year : rel->year;
         char *dir = mc_artist_dir(tr->artist ? tr->artist : album.artist.name);
-        name = mc_track_file(tr->title, 0, 0, 0, audio_format(f->path));
+        name = mc_track_file(tr->title, 0, 0, 0, mc_audio_format(f->path));
         pl->dest_rel = join_rel(dir, name);
         free(dir);
       } else {
@@ -2775,7 +2742,7 @@ static void write_item(mc_import *imp, mc_library *lib, int idx, int match) {
         tags.track_total = partial ? 0 : disc_track_total(rel, tr->disc);
         tags.disc = tr->disc;
         tags.disc_total = rel->disc_total;
-        name = mc_track_file(tr->title, tr->disc, rel->disc_total, tr->number, audio_format(f->path));
+        name = mc_track_file(tr->title, tr->disc, rel->disc_total, tr->number, mc_audio_format(f->path));
         pl->dest_rel = join_rel(album_rel, name);
       }
       free(name);
@@ -2855,12 +2822,12 @@ static void write_item(mc_import *imp, mc_library *lib, int idx, int match) {
       const char *title = t->title ? t->title : stem;
       if (album.no_album) {
         char *dir = mc_artist_dir(t->artist.name ? t->artist.name : album.artist.name);
-        char *name = mc_track_file(title, 0, 0, 0, audio_format(f->path));
+        char *name = mc_track_file(title, 0, 0, 0, mc_audio_format(f->path));
         places[count].dest_rel = join_rel(dir, name);
         free(dir);
         free(name);
       } else {
-        char *name = mc_track_file(title, t->disc_no, disc_total, t->track_no, audio_format(f->path));
+        char *name = mc_track_file(title, t->disc_no, disc_total, t->track_no, mc_audio_format(f->path));
         places[count].dest_rel = join_rel(album_rel, name);
         free(name);
       }
@@ -4278,7 +4245,7 @@ static char *stage_zip(mc_import *imp, const char *path) {
    * as scan_file() makes of one outside a zip; anything else, which isn't imported, goes
    * unremarked. */
   for (int i = 0; r == MC_UNZIP_OK && i < stats.too_big_count; i++) {
-    if (!audio_format(stats.too_big[i])) continue;
+    if (!mc_audio_format(stats.too_big[i])) continue;
     char *where = mc_format_alloc("{0}/{1}", MC_S(path), MC_S(stats.too_big[i]));
     add_zip_failure(imp, where ? where : path, mc_str(MC_STR_IMPORT_ERROR_TOO_BIG));
     mc_free(where);

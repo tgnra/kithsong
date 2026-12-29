@@ -53,6 +53,7 @@ add_library(kithcore STATIC
   src/core.c
   src/settings.c
   src/source_run.c
+  src/util/audio_format.c
   src/util/db_open.c
   src/util/platform.c
   src/util/power.c
@@ -148,7 +149,7 @@ target_include_directories(kithcore
   PUBLIC include "${_strings_out}"
   PRIVATE src "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_link_libraries(kithcore PRIVATE
-  mc_sqlite3 mc_yyjson mc_cacert mc_miniaudio mc_dr_libs mc_stb mc_miniz mc_mdns mc_opusenc mc_opusfile tag
+  mc_sqlite3 mc_yyjson mc_cacert mc_miniaudio mc_ffmpeg mc_stb mc_miniz mc_mdns mc_opusenc tag
   CURL::libcurl mbedtls mbedx509 mbedcrypto)
 if(WIN32)
   target_compile_definitions(kithcore PRIVATE _WIN32_WINNT=0x0A00)

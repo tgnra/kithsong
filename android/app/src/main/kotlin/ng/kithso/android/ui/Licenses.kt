@@ -22,6 +22,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.Dp
@@ -85,6 +86,16 @@ fun LicensesScreen(bottomPadding: Dp, onOpen: (String) -> Unit, onBack: () -> Un
             modifier = Modifier.fillMaxSize(),
         ) {
             item(key = "header") { ScreenHeader(stringResource(R.string.licenses), onBack) }
+            // What FFmpeg's licence asks for (LICENSES.md).
+            item(key = "ffmpeg") {
+                val uris = LocalUriHandler.current
+                val source = stringResource(R.string.ffmpeg_source_url)
+                ListItem(
+                    headlineContent = { Text(stringResource(R.string.about_ffmpeg_source)) },
+                    supportingContent = { Text(stringResource(R.string.about_ffmpeg)) },
+                    modifier = Modifier.clickable { runCatching { uris.openUri(source) } },
+                )
+            }
             val loaded = licenses ?: return@LazyColumn
             item(key = "native") { SettingsHeading(stringResource(R.string.licenses_native)) }
             item(key = "overview") {

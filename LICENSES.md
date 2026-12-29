@@ -1,14 +1,16 @@
 # Third-party licenses
 
-Everything below is linked into the shipped binaries. Check this list again whenever a
-dependency is added.
+Kithsong itself is under the MIT license (`LICENSE`). This is about what it's built with.
+
+Everything below is in what we ship: linked into the app, or for FFmpeg, a library beside it.
+Check this list again whenever a dependency is added.
 
 | Dependency | Version | License | How it's included |
 |------------|---------|---------|-------------------|
 | SQLite | 3.47.2 | Public domain | fetched, static |
 | yyjson | 0.10.0 | MIT | fetched, static |
 | miniaudio | 0.11.21 | Public domain / MIT-0 | fetched, static |
-| dr_flac, dr_mp3, dr_wav | 0.13.x / 0.7.x (commit `ea33eed`) | Public domain / MIT-0 | fetched, static |
+| FFmpeg (libavcodec, libavformat, libavutil, libswresample) | 9.1 | LGPL-2.1-or-later | fetched, **shared**: a library of its own beside the app, audio decoding only (see below) |
 | stb_image, stb_image_write | 2.30 / 1.16 (commit `f58f558`) | Public domain / MIT | fetched, static |
 | miniz | 3.0.2 | MIT | fetched, static |
 | mjansson/mdns | 1.4.3 | Public domain (Unlicense) | fetched, header-only |
@@ -17,21 +19,29 @@ dependency is added.
 | utfcpp | 4.0.6 | BSL-1.0 | fetched, header-only (TagLib dependency) |
 | curl | 8.11.1 | curl (MIT-style) | fetched, static |
 | Mbed TLS | 3.6.2 | Apache-2.0 | fetched, static |
-| libogg | 1.3.6 | BSD-3-Clause | fetched, static |
 | libopus | 1.5.2 | BSD-3-Clause (plus royalty-free patent grants) | fetched, static |
 | libopusenc | 0.2.1 | BSD-3-Clause | fetched, static (includes the Speex resampler, BSD-3-Clause) |
-| opusfile | 0.12 | BSD-3-Clause | fetched, static, without its HTTP support |
 | Miller Shuffle (`MillerShuffle_Large`) | Jan 2026 update ([RondeSC/Miller_Shuffle_Algo](https://github.com/RondeSC/Miller_Shuffle_Algo)) | Apache-2.0 | reimplemented in `core/src/playback/shuffle.c` (one function, adapted) |
 | material-color-utilities (HCT on CAM16, the Wu and WSMeans quantizers, Score) | Java sources, as Android reaches them through MaterialKolor 5.0.1 ([material-foundation/material-color-utilities](https://github.com/material-foundation/material-color-utilities)) | Apache-2.0 | reimplemented in `core/src/art/art_colors.c` (ported to C, adapted) |
 
 ## Obligations
 
+- **FFmpeg** is used under the LGPL, version 2.1 or later. It's built without its GPL and
+  nonfree parts, from unmodified sources, by `third_party/ffmpeg` (`generate.sh` there has the
+  configure options). The LGPL asks that people can replace it with a build of their own, so it's
+  a shared library and never linked into the app: `libkithsong-ffmpeg.so` on Linux
+  (`lib/kithsong/`) and Android, `kithsong-ffmpeg.dll` on Windows. It also asks that its licence
+  text ships with it, that the app says it uses FFmpeg (each app's About, or the phone's licence
+  list), and that people can get its source: FFmpeg is at <https://ffmpeg.org>, and the version we
+  build at <https://code.ffmpeg.org/FFmpeg/FFmpeg/src/tag/n9.1>. What builds it is in Kithsong's
+  own repository. Moving to another version means changing that link here and
+  `ffmpeg_source_url` in `strings/en.json`.
 - **TagLib** is statically linked under its **MPL-1.1** option. MPL only requires the
   source of TagLib's own files (including any modifications) to stay available, so static
   linking into a closed or open app is fine. If the LGPL option is used instead, static
   linking requires shipping relinkable object files.
 - **Apache-2.0 (Mbed TLS, Miller Shuffle, material-color-utilities), MIT (yyjson), curl, BSL (utfcpp), MPL (CA bundle),
-  BSD-3-Clause (libogg, libopus, libopusenc, opusfile)**: include their license texts in an
+  BSD-3-Clause (libopus, libopusenc)**: include their license texts in an
   "About / Licenses" screen or a `LICENSES` folder in each distributed package.
 - **Miller Shuffle** (Copyright 2022 Ronald R. Miller): the repository's LICENSE is
   Apache-2.0, and so is the link in `MillerShuffle.c`'s header, though that header's

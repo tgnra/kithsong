@@ -143,6 +143,10 @@ endforeach()
 configure_file(data/${_app_id}.desktop.in "${CMAKE_CURRENT_BINARY_DIR}/${_app_id}.desktop" @ONLY)
 configure_file(data/${_app_id}.metainfo.xml.in "${CMAKE_CURRENT_BINARY_DIR}/${_app_id}.metainfo.xml" @ONLY)
 install(TARGETS kithsong RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}" COMPONENT kithsong)
+# FFmpeg's library (third_party/ffmpeg), in a folder of its own, found from the binary's.
+install(TARGETS mc_ffmpeg LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}/kithsong" COMPONENT kithsong)
+file(RELATIVE_PATH _lib_from_bin "${CMAKE_INSTALL_FULL_BINDIR}" "${CMAKE_INSTALL_FULL_LIBDIR}/kithsong")
+set_target_properties(kithsong PROPERTIES INSTALL_RPATH "$ORIGIN/${_lib_from_bin}")
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/${_app_id}.desktop"
   DESTINATION "${CMAKE_INSTALL_DATADIR}/applications" COMPONENT kithsong)
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/${_app_id}.metainfo.xml"

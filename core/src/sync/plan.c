@@ -12,6 +12,7 @@
 #include <string.h>
 
 #include "library/library_internal.h"
+#include "util/audio_format.h"
 #include "util/platform.h"
 #include "sync/archive.h"
 #include "sync/merge.h"
@@ -52,19 +53,8 @@ mc_file_kind mc_plan_file_kind(const char *source_file_uid, const char *source_p
   return MC_FILE_IMPORTED;
 }
 
-static int same_ci(const char *a, const char *b) {
-  for (; *a && *b; a++, b++)
-    if (tolower((unsigned char)*a) != tolower((unsigned char)*b)) return 0;
-  return *a == *b;
-}
-
 int mc_plan_is_lossy(const char *format, int bitrate_kbps) {
-  static const char *const lossy[] = {"mp3", "opus", NULL};
-  (void)bitrate_kbps;
-  if (!format) return 0;
-  for (const char *const *f = lossy; *f; f++)
-    if (same_ci(format, *f)) return 1;
-  return 0;
+  return mc_audio_format_lossy(format, bitrate_kbps);
 }
 
 int mc_plan_keep_lossy(const char *format, int bitrate_kbps, int64_t size_bytes, int duration_ms,

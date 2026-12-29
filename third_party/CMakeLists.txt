@@ -22,13 +22,7 @@ FetchContent_Declare(miniaudio
   URL_HASH SHA256=6afb5c231613d2fab4f1c668b7243ff9a7d6d78a7f5a2692c133f026fe508506
   DOWNLOAD_EXTRACT_TIMESTAMP ON
   SOURCE_SUBDIR _none_)
-# dr_libs has no release tags; pinned to a commit.
-FetchContent_Declare(dr_libs
-  URL https://github.com/mackron/dr_libs/archive/ea33eedde32b3a1baa92bb78fc98c4711f890623.tar.gz
-  URL_HASH SHA256=40bec21c1560426978aaf60fad8d5e4b7929caf569deb82f05e77b8c9d10b8fb
-  DOWNLOAD_EXTRACT_TIMESTAMP ON
-  SOURCE_SUBDIR _none_)
-# stb has no release tags either; pinned to a commit. stb_image 2.30, stb_image_write 1.16.
+# stb has no release tags; pinned to a commit. stb_image 2.30, stb_image_write 1.16.
 FetchContent_Declare(stb
   URL https://github.com/nothings/stb/archive/f58f558c120e9b32c217290b80bad1a0729fbb2c.tar.gz
   URL_HASH SHA256=be1a5dad9ac38f42ef8abf00bd7db776101661b77603f832fcc0bae843d82846
@@ -52,7 +46,7 @@ FetchContent_Declare(miniz
   URL_HASH SHA256=ada38db0b703a56d3dd6d57bf84a9c5d664921d870d8fea4db153979fb5332c5
   DOWNLOAD_EXTRACT_TIMESTAMP ON
   SOURCE_SUBDIR _none_)
-FetchContent_MakeAvailable(sqlite yyjson miniaudio dr_libs stb mdns cacert miniz)
+FetchContent_MakeAvailable(sqlite yyjson miniaudio stb mdns cacert miniz)
 
 add_library(mc_sqlite3 STATIC "${sqlite_SOURCE_DIR}/sqlite3.c")
 target_include_directories(mc_sqlite3 SYSTEM PUBLIC "${sqlite_SOURCE_DIR}")
@@ -74,9 +68,8 @@ endif()
 add_library(mc_yyjson STATIC "${yyjson_SOURCE_DIR}/src/yyjson.c")
 target_include_directories(mc_yyjson SYSTEM PUBLIC "${yyjson_SOURCE_DIR}/src")
 
-# Audio output and decoding for core/src/playback. miniaudio only does output and format
-# conversion; dr_libs decode. The definitions are public, so every includer sees the same
-# configuration.
+# Audio output for core/src/playback, and format conversion; FFmpeg decodes. The definitions are
+# public, so every includer sees the same configuration.
 add_library(mc_miniaudio STATIC miniaudio/miniaudio.c)
 target_include_directories(mc_miniaudio SYSTEM PUBLIC "${miniaudio_SOURCE_DIR}")
 target_compile_definitions(mc_miniaudio PUBLIC
@@ -92,12 +85,6 @@ else()
   target_compile_definitions(mc_miniaudio PUBLIC MA_ENABLE_PULSEAUDIO MA_ENABLE_ALSA)
   find_package(Threads REQUIRED)
   target_link_libraries(mc_miniaudio PUBLIC Threads::Threads dl m)
-endif()
-
-add_library(mc_dr_libs STATIC dr_libs/dr_libs.c)
-target_include_directories(mc_dr_libs SYSTEM PUBLIC "${dr_libs_SOURCE_DIR}")
-if(UNIX)
-  target_link_libraries(mc_dr_libs PUBLIC m)
 endif()
 
 # Image decode and encode for playlist cover art (core/src/playlist/playlist_art.c). Built
@@ -214,21 +201,26 @@ FetchContent_Declare(curl
   EXCLUDE_FROM_ALL SYSTEM)
 FetchContent_MakeAvailable(curl)
 
-# Opus: libogg and libopus through their own CMake projects; libopusenc and opusfile have
-# none in these releases, so the targets below are ours. Encoding is for transcoded sync
-# copies, decoding for playback. libopus keeps its defaults: the x86 SIMD paths are picked
-# at run time, so the build stays portable to Android and Windows.
+# FFmpeg: every format's decoding, for playback and transcoding. See ffmpeg/CMakeLists.txt; the
+# release's source archive goes with each of ours (LICENSES.md).
+FetchContent_Declare(ffmpeg
+  URL https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz
+  URL_HASH SHA256=1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433
+  DOWNLOAD_EXTRACT_TIMESTAMP ON
+  SOURCE_SUBDIR _none_)
+FetchContent_MakeAvailable(ffmpeg)
+FetchContent_GetProperties(ffmpeg SOURCE_DIR ffmpeg_SOURCE_DIR)
+add_subdirectory(ffmpeg)
+
+# Opus encoding, for transcoded sync copies: libopus through its own CMake project; libopusenc
+# has none in this release, so the target below is ours. libopus keeps its defaults: the x86
+# SIMD paths are picked at run time, so the build stays portable to Android and Windows.
 foreach(_opt
     INSTALL_DOCS INSTALL_PKG_CONFIG_MODULE INSTALL_CMAKE_PACKAGE_MODULE
     OPUS_BUILD_PROGRAMS OPUS_BUILD_TESTING OPUS_INSTALL_PKG_CONFIG_MODULE
     OPUS_INSTALL_CMAKE_CONFIG_MODULE)
   set(${_opt} OFF CACHE BOOL "" FORCE)
 endforeach()
-FetchContent_Declare(ogg
-  URL https://downloads.xiph.org/releases/ogg/libogg-1.3.6.tar.xz
-  URL_HASH SHA256=5c8253428e181840cd20d41f3ca16557a9cc04bad4a3d04cce84808677fa1061
-  DOWNLOAD_EXTRACT_TIMESTAMP ON
-  EXCLUDE_FROM_ALL SYSTEM)
 FetchContent_Declare(opus
   URL https://downloads.xiph.org/releases/opus/opus-1.5.2.tar.gz
   URL_HASH SHA256=65c1d2f78b9f2fb20082c38cbe47c951ad5839345876e46941612ee87f9a7ce1
@@ -239,11 +231,6 @@ FetchContent_Declare(opusenc
   URL_HASH SHA256=8298db61a8d3d63e41c1a80705baa8ce9ff3f50452ea7ec1c19a564fe106cbb9
   DOWNLOAD_EXTRACT_TIMESTAMP ON
   SOURCE_SUBDIR _none_)
-FetchContent_Declare(opusfile
-  URL https://downloads.xiph.org/releases/opus/opusfile-0.12.tar.gz
-  URL_HASH SHA256=118d8601c12dd6a44f52423e68ca9083cc9f2bfe72da7a8c1acb22a80ae3550b
-  DOWNLOAD_EXTRACT_TIMESTAMP ON
-  SOURCE_SUBDIR _none_)
 # libopus's run-time CPU check on Arm Windows only builds with MSVC, and every 64-bit Arm CPU has
 # NEON anyway. Turning off "may have" turns the check off; its CMake then presumes NEON but
 # leaves out the definitions that goes with, so they're added below.
@@ -252,7 +239,7 @@ if(WIN32 AND CMAKE_SYSTEM_PROCESSOR STREQUAL "aarch64")
   set(_opus_arm_windows ON)
   set(OPUS_MAY_HAVE_NEON OFF CACHE BOOL "" FORCE)
 endif()
-FetchContent_MakeAvailable(ogg opus opusenc opusfile)
+FetchContent_MakeAvailable(opus opusenc)
 if(_opus_arm_windows)
   target_compile_definitions(opus PRIVATE OPUS_ARM_MAY_HAVE_NEON OPUS_ARM_MAY_HAVE_NEON_INTR)
 endif()
@@ -277,16 +264,31 @@ if(UNIX)
   target_link_libraries(mc_opusenc PUBLIC m)
 endif()
 
-# Files only: http.c (and with it OpenSSL) is left out, as if built with OP_DISABLE_HTTP.
-add_library(mc_opusfile STATIC
-  "${opusfile_SOURCE_DIR}/src/info.c"
-  "${opusfile_SOURCE_DIR}/src/internal.c"
-  "${opusfile_SOURCE_DIR}/src/opusfile.c"
-  "${opusfile_SOURCE_DIR}/src/stream.c")
-target_include_directories(mc_opusfile SYSTEM PUBLIC "${opusfile_SOURCE_DIR}/include")
-target_link_libraries(mc_opusfile PUBLIC opus ogg)
-if(UNIX)
-  target_link_libraries(mc_opusfile PUBLIC m)
+# opusfile (and libogg, for it) reads the copies back in core/tests/test_transcode.c, as a check
+# on them that isn't FFmpeg's; nothing that ships has it. Files only: http.c (and with it OpenSSL)
+# is left out, as if built with OP_DISABLE_HTTP.
+if(KITHSONG_BUILD_TESTS)
+  FetchContent_Declare(ogg
+    URL https://downloads.xiph.org/releases/ogg/libogg-1.3.6.tar.xz
+    URL_HASH SHA256=5c8253428e181840cd20d41f3ca16557a9cc04bad4a3d04cce84808677fa1061
+    DOWNLOAD_EXTRACT_TIMESTAMP ON
+    EXCLUDE_FROM_ALL SYSTEM)
+  FetchContent_Declare(opusfile
+    URL https://downloads.xiph.org/releases/opus/opusfile-0.12.tar.gz
+    URL_HASH SHA256=118d8601c12dd6a44f52423e68ca9083cc9f2bfe72da7a8c1acb22a80ae3550b
+    DOWNLOAD_EXTRACT_TIMESTAMP ON
+    SOURCE_SUBDIR _none_)
+  FetchContent_MakeAvailable(ogg opusfile)
+  add_library(mc_opusfile STATIC
+    "${opusfile_SOURCE_DIR}/src/info.c"
+    "${opusfile_SOURCE_DIR}/src/internal.c"
+    "${opusfile_SOURCE_DIR}/src/opusfile.c"
+    "${opusfile_SOURCE_DIR}/src/stream.c")
+  target_include_directories(mc_opusfile SYSTEM PUBLIC "${opusfile_SOURCE_DIR}/include")
+  target_link_libraries(mc_opusfile PUBLIC opus ogg)
+  if(UNIX)
+    target_link_libraries(mc_opusfile PUBLIC m)
+  endif()
 endif()
 
 # The codecs are optimized in Debug builds too: at -O0 libopus encodes about six times slower
@@ -294,7 +296,7 @@ endif()
 # transcoding for sync looked broken. Nobody steps through these. MSVC is left alone: its
 # Debug /RTC1 refuses /O2.
 if(NOT MSVC)
-  foreach(_codec IN ITEMS opus ogg mc_opusenc mc_opusfile mc_dr_libs)
+  foreach(_codec IN ITEMS opus mc_opusenc)
     target_compile_options(${_codec} PRIVATE $<$<CONFIG:Debug>:-O2>)
   endforeach()
 endif()

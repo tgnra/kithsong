@@ -15,12 +15,14 @@ enum { UNIT_DAYS, UNIT_WEEKS, UNIT_MONTHS };
 enum { PROBLEM_NONE, PROBLEM_VALUE, PROBLEM_NUMBER, PROBLEM_DURATION, PROBLEM_CHOICE };
 enum { CHOICE_NONE = -1, CHOICE_EXTRA = -2 };
 
-/* The formats a condition offers: the importer's file extensions (tagger.c), which is what
+/* The formats a condition offers: the importer's file extensions (util/audio_format.h), which is what
  * files.format holds. A rule naming another one keeps it as an extra entry. */
 static const struct {
   const char *value, *label;
 } k_formats[] = {
-  {"flac", "FLAC"}, {"mp3", "MP3"}, {"opus", "Opus"}, {"wav", "WAV"}, {"aiff", "AIFF"}, {"aif", "AIF"},
+  {"flac", "FLAC"}, {"mp3", "MP3"}, {"opus", "Opus"}, {"m4a", "M4A"}, {"aac", "AAC"}, {"ogg", "Ogg"},
+  {"oga", "OGA"}, {"wma", "WMA"}, {"wav", "WAV"}, {"aiff", "AIFF"}, {"aif", "AIF"}, {"ape", "APE"},
+  {"wv", "WavPack"}, {"mpc", "Musepack"}, {"tta", "TTA"}, {"dsf", "DSF"}, {"dff", "DFF"}, {"m4b", "M4B"},
 };
 #define FORMAT_COUNT ((int)G_N_ELEMENTS(k_formats))
 

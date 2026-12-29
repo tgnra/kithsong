@@ -9,6 +9,7 @@
 
 static const char *const k_features[MC_FEAT_COUNT] = {
   [MC_FEAT_TEST] = "test",
+  [MC_FEAT_FORMATS] = "formats",
 };
 
 void mc_version_self_default(mc_version_self *self) {

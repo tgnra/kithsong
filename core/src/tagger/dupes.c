@@ -1,7 +1,9 @@
 #include "tagger/dupes.h"
+#include "util/audio_format.h"
 #include "util/log.h"
 
 #include <ctype.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -25,16 +27,20 @@ static int same_ci(const char *a, const char *b) {
 }
 
 int mc_quality_is_lossless(const mc_audio_quality *q) {
-  static const char *const lossy[] = {"mp3", "opus", NULL};
   if (!q->format) return 0;
-  for (const char *const *f = lossy; *f; f++)
-    if (same_ci(q->format, *f)) return 0;
-  return 1;
+  /* Only lossless files have a sample size (tag_io.cpp), which settles an M4A. */
+  return !mc_audio_format_lossy(q->format, q->bits_per_sample > 0 ? INT_MAX : q->bitrate_kbps);
 }
 
 /* How many MP3 kbps one kbps of the codec is worth, roughly. */
 static double codec_weight(const char *format) {
-  return same_ci(format, "opus") ? 1.6 : 1.0;
+  static const struct {
+    const char *format;
+    double weight;
+  } known[] = {{"opus", 1.6}, {"m4a", 1.3}, {"m4b", 1.3}, {"aac", 1.3}, {"ogg", 1.3}, {"oga", 1.3}, {"mpc", 1.2}};
+  for (size_t i = 0; i < sizeof known / sizeof *known; i++)
+    if (same_ci(format, known[i].format)) return known[i].weight;
+  return 1.0;
 }
 
 static int cmp_int(int a, int b) {

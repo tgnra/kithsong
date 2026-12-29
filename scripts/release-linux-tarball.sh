@@ -12,7 +12,8 @@
 #
 # The binary links the build machine's GTK, libadwaita and glibc, so it runs on that system and
 # newer ones only. That's why the workflow builds on the oldest system with the libadwaita we
-# need, and not in the Flatpak job's GNOME SDK. Everything else is linked in statically.
+# need, and not in the Flatpak job's GNOME SDK. Everything else is linked in statically, but for
+# FFmpeg's library, which comes along in lib/kithsong.
 #
 # How to run and install it is in the README.
 set -euo pipefail
@@ -55,8 +56,10 @@ cmake --install "$build" --prefix "$stage" --component kithsong --strip
 cp packaging/linux/README.txt "$stage/"
 
 # The README lists what the binary links, so a new library has to go in there too.
+[[ -e "$stage/lib/kithsong/libkithsong-ffmpeg.so" ]]
 missing=0
 while read -r lib; do
+    [[ -e "$stage/lib/kithsong/$lib" ]] && continue
     if ! grep -qF "$lib" packaging/linux/README.txt; then
         echo "error: the binary links $lib, which packaging/linux/README.txt doesn't list." >&2
         missing=1

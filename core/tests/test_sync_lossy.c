@@ -26,6 +26,7 @@
 #include "sync/sync_db.h"
 #include "sync/sync_internal.h"
 #include "sync/transfer.h"
+#include "sync/version.h"
 #include "test.h"
 #include "util/platform.h"
 
@@ -576,6 +577,33 @@ int main(int argc, char **argv) {
   /* Settled. */
   CHECK(sync_now(&a, &b, &ra, &rb) == MC_OK);
   CHECK(rb.files_received == 0 && rb.files_missing == 0 && rb.files_deleted == 0);
+
+  /* An original in a format versions up to 1.0.7 don't know (sync doesn't look inside, so a WAV
+   * by another name does). B, as one of them, isn't sent it until
+   * it's updated. */
+  char newer[MC_UID_STRLEN], newer_file[MC_UID_STRLEN];
+  add_track(&a, "Newer", 3, newer);
+  mc_uid_new(newer_file);
+  abs_path(&a, "Low/Things (1994)/03 Newer.tta", p, sizeof p);
+  CHECK(write_wav(p, TRACK_MS, 550));
+  add_file(&a, newer_file, newer, "Low/Things (1994)/03 Newer.tta", "tta", 900, NULL, NULL);
+  {
+    mc_sync_profile *profile = NULL;
+    CHECK(mc_sync_get_profile(b.sync, b.uid, &profile) == MC_OK);
+    if (profile) {
+      profile->format.format = MC_FORMAT_ORIGINAL;
+      profile->format.bitrate_kbps = 0;
+      CHECK(mc_sync_set_profile(b.sync, b.uid, profile) == MC_OK);
+      mc_sync_profile_free(profile);
+    }
+  }
+  mc_sync_set_test_version(b.sync, MC_PROTOCOL_VERSION, MC_PROTOCOL_MIN_VERSION, "1.0.7", 1, 0);
+  CHECK(sync_now(&a, &b, &ra, &rb) == MC_OK);
+  CHECK(track_files(&b, lossless) == 1 && track_files(&b, newer) == 0);
+  mc_sync_set_test_version(b.sync, MC_PROTOCOL_VERSION, MC_PROTOCOL_MIN_VERSION, mc_version(), 1,
+                           MC_FEAT_DEFAULT);
+  CHECK(sync_now(&a, &b, &ra, &rb) == MC_OK);
+  CHECK(rb.files_received == 1 && track_files(&b, newer) == 1);
 
   dev_stop(&a);
   dev_stop(&b);

@@ -34,6 +34,8 @@
  * and the row goes once a good copy is here (replace_failed()). An archive with nothing left of
  * a track takes a member's lossy copy (want.copy_kbps) rather than lose it. */
 #include "sync/transfer.h"
+#include "sync/version.h"
+#include "util/audio_format.h"
 #include "util/log.h"
 
 #include <ctype.h>
@@ -175,12 +177,10 @@ static void extension(const char *path, char out[16]) {
   out[i] = '\0';
 }
 
-/* The audio extensions import takes; a received file must have one of them. */
-static int audio_ext(const char *ext) {
-  static const char *const exts[] = {"flac", "mp3", "opus", "wav", "aif", "aiff", NULL};
-  for (const char *const *e = exts; *e; e++)
-    if (!strcmp(ext, *e)) return 1;
-  return 0;
+/* Whether the peer takes an original of this format: versions up to 1.0.7 refuse those they
+ * don't know, after receiving them. */
+static int peer_takes(const mc_session *s, const char *format) {
+  return (s->features & MC_FEAT_BIT(MC_FEAT_FORMATS)) || mc_audio_format_basic(format);
 }
 
 /* stop, which may be NULL, is asked between reads: MC_ERR_CANCELLED if it said yes. */
@@ -1017,7 +1017,8 @@ static mc_status serve_have(mc_session *s, const unsigned char *payload, size_t 
     held h;
     int original = find_original(s->conn->lib, track, &h), cached = 0;
     int as_is = original &&
-                (!kbps || mc_plan_keep_lossy(h.format, h.bitrate, h.size, h.duration_ms, kbps));
+                (!kbps || (peer_takes(s, h.format) &&
+                           mc_plan_keep_lossy(h.format, h.bitrate, h.size, h.duration_ms, kbps)));
     if (as_is && !h.sha[0] && x && x->hashes) mc_hash_ahead_queue(x->hashes, h.file_uid, h.path);
     if (kbps && valid_bitrate(kbps)) {
       cached = as_is;
@@ -1087,11 +1088,14 @@ static mc_status serve_file(mc_session *s, const unsigned char *payload, size_t 
   held h, tr;
   int original = find_original(lib, track, &h);
   mc_status st;
-  if (!opus) {
+  if (!opus && original && !peer_takes(s, h.format)) {
+    st = send_file_err(s->ch, track, "format"); /* it asks for the app to be updated */
+  } else if (!opus) {
     if (original) take_hash(s, &h);
     st = original ? send_file(s, track, &h, "original", 0, max)
                   : send_file_err(s->ch, track, "missing");
-  } else if (original && mc_plan_keep_lossy(h.format, h.bitrate, h.size, h.duration_ms, kbps)) {
+  } else if (original && peer_takes(s, h.format) &&
+             mc_plan_keep_lossy(h.format, h.bitrate, h.size, h.duration_ms, kbps)) {
     take_hash(s, &h);
     st = send_file(s, track, &h, "original", 0, max);
   } else {
@@ -1153,7 +1157,8 @@ static void queue_encode(mc_session *s, const char *track, int kbps, int ahead, 
   if (!find_original(lib, track, &h)) return; /* a transcode is no source */
   char *cached = cache_path(s->sync, h.file_uid, kbps);
   int needed = cached && !mc_file_exists(cached) &&
-               !mc_plan_keep_lossy(h.format, h.bitrate, h.size, h.duration_ms, kbps);
+               !((!ahead || peer_takes(s, h.format)) &&
+                 mc_plan_keep_lossy(h.format, h.bitrate, h.size, h.duration_ms, kbps));
   if (needed && find_transcode(lib, track, kbps, &tr)) {
     needed = 0; /* the one received is sent */
     held_free(&tr);
@@ -1662,7 +1667,7 @@ static mc_status recv_file(mc_session *s, const mc_plan_track *t, int opus, int 
   if (sent_original && is_sha(h_source_sha)) memcpy(source_sha, h_source_sha, SHA_STRLEN);
   yyjson_doc_free(hdr);
   /* An original stands in for Opus when it is lossy and small enough; nothing else does. */
-  int accept = file_uid[0] && sha[0] && audio_ext(ext) &&
+  int accept = file_uid[0] && sha[0] && mc_audio_format_ext(ext) &&
                (sent_original || (opus && sent_opus && kbps == t->format.bitrate_kbps));
   /* Too big for this build, from a peer that didn't heed FILE_REQ's max (an older version):
    * drained and dropped, and not asked for again. */

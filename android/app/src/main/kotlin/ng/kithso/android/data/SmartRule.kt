@@ -449,9 +449,13 @@ class SmartRule(
 
         /**
          * The formats a condition offers, as (value, label): the importer's file extensions
-         * (tagger.c), which is what files.format holds. A rule naming another keeps it as an extra.
+         * (util/audio_format.h), which is what files.format holds. A rule naming another keeps it as an extra.
          */
-        val FORMATS = listOf("flac" to "FLAC", "mp3" to "MP3", "opus" to "Opus", "wav" to "WAV", "aiff" to "AIFF", "aif" to "AIF")
+        val FORMATS = listOf(
+            "flac" to "FLAC", "mp3" to "MP3", "opus" to "Opus", "m4a" to "M4A", "aac" to "AAC", "ogg" to "Ogg",
+            "oga" to "OGA", "wma" to "WMA", "wav" to "WAV", "aiff" to "AIFF", "aif" to "AIF", "ape" to "APE",
+            "wv" to "WavPack", "mpc" to "Musepack", "tta" to "TTA", "dsf" to "DSF", "dff" to "DFF", "m4b" to "M4B",
+        )
 
         const val LIMIT_ITEMS = 0
         const val LIMIT_MINUTES = 1

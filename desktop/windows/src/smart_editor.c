@@ -67,13 +67,15 @@ enum {
   MIN_H = 314,
 };
 
-/* The formats a condition offers: the importer's file extensions (tagger.c), which is what
+/* The formats a condition offers: the importer's file extensions (util/audio_format.h), which is what
  * files.format holds. A rule naming another one keeps it as an extra entry. */
 static const struct {
   const char *value;
   const wchar_t *label;
 } k_formats[] = {
-  {"flac", L"FLAC"}, {"mp3", L"MP3"}, {"opus", L"Opus"}, {"wav", L"WAV"}, {"aiff", L"AIFF"}, {"aif", L"AIF"},
+  {"flac", L"FLAC"}, {"mp3", L"MP3"}, {"opus", L"Opus"}, {"m4a", L"M4A"}, {"aac", L"AAC"}, {"ogg", L"Ogg"},
+  {"oga", L"OGA"}, {"wma", L"WMA"}, {"wav", L"WAV"}, {"aiff", L"AIFF"}, {"aif", L"AIF"}, {"ape", L"APE"},
+  {"wv", L"WavPack"}, {"mpc", L"Musepack"}, {"tta", L"TTA"}, {"dsf", L"DSF"}, {"dff", L"DFF"}, {"m4b", L"M4B"},
 };
 #define FORMAT_COUNT ((int)(sizeof k_formats / sizeof k_formats[0]))
 

@@ -51,7 +51,7 @@ extern "C" {
  * src_path must be the track's original (file_uid is its uid), never a transcode (see
  * "Lossy copies" in docs/sync-protocol.md).
  *
- * Decodes FLAC, MP3, WAV, AIFF or Opus; downmixes to stereo, resamples to 48 kHz and encodes
+ * Decodes any format playback does; downmixes to stereo, resamples to 48 kHz and encodes
  * constrained-VBR Opus. Tags are copied and the cover beside the source is embedded. The file
  * appears atomically; on failure nothing is left behind. */
 mc_status mc_transcode_cached(const char *cache_dir, const char *file_uid, const char *src_path,

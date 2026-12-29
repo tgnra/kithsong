@@ -18,14 +18,18 @@ extern "C" {
 }
 #endif
 
+#include <ape/apeproperties.h>
 #include <audioproperties.h>
 #include <fileref.h>
 #include <flac/flacproperties.h>
+#include <mp4/mp4properties.h>
 #include <riff/aiff/aiffproperties.h>
 #include <riff/wav/wavproperties.h>
 #include <tfilestream.h>
 #include <tpropertymap.h>
+#include <trueaudio/trueaudioproperties.h>
 #include <tvariant.h>
+#include <wavpack/wavpackproperties.h>
 
 namespace {
 
@@ -34,6 +38,11 @@ int bits_per_sample(const TagLib::AudioProperties *ap) {
   if (auto *p = dynamic_cast<const TagLib::FLAC::Properties *>(ap)) return p->bitsPerSample();
   if (auto *p = dynamic_cast<const TagLib::RIFF::WAV::Properties *>(ap)) return p->bitsPerSample();
   if (auto *p = dynamic_cast<const TagLib::RIFF::AIFF::Properties *>(ap)) return p->bitsPerSample();
+  if (auto *p = dynamic_cast<const TagLib::MP4::Properties *>(ap))  // AAC says 16 too
+    return p->codec() == TagLib::MP4::Properties::ALAC ? p->bitsPerSample() : 0;
+  if (auto *p = dynamic_cast<const TagLib::APE::Properties *>(ap)) return p->bitsPerSample();
+  if (auto *p = dynamic_cast<const TagLib::WavPack::Properties *>(ap)) return p->isLossless() ? p->bitsPerSample() : 0;
+  if (auto *p = dynamic_cast<const TagLib::TrueAudio::Properties *>(ap)) return p->bitsPerSample();
   return 0;
 }
 

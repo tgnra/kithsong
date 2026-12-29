@@ -323,14 +323,14 @@ static void test_apart(const char *root) {
   CHECK(query_int(lib, "SELECT count(*) FROM tracks WHERE title = 'Corrected'") == 1);
 
   /* Music in a format that can't be played isn't left out without a word: one item a folder. */
-  CHECK(mc_mkdirs(FOLDER("m4a")) == MC_OK);
+  CHECK(mc_mkdirs(FOLDER("tak")) == MC_OK);
   for (int k = 1; k < 3; k++) {
-    snprintf(path, sizeof path, "%s/m4a/%d.M4a", root, k);
+    snprintf(path, sizeof path, "%s/tak/%d.Tak", root, k);
     FILE *f = mc_fopen(path, "wb");
     CHECK(f && fclose(f) == 0);
   }
   it = import(lib, dir);
-  CHECK(it && it->state == MC_IMPORT_FAILED && it->error && strstr(it->error, "M4A"));
+  CHECK(it && it->state == MC_IMPORT_FAILED && it->error && strstr(it->error, "TAK"));
   mc_import_item_free(it);
 
   /* Two artists' albums of one title, saved into one folder. */

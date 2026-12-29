@@ -74,13 +74,13 @@ target_compile_definitions(kithsong PRIVATE
   KITHSONG_TESTING_TOOLS=$<BOOL:${KITHSONG_TESTING_TOOLS}>)
 kithsong_warnings(kithsong)
 
-# Self-contained exe: no C++ runtime DLLs next to it.
+# No C++ runtime DLLs next to it, only FFmpeg's (third_party/ffmpeg).
 if(MINGW)
   target_link_options(kithsong PRIVATE -static)
 endif()
 
-# The portable zip's layout (scripts/release-windows.ps1): the exe and LICENSES/ side by side.
+# The portable zip's layout (scripts/release-windows.ps1): the exe, kithsong-ffmpeg.dll and LICENSES/ side by side.
 # The kithsong component leaves out the fetched libraries' own install rules.
 include(Licenses)
-install(TARGETS kithsong RUNTIME DESTINATION . COMPONENT kithsong)
+install(TARGETS kithsong mc_ffmpeg RUNTIME DESTINATION . COMPONENT kithsong)
 kithsong_install_licenses(LICENSES)

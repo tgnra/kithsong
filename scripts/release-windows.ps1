@@ -1,5 +1,5 @@
 # Builds the Windows release and packs it as dist\kithsong-<version>-windows-<arch>.zip: one
-# kithsong-<version>\ folder holding kithsong.exe and LICENSES\. The release workflow runs this
+# kithsong-<version>\ folder holding kithsong.exe, kithsong-ffmpeg.dll and LICENSES\. The release workflow runs this
 # too.
 #
 #   scripts\release-windows.ps1 [-Arch x64|arm64]
@@ -65,13 +65,16 @@ try {
     Pop-Location
 }
 
-# What ships is this one exe, so it has to be for the right CPU and need nothing Windows doesn't
-# come with: llvm-mingw's runtime DLLs, or the older msvcrt, would mean a wrong link.
+# What ships is the exe and FFmpeg's DLL (third_party/ffmpeg), so they have to be for the right CPU
+# and need nothing Windows doesn't come with: llvm-mingw's runtime DLLs, or the older msvcrt, would
+# mean a wrong link.
 $objdump = (Select-String -Path "$buildDir\CMakeCache.txt" -Pattern '^CMAKE_OBJDUMP:FILEPATH=(.+)$').Matches[0].Groups[1].Value
 $format = @{ x64 = 'coff-x86-64'; arm64 = 'coff-arm64' }[$Arch]
-if (-not ((& $objdump -f "$stage\kithsong.exe") -match "file format $format")) { Write-Error "kithsong.exe isn't $format." }
-$foreign = (& $objdump -p "$stage\kithsong.exe") -match 'DLL Name: (lib|msvc|vcruntime)'
-if ($foreign) { Write-Error "kithsong.exe needs a DLL it doesn't ship with: $foreign" }
+foreach ($file in 'kithsong.exe', 'kithsong-ffmpeg.dll') {
+    if (-not ((& $objdump -f "$stage\$file") -match "file format $format")) { Write-Error "$file isn't $format." }
+    $foreign = (& $objdump -p "$stage\$file") -match 'DLL Name: (lib|msvc|vcruntime)'
+    if ($foreign) { Write-Error "$file needs a DLL it doesn't ship with: $foreign" }
+}
 
 New-Item -ItemType Directory -Force "$root\dist" | Out-Null
 if (Test-Path $zip) { Remove-Item -Force $zip }

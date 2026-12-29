@@ -406,17 +406,17 @@ int main(int argc, char **argv) {
   CHECK(version_of(&b, a.uid).outdated == MC_SYNC_VERSION_OK);
 
   /* A capability flag: used only when both HELLOs name it. */
-  CHECK(mc_sync_test_last_features(a.sync) == 0);
+  CHECK(mc_sync_test_last_features(a.sync) == MC_FEAT_DEFAULT);
   mc_sync_set_test_version(a.sync, MC_PROTOCOL_VERSION, MC_PROTOCOL_MIN_VERSION, mc_version(), 1,
                            MC_FEAT_DEFAULT | MC_FEAT_BIT(MC_FEAT_TEST));
   CHECK(sync_now(&a, &b, NULL) == MC_OK);
-  CHECK(mc_sync_test_last_features(a.sync) == 0);
-  CHECK(mc_sync_test_last_features(b.sync) == 0);
+  CHECK(mc_sync_test_last_features(a.sync) == MC_FEAT_DEFAULT);
+  CHECK(mc_sync_test_last_features(b.sync) == MC_FEAT_DEFAULT);
   mc_sync_set_test_version(b.sync, MC_PROTOCOL_VERSION, MC_PROTOCOL_MIN_VERSION, mc_version(), 1,
                            MC_FEAT_DEFAULT | MC_FEAT_BIT(MC_FEAT_TEST));
   CHECK(sync_now(&b, &a, NULL) == MC_OK);
-  CHECK(mc_sync_test_last_features(a.sync) == MC_FEAT_BIT(MC_FEAT_TEST));
-  CHECK(mc_sync_test_last_features(b.sync) == MC_FEAT_BIT(MC_FEAT_TEST));
+  CHECK(mc_sync_test_last_features(a.sync) == (MC_FEAT_DEFAULT | MC_FEAT_BIT(MC_FEAT_TEST)));
+  CHECK(mc_sync_test_last_features(b.sync) == (MC_FEAT_DEFAULT | MC_FEAT_BIT(MC_FEAT_TEST)));
   as_current(&a);
   as_current(&b);
 

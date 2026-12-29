@@ -1,6 +1,6 @@
-/* Audio file decoding to interleaved f32 at the file's own rate and channel count: dr_libs
- * for FLAC, MP3, WAV and AIFF, opusfile for Opus. Shared by the player and the transcoder.
- * A decoder is used by one thread at a time; separate decoders are independent. */
+/* Audio file decoding to interleaved f32 at the file's own rate and channel count, by FFmpeg
+ * (third_party/ffmpeg): the formats of util/audio_format.h. Shared by the player and the
+ * transcoder. A decoder is used by one thread at a time; separate decoders are independent. */
 #ifndef MC_PLAYBACK_DECODER_H
 #define MC_PLAYBACK_DECODER_H
 

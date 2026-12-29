@@ -1800,6 +1800,10 @@ static void show_about(app *a) {
   adw_about_dialog_set_comments(d, comments->str);
   g_string_free(comments, TRUE);
   adw_about_dialog_set_website(d, WEBSITE);
+  adw_about_dialog_set_license_type(d, GTK_LICENSE_MIT_X11);
+  /* What FFmpeg's licence asks for (LICENSES.md). */
+  adw_about_dialog_add_link(d, mc_str(MC_STR_ABOUT_FFMPEG_SOURCE), mc_str(MC_STR_FFMPEG_SOURCE_URL));
+  adw_about_dialog_add_legal_section(d, "FFmpeg", mc_str(MC_STR_ABOUT_FFMPEG), GTK_LICENSE_LGPL_2_1, NULL);
   adw_dialog_present(about, GTK_WIDGET(a->win));
 }
 

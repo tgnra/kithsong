@@ -18,6 +18,8 @@ struct yyjson_val;
  * and its name in version.c, rather than a raised minimum version. */
 typedef enum mc_feature {
   MC_FEAT_TEST, /* "test": announced only when a test asks (mc_sync_set_test_version()) */
+  MC_FEAT_FORMATS, /* "formats": takes every format of util/audio_format.h, not just those
+                    * versions up to 1.0.7 know (mc_audio_format_basic()) */
   MC_FEAT_COUNT
 } mc_feature;
 

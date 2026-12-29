@@ -107,6 +107,8 @@ kithsong_test(test_import_dupes)
 kithsong_test(test_import_add)
 kithsong_test(test_delete)
 kithsong_test(test_organize)
+kithsong_test(test_decoder)
+target_link_libraries(test_decoder PRIVATE mc_ffmpeg)  # asks it which codecs it has
 kithsong_test(test_transcode)
 kithsong_test(test_encode_pool)
 kithsong_test(test_hash_ahead)

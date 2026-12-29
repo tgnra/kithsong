@@ -4,6 +4,7 @@
 <component type="desktop-application">
   <id>ng.kithso.Kithsong</id>
   <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
   <name>@KITHSONG_APP_NAME@</name>
   <summary>@KITHSONG_SUMMARY@</summary>
 @KITHSONG_SUMMARY_L10N@  <description>
