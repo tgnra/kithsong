@@ -2149,6 +2149,18 @@ static gboolean take_options(int *argc, char **argv, app *a, gboolean *demo) {
   return TRUE;
 }
 
+static void load_artists(gpointer user) {
+  (void)user;
+  artist_view_load();
+}
+
+/* The window's first frame is painted: now what it didn't need. In an idle, so the frame gets
+ * to the screen first. */
+static void on_first_paint(GdkFrameClock *clock, gpointer user) {
+  g_signal_handlers_disconnect_by_func(clock, on_first_paint, user);
+  g_idle_add_once(load_artists, NULL);
+}
+
 static void on_activate(GtkApplication *gapp, gpointer user) {
   app *a = user;
   if (a->win) { /* launched again: the app was already running */
@@ -2321,6 +2333,7 @@ static void on_activate(GtkApplication *gapp, gpointer user) {
   g_signal_connect(win, "notify::is-active", G_CALLBACK(on_active_changed), a);
   g_signal_connect(win, "destroy", G_CALLBACK(on_window_destroy), a);
   gtk_window_present(a->win);
+  g_signal_connect(gtk_widget_get_frame_clock(win), "after-paint", G_CALLBACK(on_first_paint), a);
   mc_perf_mark("window_shown");
   if (a->start_page || a->demo_playing) g_timeout_add(500, open_start_page, a); /* once the window has settled */
   if (a->first_run) first_run_present(win, on_first_run_done, a);

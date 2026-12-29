@@ -149,6 +149,7 @@ static struct {
   app *a;
   artist_view_callbacks cb;
   GtkWidget *stack; /* "none" status page | "list" | "artist" page */
+  gboolean loaded;  /* artist_view_load() has been called */
   GtkWidget *none;
   GListStore *artists;
   GtkSingleSelection *artist_selection;
@@ -199,6 +200,7 @@ static void changed(void) {
 
 /* An artist as the list has it, or NULL. */
 static ArtistItem *find_artist(const char *uid) {
+  artist_view_load();
   for (guint i = 0, n = g_list_model_get_n_items(G_LIST_MODEL(v.artists)); uid[0] && i < n; i++)
     if (!strcmp(artist_at(i)->uid, uid)) return artist_at(i);
   return NULL;
@@ -1194,6 +1196,12 @@ static void on_destroy(GtkWidget *widget, gpointer user) {
   memset(&v, 0, sizeof v);
 }
 
+static void on_map(GtkWidget *stack, gpointer user) {
+  (void)stack;
+  (void)user;
+  artist_view_load();
+}
+
 GtkWidget *artist_view_new(app *a, const artist_view_callbacks *cb) {
   v.a = a;
   v.cb = *cb;
@@ -1268,6 +1276,7 @@ GtkWidget *artist_view_new(app *a, const artist_view_callbacks *cb) {
   gtk_widget_insert_action_group(v.stack, "artist", G_ACTION_GROUP(actions));
   v.menu_actions = G_ACTION_GROUP(actions); /* the stack keeps it */
   g_object_unref(actions);
+  g_signal_connect(v.stack, "map", G_CALLBACK(on_map), NULL);
   g_signal_connect(v.stack, "destroy", G_CALLBACK(on_destroy), NULL);
   return v.stack;
 }
@@ -1326,8 +1335,14 @@ static void photos_update(void) {
   g_strlcpy(photos.lib_uid, mc_library_uid(lib), sizeof photos.lib_uid);
 }
 
+void artist_view_load(void) {
+  if (v.loaded || !v.stack) return;
+  v.loaded = TRUE; /* first, as the reload looks artists up too */
+  artist_view_reload();
+}
+
 void artist_view_reload(void) {
-  if (!v.stack) return;
+  if (!v.stack || !v.loaded) return; /* artist_view_load() will list what's there by then */
   photos_update();
   reload_list();
   if (v.open[0] && !open_name()) v.open[0] = '\0'; /* it left the library */
@@ -1346,6 +1361,7 @@ void artist_view_reload(void) {
 
 gboolean artist_view_open(const char *uid) {
   if (!v.stack || !uid || strlen(uid) >= MC_UID_STRLEN) return FALSE;
+  artist_view_load();
   char was[MC_UID_STRLEN];
   memcpy(was, v.open, sizeof was);
   g_strlcpy(v.open, uid, sizeof v.open);
@@ -1372,6 +1388,7 @@ const char *artist_view_artist(void) {
 }
 
 const char *artist_view_find(const char *name) {
+  artist_view_load();
   const char *found = NULL;
   for (guint i = 0, n = v.artists && name ? g_list_model_get_n_items(G_LIST_MODEL(v.artists)) : 0; i < n; i++) {
     ArtistItem *artist = artist_at(i);

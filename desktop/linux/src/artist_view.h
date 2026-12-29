@@ -37,8 +37,12 @@ GActionGroup *artist_view_actions(void);
 
 /* Lists the artists, and the open artist's albums, singles and tracks, from a->lib again,
  * keeping the list's place; if the open artist has gone, back to the list. Call whenever the
- * library changes. */
+ * library changes. Does nothing before artist_view_load(). */
 void artist_view_reload(void);
+/* Lists the artists for the first time; a no-op after that. The rows take long enough to build
+ * to hold up the window, so main.c calls this once it has painted. Showing the page or looking
+ * an artist up before then does it too. */
+void artist_view_load(void);
 
 /* Opens the page of the artist with uid. FALSE if the library hasn't got it. */
 gboolean artist_view_open(const char *uid);
