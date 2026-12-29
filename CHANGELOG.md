@@ -2,6 +2,29 @@
 
 What has been changed in each release of Kithsong, newest first.
 
+## 1.0.8
+
+### All Platforms
+
+- Plays, imports and syncs more formats: AAC and Apple Lossless (.m4a, .m4b, .aac), Ogg Vorbis and FLAC in Ogg (.ogg, .oga), WMA, Monkey's Audio (.ape), WavPack (.wv), Musepack (.mpc), TTA and DSD (.dsf, .dff)
+- FFmpeg now decodes every format, in a library of its own under the LGPL
+- Kithsong is now under the MIT licence
+- About (on Android, Open source licences) says that FFmpeg decodes the audio, and links to its source
+- Sync: devices on 1.0.7 or older aren't sent original files in the new formats, and are asked to update; Opus copies still go to them
+
+### Desktop
+
+- Linux: the window shows sooner on launch: sync, the Artists page and most cover decoding now wait until it has
+- Linux: the top bar and sidebar take on the colours of the playing track's cover, as on Windows
+- Linux: fixes icons missing or in the wrong style on KDE, and the Sync icon on GNOME
+- Sync: nearby devices in another sync group are greyed out, saying to leave this group first, and clicking one no longer asks it to pair
+- Windows: the Artists page scrolls smoothly while its pictures load
+
+### Android
+
+- Tablets: the background goes on under the navigation bar or taskbar, with nothing else drawn there
+- Sync: nearby devices in another sync group are greyed out, saying to leave this group first
+
 ## 1.0.7
 
 ### All Platforms

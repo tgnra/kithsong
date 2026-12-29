@@ -65,6 +65,11 @@ These are part of the program, so you don't need to install them, and a system u
 change them:
 
     curl, Mbed TLS, the Mozilla CA certificates (from curl.se), SQLite, TagLib, utfcpp,
-    miniaudio, dr_libs, stb, miniz, mdns, yyjson, Ogg, Opus, opusenc, opusfile
+    miniaudio, stb, miniz, mdns, yyjson, Opus, opusenc
+
+FFmpeg, which decodes the audio, comes with the program too, as a library of its own:
+lib/kithsong/libkithsong-ffmpeg.so. It's under the LGPL, version 2.1 or later, so you can put your
+own build of it there instead. Its source is at
+https://code.ffmpeg.org/FFmpeg/FFmpeg/src/tag/n9.1.
 
 Their licences are in share/licenses/ng.kithso.Kithsong.

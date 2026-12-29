@@ -660,8 +660,14 @@ needs nothing here. Unknown entities, fields and item kinds pass through, as des
   (`mc_session.features`, from `mc_feature` in `core/src/sync/version.h`). If older peers
   can simply go without a new feature, add a flag there instead of raising the minimum. The
   sender checks the flag before sending the new message or field, and a peer that doesn't
-  name it carries on as before. No feature needs one yet (`test` only exists for tests). The
-  `HELLO` keys `covers`, `files_plan` and `cancel` work the same way, and stay as they are.
+  name it carries on as before. The flags so far (`test` only exists for tests):
+  - `formats`: takes originals in every format import accepts. Versions up to 1.0.7 don't
+    name it, and know only FLAC, MP3, Opus, WAV and AIFF. A sender doesn't send them an
+    original in any other format: it answers a `FILE_REQ` for one with `FILE_ERR` `format`,
+    and one for Opus with a transcode, even where the original is lossy and small enough to
+    go as it is.
+
+  The `HELLO` keys `covers`, `files_plan` and `cancel` work the same way, and stay as they are.
 
 ### Applying rows
 
