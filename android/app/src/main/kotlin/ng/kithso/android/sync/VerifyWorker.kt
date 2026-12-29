@@ -27,7 +27,9 @@ import java.util.concurrent.TimeUnit
  */
 class VerifyWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
-        val syncer = (applicationContext as KithsongApp).syncer
+        val app = applicationContext as KithsongApp
+        if (app.closed) return Result.retry() // the library's card is out, or it's being moved
+        val syncer = app.syncer
         syncer.hold(Syncer.HOLDER_VERIFY)
         try {
             val status = withTimeoutOrNull(START_TIMEOUT_MS) { syncer.status.first { it.running || it.error != null } }

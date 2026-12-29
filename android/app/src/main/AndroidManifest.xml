@@ -84,6 +84,10 @@
             android:exported="false"
             android:foregroundServiceType="dataSync" />
         <service
+            android:name=".place.MoveService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+        <service
             android:name=".sync.SyncService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
@@ -109,7 +113,7 @@
         <!-- A play button (Bluetooth, say) with the process gone: the session goes on from the
              queue PlaybackService kept. -->
         <receiver
-            android:name="androidx.media3.session.MediaButtonReceiver"
+            android:name=".playback.PlayButtonReceiver"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MEDIA_BUTTON" />

@@ -688,6 +688,11 @@ char *mc_exe_path(void) {
   return NULL;
 }
 
+mc_status mc_volume_flush(const char *dir) {
+  (void)dir;
+  return MC_OK;
+}
+
 mc_status mc_file_info(const char *path, int64_t *size, int64_t *mtime_ms) {
   wchar_t *w = mc_win_path(path);
   if (!w) return MC_ERR_INVALID_ARG;
@@ -1013,6 +1018,29 @@ FILE *mc_fopen(const char *path, const char *mode) {
 
 int mc_file_flush(FILE *f) {
   return fflush(f) == 0 && fsync(fileno(f)) == 0 ? 0 : -1;
+}
+
+#if defined(__linux__) && !defined(__ANDROID__)
+extern int syncfs(int fd); /* unistd.h has it only with _GNU_SOURCE */
+#endif
+
+mc_status mc_volume_flush(const char *dir) {
+#ifdef __linux__
+#ifdef __ANDROID__
+  (void)dir;
+  sync(); /* syncfs() only came with Android 9 */
+#else
+  int fd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  if (fd < 0) return MC_ERR_IO;
+  int failed = syncfs(fd) != 0 && errno != ENOSYS;
+  close(fd);
+  if (failed) return MC_ERR_IO;
+#endif
+#else
+  (void)dir;
+  sync();
+#endif
+  return MC_OK;
 }
 
 FILE *mc_fopen_shared(const char *path) {

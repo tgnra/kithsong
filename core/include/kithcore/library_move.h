@@ -11,7 +11,7 @@
  * On the same volume the library's top-level folders and files are renamed into the new
  * folder, which is quick and needs no free space. Otherwise (or if a rename fails, e.g. on
  * a locked file) everything is copied, each copy's size is checked, the copied database is
- * opened and checked, settings are pointed at the new folder and saved, and only then are
+ * opened and checked, the copies are flushed to the volume, settings are pointed at the new folder and saved, and only then are
  * the old files removed. Until settings are saved a failure undoes everything: the old
  * library is left as it was and the partial copy is removed. The old folder itself is kept,
  * empty, as it may be a folder the user or the OS made (e.g. Music).

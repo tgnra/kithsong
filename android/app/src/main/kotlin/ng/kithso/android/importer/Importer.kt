@@ -209,6 +209,8 @@ open class Importer(
      * export is never imported as music. None: zips are all imported.
      */
     private val exports: LibraryExports? = null,
+    /** The library folder if it's on an SD card. */
+    private val cardLibrary: () -> File? = { null },
 ) {
     private val thread = Dispatchers.IO.limitedParallelism(1)
     private val state = MutableStateFlow<ImportProgress?>(null)
@@ -596,8 +598,8 @@ open class Importer(
     }
 
     private fun stagedFiles(): StagedFiles {
-        val exports = exports ?: return StagedFiles(context, root)
-        return StagedFiles(context, root, exports::probe)
+        val exports = exports ?: return StagedFiles(context, root, cardLibrary)
+        return StagedFiles(context, root, cardLibrary, exports::probe)
     }
 
     /**

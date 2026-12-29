@@ -36,6 +36,10 @@ JNI_FN(void, CoreSettings, nativeSetDeviceName, jlong handle, jstring name) {
   JNI_CHECK(mc_settings_set_device_name(settings_of(handle), cname));
 }
 
+JNI_FN(jstring, CoreSettings, nativeLibraryDir, jlong handle) {
+  return new_string(env, mc_settings_library_dir(settings_of(handle)));
+}
+
 JNI_FN(jstring, CoreSettings, nativeString, jlong handle, jstring key) {
   JNI_STR(ckey, key, NULL);
   return new_string(env, mc_settings_string(settings_of(handle), ckey));

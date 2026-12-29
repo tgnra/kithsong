@@ -730,6 +730,11 @@ static mc_status move_library(const char *src, const char *dst, mc_settings *set
     }
   }
   if (st == MC_OK) st = check_db(&m);
+  /* The old files go next, so the copies have to be on the volume, not just in memory. */
+  if (st == MC_OK && copied) {
+    st = mc_volume_flush(dst_full);
+    if (st == MC_OK && !mc_file_exists(dst_full)) st = MC_ERR_IO; /* a card pulled out meanwhile */
+  }
   if (st == MC_OK && settings) {
     st = mc_settings_set_library_dir(settings, dst);
     if (st == MC_OK) st = mc_settings_save(settings);

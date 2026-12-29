@@ -32,6 +32,8 @@ import java.io.IOException
 internal class StagedFiles(
     private val context: Context,
     private val root: File,
+    /** The library folder if it's on an SD card, not in the app's own storage as [root] is. */
+    private val cardLibrary: () -> File? = { null },
     private val probe: (Uri) -> ExportProbe = { ExportProbe.NotExport },
 ) {
     /** A library export found while planning: [name] as the user knows it. */
@@ -204,9 +206,13 @@ internal class StagedFiles(
      */
     suspend fun copy(batch: Batch, dir: File, onFile: suspend () -> Unit): File? {
         // The copy, and then the library's copy of it, both in the app's storage.
+        // With the library on a card, each has room for one.
         val free = StatFs(root.apply { mkdirs() }.path).availableBytes
-        if (batch.size * 2 + SPACE_MARGIN > free) {
-            problem(context.getString(R.string.import_no_space, batch.name, Formatter.formatShortFileSize(context, batch.size)))
+        val onCard = cardLibrary()?.let { StatFs(it.path).availableBytes }
+        val fits = if (onCard == null) batch.size * 2 + SPACE_MARGIN <= free else batch.size + SPACE_MARGIN <= minOf(free, onCard)
+        if (!fits) {
+            val why = if (onCard == null) R.string.import_no_space else R.string.import_no_space_once
+            problem(context.getString(why, batch.name, Formatter.formatShortFileSize(context, batch.size)))
             return null
         }
         var copied = 0

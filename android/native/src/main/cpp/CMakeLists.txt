@@ -21,6 +21,9 @@ target_sources(kithsong_jni PRIVATE jni_settings.c)
 # Exporting the library as a zip and restoring one (LibraryArchive), apart from jni_bridge.c.
 target_sources(kithsong_jni PRIVATE jni_archive.c)
 
+# Moving the library to another folder (LibraryMove), apart from jni_bridge.c.
+target_sources(kithsong_jni PRIVATE jni_move.c)
+
 # Deleting albums, artists and tracks (DeleteNatives), apart from jni_bridge.c.
 target_sources(kithsong_jni PRIVATE jni_delete.c)
 

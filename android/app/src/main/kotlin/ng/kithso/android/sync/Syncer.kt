@@ -245,8 +245,8 @@ data class SyncStatus(
  * starts nothing new by itself ([CoreSync.setAutomatic]), though it still serves a session
  * another device starts meanwhile, and sync stops as soon as it's idle.
  *
- * Synced files land in [source]'s library folder, in the app's own storage (the core writes
- * nowhere else, so never on an SD card). The library is read again after every session that
+ * Synced files land in [source]'s library folder, in the app's own storage or its folder on an SD
+ * card ([ng.kithso.android.place.LibraryPlaces]); the core writes nowhere else. The library is read again after every session that
  * brought or removed something, and now and then while files arrive. What files this phone
  * holds follows its profile ([profile], [editProfile]), which any member may edit.
  *

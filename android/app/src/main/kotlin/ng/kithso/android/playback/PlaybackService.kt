@@ -78,6 +78,8 @@ class PlaybackService : MediaLibraryService() {
     override fun onCreate() {
         super.onCreate()
         val app = application as KithsongApp
+        // The library's card is out, or it's being moved: no session, so nothing to connect to.
+        if (app.closed) return
         val settings = app.settings
         memory = QueueMemory(File(noBackupFilesDir, "queue"))
         val player = CoreMediaPlayer(

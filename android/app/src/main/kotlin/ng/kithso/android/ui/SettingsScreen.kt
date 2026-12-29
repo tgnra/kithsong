@@ -70,6 +70,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import ng.kithso.android.AppSettings
 import ng.kithso.android.KithsongApp
 import ng.kithso.android.archive.ExportLibraryRow
+import ng.kithso.android.place.LibraryPlaceRow
 import ng.kithso.core.NativeCore
 import ng.kithso.android.R
 import coil3.SingletonImageLoader
@@ -179,7 +180,14 @@ fun SettingsScreen(
 @Composable
 private fun StorageRows(binCount: Int?, onRecycleBin: () -> Unit, cleared: Int, onCleared: () -> Unit) {
     val context = LocalContext.current
-    ExportLibraryRow((context.applicationContext as KithsongApp).archiver)
+    val app = context.applicationContext as KithsongApp
+    // A test library stays where it is.
+    if (app.libraryDir == app.realLibraryDir) {
+        val importing by app.importer.progress.collectAsState()
+        val job by app.archiver.job.collectAsState()
+        LibraryPlaceRow(app, busy = importing?.phase?.isOver == false || job?.isOver == false)
+    }
+    ExportLibraryRow(app.archiver)
     // What was deleted here since the last sync, which can still be restored.
     if (binCount != null) ListItem(
         leadingContent = { Icon(Icons.Delete, contentDescription = null) },

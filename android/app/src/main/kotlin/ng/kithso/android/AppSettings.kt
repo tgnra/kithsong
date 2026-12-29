@@ -8,8 +8,8 @@ import ng.kithso.core.KithCoreException
 /**
  * The app's preferences, and what it remembers having asked for, in the core's settings.json
  * ([core]) as the desktops keep theirs; each change is saved at once. They were kept in [old]
- * before, and are moved from there once. The library folder isn't set: on a phone it's always
- * in the app's storage.
+ * before, and are moved from there once. The library folder isn't here, as these settings are
+ * backed up: see [ng.kithso.android.place.LibraryPlaces].
  */
 class AppSettings(private val core: CoreSettings, old: SharedPreferences) {
     init {

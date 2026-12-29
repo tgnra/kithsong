@@ -7,7 +7,12 @@ package ng.kithso.core
  * settings can't be loaded (a missing or unreadable file gives empty ones).
  */
 class CoreSettings(dir: String) : AutoCloseable {
-    private var handle = nativeLoad(dir)
+    internal var handle = nativeLoad(dir)
+        private set
+
+    /** The library folder a move ([LibraryMove]) last set, or null for none. */
+    val libraryDir: String?
+        @Synchronized get() = nativeLibraryDir(handle)
 
     /** The name this device shows to others, or null for none saved. */
     var deviceName: String?
@@ -57,6 +62,7 @@ class CoreSettings(dir: String) : AutoCloseable {
         @JvmStatic external fun nativeLoad(dir: String): Long
         @JvmStatic external fun nativeFree(handle: Long)
         @JvmStatic external fun nativeSave(handle: Long)
+        @JvmStatic external fun nativeLibraryDir(handle: Long): String?
         @JvmStatic external fun nativeDeviceName(handle: Long): String?
         @JvmStatic external fun nativeSetDeviceName(handle: Long, name: String?)
         @JvmStatic external fun nativeString(handle: Long, key: String): String?

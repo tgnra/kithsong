@@ -141,6 +141,9 @@ char *mc_open_path(const char *path);
 FILE *mc_fopen(const char *path, const char *mode);
 /* Writes f out to the disk itself, so it's still whole after a power cut: 0, or -1 with errno set. */
 int mc_file_flush(FILE *f);
+/* Writes what's cached of the volume holding dir to it, so files just copied there outlast a
+ * card pulled out or a power cut. MC_OK where there's no way to ask (Windows). */
+mc_status mc_volume_flush(const char *dir);
 /* The same as mc_fopen for reading a file for long, "rb": on Windows it can be renamed and deleted meanwhile,
  * as anywhere else, and what's read goes on being what was there. */
 FILE *mc_fopen_shared(const char *path);

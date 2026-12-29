@@ -22,6 +22,7 @@ What has been changed in each release of Kithsong, newest first.
 
 ### Android
 
+- Library location in Settings moves the whole library to an SD card, or back, when a card is in. With the library on a card that has been taken out, the app asks for it back, or can be reset
 - Tablets: the background goes on under the navigation bar or taskbar, with nothing else drawn there
 - Sync: nearby devices in another sync group are greyed out, saying to leave this group first
 

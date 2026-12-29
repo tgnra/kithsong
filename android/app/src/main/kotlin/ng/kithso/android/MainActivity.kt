@@ -25,6 +25,8 @@ import androidx.core.content.IntentCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import ng.kithso.android.archive.RestoreDialog
 import ng.kithso.android.importer.ImportSource
+import ng.kithso.android.place.ClosedScreen
+import ng.kithso.android.place.MoveResultDialog
 import ng.kithso.android.ui.App
 import ng.kithso.android.ui.KeyboardShortcuts
 import ng.kithso.android.ui.LocalShortcuts
@@ -52,6 +54,12 @@ class MainActivity : ComponentActivity() {
         }
 
         val app = application as KithsongApp
+        // The library is being moved, or its card is out: a screen that says so, and nothing else.
+        if (app.closed) {
+            app.mover?.start()
+            setContent { KithsongTheme { ClosedScreen(app) } }
+            return
+        }
         CoreTesting.mark("activity_created")
         window.decorView.display?.refreshRate?.let { CoreTesting.setRefreshHz(it.toDouble()) }
         // `adb shell am start -n ng.kithso.android/.MainActivity --ez fake true` shows made-up
@@ -111,6 +119,7 @@ class MainActivity : ComponentActivity() {
                         shortcuts = shortcuts,
                     )
                     RestoreDialog(app.archiver)
+                    MoveResultDialog(app.places)
                 }
             }
         }
@@ -138,6 +147,7 @@ class MainActivity : ComponentActivity() {
 
     // [leave] when the system has done the going: out of sight, or back to the other app.
     private fun afterSystemBack() {
+        if ((application as KithsongApp).closed) return
         val playback = (application as KithsongApp).playback
         if (playback.isPlaying) return
         playback.stop()
@@ -160,6 +170,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        if ((application as KithsongApp).closed) return
         importShared(intent)
         playSearch(intent)
     }

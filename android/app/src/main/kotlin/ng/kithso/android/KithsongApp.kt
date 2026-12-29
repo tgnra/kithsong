@@ -21,6 +21,10 @@ import ng.kithso.android.data.CoreLibrarySource
 import ng.kithso.android.data.FakeLibrary
 import ng.kithso.android.data.LibrarySource
 import ng.kithso.android.importer.Importer
+import ng.kithso.android.place.LibraryMover
+import ng.kithso.android.place.LibraryPlaces
+import ng.kithso.android.place.MoveService
+import ng.kithso.android.place.PlaceStep
 import ng.kithso.android.playback.FakePlayback
 import ng.kithso.android.playback.Playback
 import ng.kithso.android.playback.PlaybackService
@@ -47,11 +51,27 @@ import kotlinx.coroutines.runBlocking
 class KithsongApp : Application(), SingletonImageLoader.Factory {
     /**
      * The library folder: library.db and the music, which sync brings in. It's in the app's
-     * internal no-backup storage, never on an SD card: the music is far too big for Auto
-     * Backup, and a library.db restored onto a new phone would carry this phone's sync node id
-     * with it.
+     * internal no-backup storage, or in its folder on an SD card if the user moved it there
+     * ([places]): the music is far too big for Auto Backup, and a library.db restored onto a new
+     * phone would carry this phone's sync node id with it.
      */
-    val realLibraryDir: File get() = File(noBackupFilesDir, "library")
+    val realLibraryDir: File get() = places.current
+
+    /** Where the library is and can be. */
+    lateinit var places: LibraryPlaces
+        private set
+
+    /**
+     * Whether this process leaves the library alone, for its whole life: its SD card isn't in, or
+     * [mover] is moving it. Nothing below that needs the library is made then, so whatever the
+     * system can start by itself has to ask this first.
+     */
+    var closed = false
+        private set
+
+    /** Moves the library, in a process started for that. */
+    var mover: LibraryMover? = null
+        private set
 
     /**
      * The library this process runs on: [realLibraryDir], or a stress test library if one was
@@ -106,6 +126,7 @@ class KithsongApp : Application(), SingletonImageLoader.Factory {
         private set(value) {
             if (value == field) return
             field = value
+            if (closed) return
             if (value) syncer.hold(Syncer.HOLDER_APP) else syncer.release(Syncer.HOLDER_APP)
         }
 
@@ -132,6 +153,21 @@ class KithsongApp : Application(), SingletonImageLoader.Factory {
         val other = settings.stressLibrary.takeIf { BuildConfig.TESTING_TOOLS }
         demoLibrary = other != null && CoreTesting.isDemoComplete(other)
         stressDir = other?.takeIf { CoreTesting.isComplete(it) || demoLibrary }?.let(::File)
+        places = LibraryPlaces(this)
+        val step = if (stressDir == null) places.start() else PlaceStep.Open()
+        if (step !is PlaceStep.Open) {
+            closed = true
+            if (step is PlaceStep.Move) {
+                mover = LibraryMover(this, places, step, MainScope()) { state ->
+                    if (!isVisible) MoveService.showOutcome(this, state)
+                    startAgain()
+                }
+            }
+            watchVisibility()
+            return
+        }
+        // Whoever has files open on a card that's taken out is killed; this goes first, and tidily.
+        if (stressDir == null && places.onCard) places.watch(::startAgain)
         val core = CoreLibrarySource(
             libraryDir,
             playlistArtDir,
@@ -184,10 +220,18 @@ class KithsongApp : Application(), SingletonImageLoader.Factory {
             },
             MainScope(),
         )
-        importer = Importer(this, core, MainScope(), exports = archiver)
+        importer = Importer(this, core, MainScope(), exports = archiver, cardLibrary = { libraryDir.takeIf { stressDir == null && places.onCard } })
         scrobbling = Scrobbling(libraryDir, File(noBackupFilesDir, "sync"), settings, MainScope())
         testing = Testing(this, noBackupFilesDir, settings, MainScope())
         CoreTesting.mark("app_created")
+        watchVisibility()
+        // Cancel jobs older versions scheduled: background sync (up to 0.4.2) and audio
+        // analysis (up to 0.9.4). These can go once nobody upgrades from those versions.
+        WorkManager.getInstance(this).cancelUniqueWork(OLD_SYNC_WORK)
+        WorkManager.getInstance(this).cancelUniqueWork(OLD_ANALYSIS_WORK)
+    }
+
+    private fun watchVisibility() {
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) {
                 isVisible = true
@@ -197,17 +241,13 @@ class KithsongApp : Application(), SingletonImageLoader.Factory {
                 isVisible = false
             }
         })
-        // Cancel jobs older versions scheduled: background sync (up to 0.4.2) and audio
-        // analysis (up to 0.9.4). These can go once nobody upgrades from those versions.
-        WorkManager.getInstance(this).cancelUniqueWork(OLD_SYNC_WORK)
-        WorkManager.getInstance(this).cancelUniqueWork(OLD_ANALYSIS_WORK)
     }
 
     // The system language changed: the core's text follows it, and the library is read again
     // for the "Unknown artist" in it.
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        if (NativeCore.followLocale(newConfig)) (library as? CoreLibrarySource)?.refresh()
+        if (NativeCore.followLocale(newConfig) && !closed) (library as? CoreLibrarySource)?.refresh()
     }
 
     /**
@@ -218,6 +258,11 @@ class KithsongApp : Application(), SingletonImageLoader.Factory {
         val intent = packageManager.getLaunchIntentForPackage(packageName) ?: return
         startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
         Runtime.getRuntime().exit(0)
+    }
+
+    // As [restart], but out of sight the process just goes, and the app opens with the library next time.
+    private fun startAgain() {
+        if (isVisible) restart() else Runtime.getRuntime().exit(0)
     }
 
     // What other devices call this phone unless it's renamed: the name set in the system
