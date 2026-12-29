@@ -166,6 +166,7 @@ internal fun RailLayout(
                 pageContent, openFromBase, onOpen, banner, library, source, actions, importPickers, focus,
                 Modifier.weight(1f).fillMaxHeight().coveredIf(covered),
                 pageTop = WindowInsets.statusBars,
+                pageBottom = navigationButtons(),
             )
         }
         dock(

@@ -197,8 +197,8 @@ static void pair_started(mc_status st, const char *name, const char *address) {
   g_free(text);
 }
 
-/* A nearby device was picked on the Sync page. Even one in another group: pairing then says
- * why it can't. */
+/* A nearby device was picked on the Sync page. One in another group than ours isn't asked: its
+ * row, which says why, may not have been greyed out yet. */
 static void pair_nearby(void *user, const char *picked) {
   (void)user;
   mc_sync *sync = sync_bridge_get();
@@ -209,11 +209,20 @@ static void pair_nearby(void *user, const char *picked) {
   }
   char uid[MC_UID_STRLEN], *name = NULL;
   g_strlcpy(uid, picked, sizeof uid); /* the row goes when the page refreshes */
+  gboolean other_group = FALSE;
   mc_sync_nearby_list *nearby = NULL;
   if (mc_sync_list_nearby(sync, &nearby) == MC_OK) {
-    for (int i = 0; i < nearby->count && !name; i++)
-      if (!strcmp(nearby->items[i].uid, uid)) name = g_strdup(nearby->items[i].name ? nearby->items[i].name : "");
+    for (int i = 0; i < nearby->count && !name; i++) {
+      if (strcmp(nearby->items[i].uid, uid)) continue;
+      name = g_strdup(nearby->items[i].name ? nearby->items[i].name : "");
+      other_group = nearby->items[i].in_other_group;
+    }
     mc_sync_nearby_list_free(nearby);
+  }
+  if (other_group) {
+    schedule_refresh();
+    g_free(name);
+    return;
   }
   mc_status st = mc_sync_pair_request(sync, uid);
   pair_started(st, name, NULL);

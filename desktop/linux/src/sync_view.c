@@ -368,14 +368,21 @@ static GtkWidget *member_row(const mc_sync_device *dev) {
                     busy_index(dev->uid) >= 0, !dev->online, TRUE);
 }
 
-/* A nearby device's row: whether it's in another group, and why pairing with it can't work
- * (its version) or might not (reach). */
+/* A nearby device's row, and why pairing with it can't work (its version) or might not
+ * (reach). One in another group than ours is greyed out and can't be picked: one of the two
+ * has to leave its group first. */
 static GtkWidget *nearby_row(const mc_sync_nearby *dev) {
   char warning[512] = "";
   if (dev->version.outdated != MC_SYNC_VERSION_OK) mc_sync_version_text(dev->name, &dev->version, warning, sizeof warning);
   else mc_sync_reach_text(g_sv.sync, dev->uid, dev->name, 1, warning, sizeof warning);
-  return device_row(dev->uid, dev->kind, dev->name, dev->in_other_group ? mc_str(MC_STR_DEVICE_OTHER_GROUP_TIP) : NULL,
-                    warning[0] ? warning : NULL, FALSE, FALSE, FALSE);
+  GtkWidget *row = device_row(dev->uid, dev->kind, dev->name,
+                              dev->in_other_group ? mc_str(MC_STR_DEVICE_OTHER_GROUP) : NULL,
+                              warning[0] ? warning : NULL, FALSE, FALSE, FALSE);
+  if (dev->in_other_group) {
+    gtk_widget_set_sensitive(row, FALSE);
+    gtk_widget_add_css_class(row, "other-group"); /* keeps what it says readable */
+  }
+  return row;
 }
 
 /* Reads this computer's place in the group from sync, and lists the other members (online

@@ -505,7 +505,9 @@ open class Syncer(
     }
 
     /** Asks [device], seen on the network, to pair. Its code is then typed in with [enterCode]. */
-    fun pair(device: NearbyDevice) = startPairing(device.name) { it.pairRequest(device.uid) }
+    fun pair(device: NearbyDevice) {
+        if (!device.inOtherGroup) startPairing(device.name) { it.pairRequest(device.uid) }
+    }
 
     /** Asks the device at [host] to pair, for networks where discovery doesn't reach it. */
     fun pair(host: String, port: Int) = startPairing(host) { it.pairRequestAddress(host, port) }

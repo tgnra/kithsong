@@ -99,6 +99,7 @@ static const char css[] =
    * the corner between those rounded. */
   ".frame-backdrop { background-color: @sidebar_bg_color; }"
   ".frame-split > .sidebar-pane { background: none; border: none; box-shadow: none; }"
+  "row.other-group label.subtitle:disabled { filter: none; opacity: 1; color: alpha(currentColor, 0.75); }"
   ".frame-pages { background-color: @window_bg_color; border: 0 solid @headerbar_shade_color; border-top-width: 1px; }"
   ".frame-pages:dir(ltr) { border-left-width: 1px; border-top-left-radius: 12px; }"
   ".frame-pages:dir(rtl) { border-right-width: 1px; border-top-right-radius: 12px; }";

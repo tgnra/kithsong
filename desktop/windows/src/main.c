@@ -1540,8 +1540,8 @@ static void pair_started(mc_status st, const wchar_t *name, const wchar_t *addre
   message_dialog(g_app.wnd, mc_wstr(MC_STR_PAIR_DEVICE), text, MB_ICONINFORMATION);
 }
 
-/* Asks nearby device clicked, on the Sync page, to pair. Even one in another group: pairing
- * then says why it can't. */
+/* Asks nearby device clicked, on the Sync page, to pair. One in another group than ours
+ * isn't asked: its row, which says why, may not have been greyed out yet. */
 static void pair_nearby_uid(const char *clicked) {
   mc_sync *sync = sync_bridge_get();
   if (!clicked) return;
@@ -1552,14 +1552,21 @@ static void pair_nearby_uid(const char *clicked) {
   char uid[MC_UID_STRLEN];
   snprintf(uid, sizeof uid, "%s", clicked); /* the page's copy goes when it refreshes */
   wchar_t *name = NULL;
+  BOOL other_group = FALSE;
   mc_sync_nearby_list *nearby = NULL;
   if (mc_sync_list_nearby(sync, &nearby) == MC_OK) {
     for (int i = 0; i < nearby->count; i++)
       if (!strcmp(nearby->items[i].uid, uid)) {
         name = wstr_dup_from_utf8(nearby->items[i].name ? nearby->items[i].name : "");
+        other_group = nearby->items[i].in_other_group != 0;
         break;
       }
     mc_sync_nearby_list_free(nearby);
+  }
+  if (other_group) {
+    schedule_refresh();
+    free(name);
+    return;
   }
   mc_status st = mc_sync_pair_request(sync, uid);
   pair_started(st, name, NULL);

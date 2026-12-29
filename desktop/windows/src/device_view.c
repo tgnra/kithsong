@@ -123,6 +123,7 @@ typedef struct panel {
 typedef struct dev_row {
   char uid[MC_UID_STRLEN];
   BOOL nearby;
+  BOOL other_group; /* a nearby one in another group than ours: greyed out, as it can't pair */
   mc_device_kind kind;
   BOOL warning; /* something's wrong with it: its details say what */
   wchar_t name[MC_SYNC_DEVICE_NAME_MAX + 1];
@@ -506,12 +507,13 @@ static void add_nearby(const mc_sync_nearby *n) {
   dev_row *r = add_row(n->uid, n->name, n->kind);
   if (!r) return;
   r->nearby = TRUE;
+  r->other_group = n->in_other_group != 0;
   char text[512];
-  if (n->version.outdated != MC_SYNC_VERSION_OK) {
+  if (r->other_group) {
+    swprintf(r->detail, sizeof r->detail / sizeof *r->detail, L"%ls", mc_wstr(MC_STR_DEVICE_OTHER_GROUP));
+  } else if (n->version.outdated != MC_SYNC_VERSION_OK) {
     mc_sync_version_text(n->name, &n->version, text, sizeof text);
     wstr_from_utf8(r->detail, sizeof r->detail / sizeof *r->detail, text);
-  } else if (n->in_other_group) {
-    swprintf(r->detail, sizeof r->detail / sizeof *r->detail, L"%ls", mc_wstr(MC_STR_DEVICE_OTHER_GROUP_TIP));
   }
 }
 
@@ -769,6 +771,8 @@ static void update_rows(void) {
     else swprintf(text, 512, L"%ls", r->name);
     GetWindowTextW(g_dv.dev_btns[i], have, 512);
     if (wcscmp(have, text)) SetWindowTextW(g_dv.dev_btns[i], text);
+    if (r->other_group && GetFocus() == g_dv.dev_btns[i]) SetFocus(g_dv.add); /* a disabled button would keep the keyboard */
+    EnableWindow(g_dv.dev_btns[i], !r->other_group);
     InvalidateRect(g_dv.dev_btns[i], NULL, FALSE); /* its marks may have changed */
   }
   wchar_t unpaired[64];
@@ -2583,8 +2587,8 @@ BOOL device_view_on_command(int id, int code) {
       if (id >= ID_DEV_ROW && id <= ID_DEV_ROW_LAST) {
         const dev_row *r = id - ID_DEV_ROW < g_dv.ndevs ? &g_dv.devs[id - ID_DEV_ROW] : NULL;
         if (code != BN_CLICKED || !r) return TRUE;
-        if (r->nearby && g_dv.host.pair) g_dv.host.pair(r->uid);
-        else if (!r->nearby) show_member(r->uid);
+        if (!r->nearby) show_member(r->uid);
+        else if (!r->other_group && g_dv.host.pair) g_dv.host.pair(r->uid);
         return TRUE;
       }
       return id >= ID_DEV_SYNC_NOW && id < ID_DEV_FIREWALL;
@@ -2628,13 +2632,15 @@ BOOL device_view_on_notify(const NMHDR *nm, LRESULT *result) {
 }
 
 /* A device's row: its kind's icon, its name and what it says under it, and at its end Sync
- * while a session with it runs, else Warning while something's wrong with it. */
+ * while a session with it runs, else Warning while something's wrong with it. In grey for one
+ * in another group. */
 static void draw_dev_row(canvas *c, const RECT *rc, int i, control_state state) {
   canvas_clear(c, rc, theme.bg, 255);
   if (i >= g_dv.ndevs) return;
   const dev_row *r = &g_dv.devs[i];
   COLORREF color = theme_draw_state(c, rc, scale(6), state);
   COLORREF dim = color == theme.text ? theme.text2 : color;
+  if (r->other_group) color = theme.text3;
   static const wchar_t icons[] = {[MC_DEVICE_DESKTOP] = 0xE977, /* PC */
                                   [MC_DEVICE_PHONE] = 0xE8EA};  /* CellPhone */
   wchar_t icon = (unsigned)r->kind <= (unsigned)MC_DEVICE_PHONE ? icons[r->kind] : icons[0];

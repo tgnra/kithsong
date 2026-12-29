@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.exclude
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.tappableElement
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -146,6 +148,13 @@ internal fun useWindowLayout(shape: WindowShape): WindowLayout {
     }
 }
 
+/**
+ * A navigation bar with buttons, which on a tablet may be the taskbar: the layout's background goes
+ * on beneath it, and the content ends above. Pages do go under a gesture handle, as on the phone.
+ */
+@Composable
+internal fun navigationButtons(): WindowInsets = WindowInsets.tappableElement.only(WindowInsetsSides.Bottom)
+
 /** No insets, for a page whose side or top something else keeps clear of the system bars. */
 internal val NoInsets = WindowInsets(0, 0, 0, 0)
 
@@ -229,7 +238,7 @@ internal fun TabletLayout(
 ) {
     val density = LocalDensity.current
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
-    val bottomPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val bottomPadding = WindowInsets.navigationBars.exclude(WindowInsets.tappableElement).asPaddingValues().calculateBottomPadding()
     val startInset = WindowInsets.safeDrawing.only(WindowInsetsSides.Start)
     val startPx = (if (rtl) startInset.getRight(density, LayoutDirection.Rtl) else startInset.getLeft(density, LayoutDirection.Ltr)).toFloat()
     val windowWidthPx = LocalWindowInfo.current.containerSize.width.toFloat()
@@ -261,7 +270,7 @@ internal fun TabletLayout(
                     onMenu = onTrackMenu,
                     modifier = Modifier.coveredIf(covered).focusArea(focus.topBar),
                 )
-                Row(Modifier.weight(1f).fillMaxWidth()) {
+                Row(Modifier.weight(1f).fillMaxWidth().windowInsetsPadding(navigationButtons())) {
                     CompositionLocalProvider(LocalTabExit provides focus.sidebarExit) {
                         Sidebar(
                             section,
@@ -341,6 +350,7 @@ internal fun TabletContent(
     focus: TabletFocus,
     modifier: Modifier,
     pageTop: WindowInsets = NoInsets,
+    pageBottom: WindowInsets? = null,
     backdrops: Boolean = true,
 ) {
     BoxWithConstraints(modifier) {
@@ -355,7 +365,7 @@ internal fun TabletContent(
         val paneStart = if (atFold) span.end else width - PaneWidth
         val end = WindowInsets.safeDrawing.only(WindowInsetsSides.End)
         // Whatever's at the window's edge keeps clear of what's there; the pane, when it's showing, is.
-        val baseChrome = PageChrome(top = pageTop, sides = if (split) NoInsets else end, back = PageBack.None, inTablet = true, backdrop = backdrops)
+        val baseChrome = PageChrome(top = pageTop, sides = if (split) NoInsets else end, back = PageBack.None, inTablet = true, backdrop = backdrops, bottom = pageBottom)
         // The top page over the base, and the pane's top page, which the keyboard's focus goes to.
         val overlay = open.lastOrNull { !it.leaving && it != root && !(split && it.page is Page.Collection) }?.id
         val paneTop = if (split) paneLayers.lastOrNull { !it.leaving }?.id else null
@@ -377,7 +387,7 @@ internal fun TabletContent(
                                     .coveredIf(root.id != top?.id)
                                     .focusArea(focus.base, covered = overlay != null, onGone = toContent),
                             ) {
-                                pageContent(root.page, bottomPadding, openFromBase, close)
+                                Box(Modifier.aboveBar()) { pageContent(root.page, bottomPadding, openFromBase, close) }
                             }
                         }
                     } else {
@@ -546,7 +556,14 @@ private fun PageLayer(
         backEnabled = layer.id == top?.id && !covered,
         modifier = Modifier.coveredIf(layer.id != top?.id).then(modifier),
     ) { dismiss ->
-        pageContent(layer.page, bottomPadding, onOpen, dismiss)
+        // A track list has its art's backdrop, which it draws beneath the bar itself.
+        if (layer.page is Page.Collection || LocalPageChrome.current.bottom == null) {
+            pageContent(layer.page, bottomPadding, onOpen, dismiss)
+        } else {
+            Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface).aboveBar()) {
+                pageContent(layer.page, bottomPadding, onOpen, dismiss)
+            }
+        }
     }
 }
 
@@ -582,7 +599,7 @@ private fun LibraryPage(
     val toBackdrop = { colors: List<ArtColor> -> backdropColors = colors }
     Surface(color = MaterialTheme.colorScheme.surface, modifier = modifier.fillMaxSize()) {
         if (LocalPageChrome.current.backdrop) ArtBackdrop(backdropColors, Modifier.fillMaxSize())
-        Column(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize().aboveBar()) {
             banner?.invoke(Modifier.windowInsetsPadding(pageTop).windowInsetsPadding(sides).padding(start = BrowseGutter, end = BrowseGutter, top = 12.dp))
             val page = Modifier.weight(1f).fillMaxWidth()
             when (section) {

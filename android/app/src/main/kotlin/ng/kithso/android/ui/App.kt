@@ -2,8 +2,12 @@ package ng.kithso.android.ui
 
 import android.app.Activity
 import android.media.AudioManager
+import android.os.Build
 import android.util.Log
 import android.widget.Toast
+import androidx.activity.compose.LocalActivity
+import androidx.compose.foundation.layout.exclude
+import androidx.compose.foundation.layout.tappableElement
 import androidx.compose.runtime.withFrameNanos
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -173,9 +177,16 @@ fun App(
         nav.top?.page == Page.Settings -> DockShows.About
         else -> DockShows.Player
     }
-    // Lists end clear of the dock, which sits above the navigation bar.
+    // Lists end clear of the dock, which sits above the navigation bar. The tablet and rail
+    // layouts' pages end above a bar with buttons ([navigationButtons]), so only what's left
+    // of it, a gesture handle's, is theirs to keep clear of. Their background goes on beneath the
+    // bar, without the shade the system would put behind its buttons.
     var miniPlayerHeight by remember { mutableIntStateOf(0) }
-    val navigationBar = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val phone = layout == WindowLayout.Phone
+    val navigationBar = (if (phone) WindowInsets.navigationBars else WindowInsets.navigationBars.exclude(WindowInsets.tappableElement))
+        .asPaddingValues().calculateBottomPadding()
+    val window = LocalActivity.current?.window
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) SideEffect { window?.isNavigationBarContrastEnforced = phone }
     val bottomPadding = if (tablet) navigationBar
     else navigationBar + with(LocalDensity.current) { miniPlayerHeight.toDp() } + MiniPlayerMargin * 2
 

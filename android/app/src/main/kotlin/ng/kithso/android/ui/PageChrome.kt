@@ -5,9 +5,11 @@ import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Modifier
 
 /** What a page's button at the top left does, where [PageChrome] says. */
 enum class PageBack {
@@ -28,6 +30,8 @@ enum class PageBack {
  * [pageTop] and [pageSides], rather than the window's insets, which a [WindowInsets] read as
  * padding values can't be told have been taken care of. [back] is what its back button does,
  * and [inTablet] says it's in the tablet layout, where an album grid keeps clear of a fold.
+ * [bottom] is a navigation bar with buttons under the page, which on a tablet may be the taskbar:
+ * the page's background goes on beneath it, but its content ends above ([aboveBar]).
  * [backdrop]: whether a page has its art backdrop ([ng.kithso.android.ui.theme.ArtBackdrop]);
  * the tablet layout's pages don't, as its top bar has the playing track's instead.
  */
@@ -38,6 +42,7 @@ data class PageChrome(
     val back: PageBack = PageBack.Back,
     val inTablet: Boolean = false,
     val backdrop: Boolean = true,
+    val bottom: WindowInsets? = null,
 )
 
 /** The phone's: the window's insets, and a back button. */
@@ -50,3 +55,7 @@ fun pageTop(): WindowInsets = LocalPageChrome.current.top ?: WindowInsets.status
 /** What a page's content keeps clear of at the sides: a camera cutout or navigation bar, on the phone. */
 @Composable
 fun pageSides(): WindowInsets = LocalPageChrome.current.sides ?: WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)
+
+/** Ends what it's on above [PageChrome.bottom], for a page's content over its background. */
+@Composable
+fun Modifier.aboveBar(): Modifier = LocalPageChrome.current.bottom?.let { windowInsetsPadding(it) } ?: this

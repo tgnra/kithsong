@@ -45,6 +45,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
@@ -274,8 +275,8 @@ fun SyncScreen(
 private const val THIS_DEVICE = ""
 
 /**
- * The devices on this network that aren't in the group, to pair with ([onPair] after asking),
- * and Add device by address ([onAdd]). While there are none it says it's looking, outside a
+ * The devices on this network that aren't in the group, to pair with ([onPair] after asking), or
+ * greyed out while they're in another, as one of the two has to leave its group first; and Add device by address ([onAdd]). While there are none it says it's looking, outside a
  * group or when they were asked for ([asked]).
  */
 @Composable
@@ -289,14 +290,15 @@ private fun UnpairedRows(
 ) {
     Column {
         for (device in status.nearby) {
+            // What it says under its name stays readable.
+            val grey = if (device.inOtherGroup) Modifier.alpha(0.38f) else Modifier
             ListItem(
-                leadingContent = { Icon(device.kind.icon, contentDescription = null) },
-                headlineContent = { Text(device.name) },
+                leadingContent = { Icon(device.kind.icon, contentDescription = null, modifier = grey) },
+                headlineContent = { Text(device.name, modifier = grey) },
                 supportingContent = {
                     Text(
-                        device.versionText.ifEmpty {
-                            stringResource(if (device.inOtherGroup) R.string.device_in_other_group else R.string.device_tap_to_pair)
-                        },
+                        if (device.inOtherGroup) stringResource(R.string.device_other_group)
+                        else device.versionText.ifEmpty { stringResource(R.string.device_tap_to_pair) },
                     )
                 },
                 colors = colors,

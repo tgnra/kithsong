@@ -306,7 +306,7 @@ fun DetailScreen(
                 contentPadding = pageSides()
                     .add(WindowInsets(bottom = bottomPadding))
                     .asPaddingValues(),
-                modifier = Modifier.fillMaxSize().then(gridFold.modifier),
+                modifier = Modifier.fillMaxSize().aboveBar().then(gridFold.modifier),
             ) {
                 item(key = "header", contentType = "header") {
                     DetailHeader(
@@ -487,6 +487,7 @@ fun DetailScreen(
                 // Below the row with the back button and the menu.
                 modifier = Modifier
                     .matchParentSize()
+                    .aboveBar()
                     .windowInsetsPadding(sides)
                     .padding(top = with(density) { statusBarPx.toDp() } + DetailBarHeight + 8.dp, bottom = bottomPadding + 8.dp, end = 2.dp),
             )
