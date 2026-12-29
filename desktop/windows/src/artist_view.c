@@ -26,7 +26,7 @@
 #include "waiting_banner.h"
 #include "wstr.h"
 
-#define WM_APP_COVER (WM_APP + 22) /* decode the next cover */
+#define WM_APP_COVER (WM_APP + 22) /* from the loader thread: loader.done is ready */
 #define WM_APP_PHOTO (WM_APP + 23) /* an artist's photo came or went: reload */
 
 /* An artist's page's strips of tiles, in order down the page. */
@@ -121,7 +121,6 @@ static struct {
   int text_h, title_h;
   canvas buf;
   scroller scroll; /* the list */
-  IWICImagingFactory *wic;
 
   mc_library *lib;
   BOOL stale;       /* reload when next painted */
@@ -140,7 +139,8 @@ static struct {
   picture open_pic;
   wchar_t summary[128]; /* "12 albums · 140 tracks" */
   strip strips[NUM_STRIPS];
-  BOOL cover_posted; /* WM_APP_COVER is on its way */
+  BOOL cover_busy; /* the loader has a job, or its WM_APP_COVER is on its way */
+  UINT cover_gen;  /* bumped when cover files change, so one read before that is dropped */
   char opened_album[MC_UID_STRLEN];
   int play_index; /* the single ARN_PLAY_SINGLE was last sent for */
   track_list_request req;
@@ -164,6 +164,32 @@ static struct {
   BOOL dragging;
   char drop_target[MC_UID_STRLEN];
 } v;
+
+/* A picture to decode, and once the loader has, the result. It's for the artist or tile with
+ * uid, if that still shows this picture by then. */
+typedef enum { COVER_PAGE, COVER_TILE, COVER_ROW } cover_kind;
+typedef struct cover_job {
+  cover_kind kind;
+  char uid[MC_UID_STRLEN];
+  wchar_t *path; /* the photo, or the cover's folder */
+  BOOL photo;
+  int64_t photo_mtime;
+  int size, radius;
+  UINT gen;
+  HBITMAP bmp; /* NULL if it couldn't be decoded */
+  const uint32_t *pixels;
+} cover_job;
+
+/* The loader thread, which decodes one picture at a time. The UI thread picks each one as the
+ * last comes back, so what's in view by then goes first. */
+static struct {
+  HANDLE thread;
+  CRITICAL_SECTION lock;
+  CONDITION_VARIABLE wake;
+  cover_job *job;  /* the next, or NULL */
+  cover_job *done; /* the last, until on_cover() takes it */
+  BOOL quit;
+} loader;
 
 /* Outside v, which is cleared when the window goes: elements clients still hold use it. */
 static uia_host ui;
@@ -417,6 +443,8 @@ static void update_hot(void) {
 }
 
 static void request_covers(void);
+static BOOL same_wstr(const wchar_t *a, const wchar_t *b);
+static int find_artist(const char *uid);
 static void ui_changed(void);
 
 static void on_scrolled(void) {
@@ -525,73 +553,166 @@ static void trim_pictures(void) {
     if ((i < first || i > last) && v.artists[i].pic.size) free_picture(&v.artists[i].pic);
 }
 
+static void free_job(cover_job *j) {
+  if (!j) return;
+  if (j->bmp) DeleteObject(j->bmp);
+  free(j->path);
+  free(j);
+}
+
+static cover_job *new_job(cover_kind kind, const char *uid, const wchar_t *dir, const wchar_t *photo,
+                          int64_t photo_mtime, int size, int radius) {
+  cover_job *j = calloc(1, sizeof *j);
+  if (!j) return NULL;
+  j->kind = kind;
+  memcpy(j->uid, uid, sizeof j->uid);
+  j->path = _wcsdup(photo ? photo : dir);
+  j->photo = photo != NULL;
+  j->photo_mtime = photo_mtime;
+  j->size = size;
+  j->radius = radius;
+  j->gen = v.cover_gen;
+  if (j->path) return j;
+  free_job(j);
+  return NULL;
+}
+
+/* What to decode next: the open artist's picture, then their tiles; or the pictures of the
+ * list's rows in view. NULL for nothing. */
+static cover_job *next_job(void) {
+  int size = scale(PAGE_PICTURE);
+  if (is_open() && wants_picture(&v.open_pic, v.open_cover_dir, v.open_photo, size))
+    return new_job(COVER_PAGE, v.open_uid, v.open_cover_dir, v.open_photo, v.open_photo_mtime, size, size / 2);
+  for (int i = 0, n = num_tiles(); i < n; i++) {
+    const tile *t = tile_at(i);
+    if (wants_cover(t)) return new_job(COVER_TILE, t->uid, t->cover_dir, NULL, 0, scale(TILE_W), scale(COVER_RADIUS));
+  }
+  int row = wanted_row();
+  if (row < 0) return NULL;
+  const artist_row *r = &v.artists[row];
+  size = scale(ROW_PICTURE);
+  return new_job(COVER_ROW, r->uid, r->cover_dir, r->photo, r->photo_mtime, size, size / 2);
+}
+
 static void request_covers(void) {
-  if (v.cover_posted) return;
+  if (v.cover_busy || !loader.thread) return;
   trim_pictures();
-  BOOL any = is_open() && wants_picture(&v.open_pic, v.open_cover_dir, v.open_photo, scale(PAGE_PICTURE));
-  for (int i = 0, n = num_tiles(); !any && i < n; i++) any = wants_cover(tile_at(i));
-  if (any || wanted_row() >= 0) v.cover_posted = PostMessageW(v.wnd, WM_APP_COVER, 0, 0);
+  cover_job *j = next_job();
+  if (!j) return;
+  v.cover_busy = TRUE;
+  EnterCriticalSection(&loader.lock);
+  loader.job = j;
+  LeaveCriticalSection(&loader.lock);
+  WakeConditionVariable(&loader.wake);
 }
 
-static BOOL have_wic(void) {
-  if (!v.wic)
-    CoCreateInstance(&CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER, &IID_IWICImagingFactory, (void **)&v.wic);
-  return v.wic != NULL;
+static DWORD WINAPI loader_main(void *arg) {
+  HWND wnd = arg;
+  CoInitializeEx(NULL, COINIT_MULTITHREADED);
+  IWICImagingFactory *wic = NULL;
+  CoCreateInstance(&CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER, &IID_IWICImagingFactory, (void **)&wic);
+  for (;;) {
+    EnterCriticalSection(&loader.lock);
+    while (!loader.quit && !loader.job) SleepConditionVariableCS(&loader.wake, &loader.lock, INFINITE);
+    BOOL quit = loader.quit;
+    cover_job *j = quit ? NULL : loader.job;
+    if (j) loader.job = NULL;
+    LeaveCriticalSection(&loader.lock);
+    if (quit) break;
+    if (wic)
+      j->bmp = j->photo ? cover_decode_file(wic, j->path, j->size, j->radius, &j->pixels)
+                        : cover_decode(wic, j->path, j->size, j->radius, &j->pixels);
+    EnterCriticalSection(&loader.lock);
+    loader.done = j;
+    LeaveCriticalSection(&loader.lock);
+    PostMessageW(wnd, WM_APP_COVER, 0, 0);
+  }
+  if (wic) IWICImagingFactory_Release(wic);
+  CoUninitialize();
+  return 0;
 }
 
-/* Decodes the photo, or failing that dir's cover, into p, size x size and round. */
-static void decode_picture(picture *p, const wchar_t *dir, const wchar_t *photo, int size) {
+static void loader_start(HWND wnd) {
+  InitializeCriticalSection(&loader.lock);
+  InitializeConditionVariable(&loader.wake);
+  loader.thread = CreateThread(NULL, 0, loader_main, wnd, 0, NULL);
+}
+
+/* Waits for a picture being decoded. */
+static void loader_stop(void) {
+  if (loader.thread) {
+    EnterCriticalSection(&loader.lock);
+    loader.quit = TRUE;
+    LeaveCriticalSection(&loader.lock);
+    WakeConditionVariable(&loader.wake);
+    WaitForSingleObject(loader.thread, INFINITE);
+    CloseHandle(loader.thread);
+  }
+  DeleteCriticalSection(&loader.lock);
+  free_job(loader.job);
+  free_job(loader.done);
+  memset(&loader, 0, sizeof loader);
+}
+
+/* Whether j is still the picture wanted for dir or photo at size. */
+static BOOL job_fits(const cover_job *j, const wchar_t *dir, const wchar_t *photo, int64_t photo_mtime, int size) {
+  return j->size == size && j->photo == (photo != NULL) && same_wstr(j->path, photo ? photo : dir) &&
+         (!photo || j->photo_mtime == photo_mtime);
+}
+
+/* Takes j's bitmap. */
+static void take_picture(picture *p, cover_job *j) {
   free_picture(p);
-  const uint32_t *px = NULL;
-  HBITMAP bmp = !have_wic() ? NULL
-                : photo     ? cover_decode_file(v.wic, photo, size, size / 2, &px)
-                            : cover_decode(v.wic, dir, size, size / 2, &px);
-  if (bmp) {
-    p->bmp = bmp;
-    p->pixels = px;
-    p->size = size;
-  } else {
-    p->failed = TRUE;
-  }
+  p->bmp = j->bmp;
+  p->pixels = j->pixels;
+  p->size = j->bmp ? j->size : 0;
+  p->failed = !j->bmp;
+  j->bmp = NULL;
 }
 
-/* Decodes one cover, then asks for the next, so input between them goes first: the open
- * artist's picture, then their tiles; or the rows' pictures in the list's view. */
-static void decode_next_cover(void) {
-  v.cover_posted = FALSE;
-  if (is_open() && wants_picture(&v.open_pic, v.open_cover_dir, v.open_photo, scale(PAGE_PICTURE))) {
-    decode_picture(&v.open_pic, v.open_cover_dir, v.open_photo, scale(PAGE_PICTURE));
-    InvalidateRect(v.wnd, &v.picture, FALSE);
-    request_covers();
-    return;
-  }
-  int i = 0, n = num_tiles();
-  while (i < n && !wants_cover(tile_at(i))) i++;
-  if (i == n) {
-    int row = wanted_row();
-    if (row < 0) return;
-    decode_picture(&v.artists[row].pic, v.artists[row].cover_dir, v.artists[row].photo, scale(ROW_PICTURE));
-    invalidate_hit(row);
-    request_covers();
-    return;
-  }
-  tile *t = tile_at(i);
-  free_thumb(t);
-  const uint32_t *px = NULL;
-  int size = scale(TILE_W);
-  HBITMAP bmp = have_wic() ? cover_decode(v.wic, t->cover_dir, size, scale(COVER_RADIUS), &px) : NULL;
-  if (bmp) {
-    t->thumb = bmp;
-    t->pixels = px;
-    t->thumb_size = size;
+/* Shows what the loader decoded where it's still wanted, and asks for the next. */
+static void on_cover(void) {
+  EnterCriticalSection(&loader.lock);
+  cover_job *j = loader.done;
+  loader.done = NULL;
+  LeaveCriticalSection(&loader.lock);
+  if (!j) return;
+  v.cover_busy = FALSE;
+  if (j->gen != v.cover_gen) {
+    /* from before the files changed: decoded again */
+  } else if (j->kind == COVER_PAGE) {
+    if (is_open() && !strcmp(j->uid, v.open_uid) &&
+        job_fits(j, v.open_cover_dir, v.open_photo, v.open_photo_mtime, scale(PAGE_PICTURE))) {
+      take_picture(&v.open_pic, j);
+      InvalidateRect(v.wnd, &v.picture, FALSE);
+    }
+  } else if (j->kind == COVER_TILE) {
+    for (int i = 0, n = num_tiles(); i < n; i++) {
+      tile *t = tile_at(i);
+      if (strcmp(t->uid, j->uid) || !job_fits(j, t->cover_dir, NULL, 0, scale(TILE_W))) continue;
+      free_thumb(t);
+      t->thumb = j->bmp;
+      t->pixels = j->pixels;
+      t->thumb_size = j->bmp ? j->size : 0;
+      t->failed = !j->bmp;
+      j->bmp = NULL;
+      invalidate_hit(i);
+      break;
+    }
   } else {
-    t->failed = TRUE;
+    int row = find_artist(j->uid);
+    artist_row *r = row >= 0 ? &v.artists[row] : NULL;
+    if (r && job_fits(j, r->cover_dir, r->photo, r->photo_mtime, scale(ROW_PICTURE))) {
+      take_picture(&r->pic, j);
+      if (!is_open()) invalidate_hit(row); /* else hits are the page's tiles */
+    }
   }
-  invalidate_hit(i);
+  free_job(j);
   request_covers();
 }
 
 void artist_view_art_changed(void) {
+  v.cover_gen++;
   for (int sk = 0; sk < NUM_STRIPS; sk++)
     for (int i = 0; i < v.strips[sk].n; i++) {
       free_thumb(&v.strips[sk].tiles[i]);
@@ -1607,7 +1728,7 @@ static LRESULT CALLBACK artist_proc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
       else scroller_timer(&v.scroll, wp);
       return 0;
     case WM_APP_COVER:
-      decode_next_cover();
+      on_cover();
       return 0;
     case WM_SETCURSOR: /* the photo's credit is a link */
       if (LOWORD(lp) == HTCLIENT && is_open() && v.hot == HIT_CREDIT) {
@@ -1757,6 +1878,7 @@ static LRESULT CALLBACK artist_proc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_DESTROY:
       photos_stop();
+      loader_stop();
       uia_destroy(&ui);
       strips_stop();
       free_artists();
@@ -1764,7 +1886,6 @@ static LRESULT CALLBACK artist_proc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
       free(v.open_name);
       set_open_cover(NULL, NULL);
       canvas_free(&v.buf);
-      if (v.wic) IWICImagingFactory_Release(v.wic);
       if (v.tooltip) DestroyWindow(v.tooltip);
       HFONT fonts[] = {v.title_font, v.heading_font, v.icon_font, v.glyph_font};
       for (size_t i = 0; i < sizeof fonts / sizeof fonts[0]; i++)
@@ -1789,8 +1910,10 @@ HWND artist_view_create(HWND parent, int id) {
   v.stale = TRUE;
   v.scroll.moved = on_scrolled;
   v.scroll.perf_name = "artists";
-  return CreateWindowExW(0, L"kithsong_artists", NULL, WS_CHILD, 0, 0, 0, 0, parent, (HMENU)(INT_PTR)id,
-                         GetModuleHandleW(NULL), NULL);
+  HWND wnd = CreateWindowExW(0, L"kithsong_artists", NULL, WS_CHILD, 0, 0, 0, 0, parent, (HMENU)(INT_PTR)id,
+                             GetModuleHandleW(NULL), NULL);
+  if (wnd) loader_start(wnd);
+  return wnd;
 }
 
 static HFONT icon_font(int px) {
