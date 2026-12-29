@@ -92,7 +92,7 @@ static queue_row *new_row(uint32_t id) {
   g_object_set_data_full(G_OBJECT(r->row), "queue-row", r, g_free);
 
   GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
-  GtkWidget *grip = gtk_image_new_from_icon_name("list-drag-handle-symbolic");
+  GtkWidget *grip = gtk_image_new_from_icon_name(app_icon("list-drag-handle-symbolic"));
   gtk_widget_add_css_class(grip, "queue-grip");
   gtk_box_append(GTK_BOX(box), grip);
 
@@ -556,7 +556,7 @@ GtkWidget *queue_button_new(void) {
   gtk_widget_add_controller(s.popover, keys);
 
   s.button = gtk_menu_button_new();
-  gtk_menu_button_set_icon_name(GTK_MENU_BUTTON(s.button), "view-list-bullet-symbolic");
+  gtk_menu_button_set_icon_name(GTK_MENU_BUTTON(s.button), app_icon("view-list-bullet-symbolic"));
   gtk_menu_button_set_popover(GTK_MENU_BUTTON(s.button), s.popover);
   gtk_widget_add_css_class(s.button, "flat");
   gtk_widget_set_valign(s.button, GTK_ALIGN_CENTER);

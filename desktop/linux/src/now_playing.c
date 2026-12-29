@@ -4,6 +4,7 @@
 
 #include "app.h"
 #include "art_accent.h"
+#include "art_backdrop.h"
 #include "cover.h"
 #include "kithcore/kithcore.h"
 #include "playback.h"
@@ -23,6 +24,7 @@ static struct {
   void *user;
 
   GtkWidget *box, *picture, *title, *cur, *left, *bar, *shuffle_button;
+  GtkWidget *backdrop; /* now_playing_set_backdrop()'s, or NULL; not ours */
   GCancellable *cover_loading;
   char *cover;        /* the file shown, or NULL */
   gint64 cover_mtime; /* as it was then */
@@ -332,6 +334,18 @@ static void cover_loaded(GdkTexture *texture, gpointer user) {
   gtk_picture_set_paintable(GTK_PICTURE(s.picture), GDK_PAINTABLE(texture));
 }
 
+static void show_backdrop(void) {
+  if (!s.backdrop) return;
+  art_backdrop_set_file(ART_BACKDROP(s.backdrop), s.cover);
+  if (s.cover) gtk_widget_add_css_class(s.backdrop, "tinted");
+  else gtk_widget_remove_css_class(s.backdrop, "tinted");
+}
+
+void now_playing_set_backdrop(GtkWidget *backdrop) {
+  g_set_weak_pointer(&s.backdrop, backdrop);
+  show_backdrop();
+}
+
 /* The cover, for a track playing or with cover_dir NULL nothing, and the accent from it: the
  * bar's fill and shuffle. */
 static void show_cover(const char *cover_dir) {
@@ -348,6 +362,7 @@ static void show_cover(const char *cover_dir) {
   s.cover = cover_path(cover_dir);
   s.cover_mtime = cover_mtime(s.cover);
   art_accent_set_file(s.box, s.cover);
+  show_backdrop();
 }
 
 void now_playing_art_changed(const char *cover_dir) {

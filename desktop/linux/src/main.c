@@ -92,7 +92,15 @@ static const char css[] =
   ".search-large { font-size: 14pt; min-height: 44px; }"
   ".search-albums > flowboxchild { padding: 8px; border-radius: 12px; }"
   ".home-tile { padding: 8px; border-radius: 12px; font-weight: normal; }"
-  ".album-cover.home-round { border-radius: 50%; }";
+  ".album-cover.home-round { border-radius: 50%; }"
+  /* The backdrop in the playing cover's colours (now_playing_set_backdrop()), behind the top bar
+   * and the sidebar. It has the sidebar's colour, and they're clear over it; the top bar only
+   * while there's a cover, as in light mode its own colour is another. The pages stay opaque. */
+  ".frame-backdrop { background-color: @sidebar_bg_color; }"
+  ".frame-split > .sidebar-pane { background: none; }"
+  ".frame-pages { background-color: @window_bg_color; }"
+  ".frame-backdrop > toolbarview > .top-bar { transition: background-color 250ms; }"
+  ".frame-backdrop.tinted > toolbarview > .top-bar { background-color: transparent; }";
 
 static GtkWidget *play_button;
 static guint save_volume_source; /* a timeout, so a held key saves the volume once */
@@ -190,6 +198,23 @@ void app_update_empty_pages(app *a) {
   set_empty_description(a);
   set_no_playlists(a);
   album_groups_update_empty();
+}
+
+const char *app_icon(const char *name) {
+  static const struct { const char *adwaita, *breeze; } others[] = {
+    {"audio-x-generic-symbolic", "music-note-16th-symbolic"},
+    {"list-drag-handle-symbolic", "handle-sort-symbolic"},
+    {"thunderbolt-symbolic", "flash-symbolic"},
+    {"view-list-bullet-symbolic", "format-list-unordered-symbolic"},
+    {"x-office-spreadsheet-symbolic", "office-chart-bar-symbolic"},
+  };
+  GdkDisplay *display = gdk_display_get_default();
+  GtkIconTheme *theme = display ? gtk_icon_theme_get_for_display(display) : NULL;
+  for (gsize i = 0; theme && i < G_N_ELEMENTS(others); i++)
+    if (!strcmp(name, others[i].adwaita))
+      return !gtk_icon_theme_has_icon(theme, name) && gtk_icon_theme_has_icon(theme, others[i].breeze) ? others[i].breeze
+                                                                                                       : name;
+  return name;
 }
 
 void app_group_digits(long long n, char *out, size_t size) {
@@ -689,7 +714,7 @@ static GtkWidget *build_bottom_nav(app *a) {
   GtkWidget *list = gtk_list_box_new();
   gtk_list_box_set_selection_mode(GTK_LIST_BOX(list), GTK_SELECTION_NONE);
   gtk_widget_add_css_class(list, "navigation-sidebar");
-  a->sync_row = add_bottom_row(list, "emblem-synchronizing-symbolic", mc_str(MC_STR_SYNC), NULL);
+  a->sync_row = add_bottom_row(list, "view-refresh-symbolic", mc_str(MC_STR_SYNC), NULL);
   a->sync_warning = gtk_image_new_from_icon_name("dialog-warning-symbolic");
   gtk_widget_add_css_class(a->sync_warning, "warning");
   gtk_widget_set_hexpand(a->sync_warning, TRUE);
@@ -697,7 +722,7 @@ static GtkWidget *build_bottom_nav(app *a) {
   gtk_widget_set_visible(a->sync_warning, FALSE);
   gtk_box_append(GTK_BOX(gtk_list_box_row_get_child(GTK_LIST_BOX_ROW(a->sync_row))), a->sync_warning);
   a->import_row = add_bottom_row(list, "list-add-symbolic", mc_str(MC_STR_IMPORT_MUSIC), "<Control>o");
-  a->stats_row = add_bottom_row(list, "x-office-spreadsheet-symbolic", mc_str(MC_STR_STATS_TITLE), NULL);
+  a->stats_row = add_bottom_row(list, app_icon("x-office-spreadsheet-symbolic"), mc_str(MC_STR_STATS_TITLE), NULL);
   a->settings = add_bottom_row(list, "emblem-system-symbolic", mc_str(MC_STR_SETTINGS), "<Control>comma");
   add_bottom_row(list, "help-about-symbolic", mc_str(MC_STR_ABOUT), "F1");
   g_signal_connect(list, "row-activated", G_CALLBACK(on_bottom_activated), a);
@@ -2272,6 +2297,8 @@ static void on_activate(GtkApplication *gapp, gpointer user) {
   GtkWidget *nav_split = adw_overlay_split_view_new();
   adw_overlay_split_view_set_sidebar(ADW_OVERLAY_SPLIT_VIEW(nav_split), sidebar);
   adw_overlay_split_view_set_content(ADW_OVERLAY_SPLIT_VIEW(nav_split), content);
+  gtk_widget_add_css_class(nav_split, "frame-split");
+  gtk_widget_add_css_class(content, "frame-pages");
 
   GtkWidget *toolbar = adw_toolbar_view_new();
   adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(toolbar), header);
@@ -2286,7 +2313,11 @@ static void on_activate(GtkApplication *gapp, gpointer user) {
   gtk_window_set_default_size(a->win, a->window_w ? a->window_w : 1200, a->window_h ? a->window_h : 800);
   GtkWidget *toasts = adw_toast_overlay_new();
   a->toasts = ADW_TOAST_OVERLAY(toasts);
-  adw_toast_overlay_set_child(a->toasts, toolbar);
+  GtkWidget *backdrop = art_backdrop_new();
+  gtk_widget_add_css_class(backdrop, "frame-backdrop");
+  art_backdrop_set_child(ART_BACKDROP(backdrop), toolbar);
+  now_playing_set_backdrop(backdrop);
+  adw_toast_overlay_set_child(a->toasts, backdrop);
   adw_application_window_set_content(ADW_APPLICATION_WINDOW(win), toasts);
   g_signal_connect(win, "close-request", G_CALLBACK(on_close_request), a);
 

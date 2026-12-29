@@ -81,6 +81,10 @@ void app_update_waiting(app *a);
  * sync (devices_sync_state()): Import while it isn't in a group, Choose what to sync once
  * it is. */
 void app_update_empty_pages(app *a);
+/* name, an Adwaita symbolic icon, or what Breeze calls it if the desktop's icon theme lacks name:
+ * on KDE the icons come from Breeze, which hasn't all of Adwaita's. For the icons known to be
+ * missing there; others come back as they are. */
+const char *app_icon(const char *name);
 
 /* A header for a list page, as an album group's: its name (title-2) and a round + button
  * with tooltip (and its shortcut, accel, as app_set_tooltip() takes it, or NULL), which

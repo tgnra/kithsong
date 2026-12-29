@@ -335,7 +335,7 @@ static void tile_free(gpointer data) {
 
 /* A smart list's bolt, the sidebar's icon for the kind, or a note: what shows without a cover. */
 static const char *pick_icon(const mc_home_pick *p) {
-  if (p->smart) return "thunderbolt-symbolic";
+  if (p->smart) return app_icon("thunderbolt-symbolic");
   switch (p->kind) {
     case MC_RECENT_PLAYLIST: return "view-list-symbolic";
     case MC_RECENT_ALBUM_GROUP: return "folder-symbolic";

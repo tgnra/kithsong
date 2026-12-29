@@ -47,7 +47,7 @@ static const char *kind_icon(mc_search_kind kind) {
   switch (kind) {
     case MC_SEARCH_ARTIST: return "avatar-default-symbolic";
     case MC_SEARCH_ALBUM: return "media-optical-symbolic";
-    case MC_SEARCH_TRACK: return "audio-x-generic-symbolic";
+    case MC_SEARCH_TRACK: return app_icon("audio-x-generic-symbolic");
     case MC_SEARCH_PLAYLIST: return "view-list-symbolic";
     default: return "folder-symbolic";
   }
